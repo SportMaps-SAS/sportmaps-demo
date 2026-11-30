@@ -43,7 +43,7 @@
 import type { Logger } from 'pino';
 import { supabase } from '../config/supabase';
 import { extractReceipt, type OcrResult } from './ocr.service';
-import { normalizeReference, formasGuardadasDeReferencia } from './receipt-verdict';
+import { normalizeReference, filtroDeReferenciaGuardada } from './receipt-verdict';
 import {
     pagosPendientesDe, resolverPago, describirPago, type PagoPendiente,
 } from './whatsapp-receipt-matching.service';
@@ -652,6 +652,14 @@ export function cierreDeFila(
  * Una referencia de menos de 6 caracteres no se usa: «1» o «OK» chocan con
  * cualquier cosa.
  */
+/** (M5, auditoría 9) No se pudo consultar si la referencia ya está en un pago. */
+export class ReferenciaNoVerificada extends Error {
+    constructor(detalle?: string) {
+        super(`no se pudo verificar si la referencia ya se usó${detalle ? `: ${detalle}` : ''}`);
+        this.name = 'ReferenciaNoVerificada';
+    }
+}
+
 export async function buscarComprobanteYaUsado(
     schoolId: string,
     ocr: OcrResult,
@@ -662,9 +670,11 @@ export async function buscarComprobanteYaUsado(
         const { data: porCrudo } = await supabase.from('payments').select('id')
             .eq('school_id', schoolId).eq('ocr_reference', ocr.reference as string).limit(1);
         if (porCrudo?.length) return { paymentId: porCrudo[0].id as string, por: 'referencia' };
-        const { data: porNorm } = await supabase.from('payments').select('id')
-            .eq('school_id', schoolId).in('receipt_reference_norm', formasGuardadasDeReferencia(ocr.reference)).limit(1);
+        const { data: porNorm, error: errNorm } = await supabase.from('payments').select('id')
+            .eq('school_id', schoolId).or(filtroDeReferenciaGuardada(ocr.reference)!).limit(1);
         if (porNorm?.length) return { paymentId: porNorm[0].id as string, por: 'referencia' };
+        // (M5, auditoría 9) La consulta falló: no se sabe si ya se usó. No se asume «no usado»: quien llama reintenta.
+        if (errNorm) throw new ReferenciaNoVerificada(errNorm.message);
     }
     // Igual que el índice único parcial: un rechazo libera la imagen.
     const { data: porImagen } = await supabase.from('payments').select('id')
@@ -854,11 +864,17 @@ export async function procesarComprobanteRecuperado(e: EntradaComprobante): Prom
         return { decision: 'reintentar', motivo: `OCR no disponible: ${err?.message ?? err}`, ocr: null, parentId };
     }
 
-    const [destinoDeLaEscuela, fueraDeSportmaps, yaUsadoEn] = await Promise.all([
+    // (M5, auditoría 9) Sin saber si la referencia ya se usó no se decide nada (igual que un OCR caído): se reintenta.
+    const consultas = await Promise.all([
         destinoEsDeLaEscuela(e.schoolId, ocr),
         destinoFueraDeSportmaps(e.schoolId, ocr),
         buscarComprobanteYaUsado(e.schoolId, ocr, e.sha),
-    ]);
+    ]).catch((err) => {
+        if (err instanceof ReferenciaNoVerificada) return err;
+        throw err;
+    });
+    if (consultas instanceof ReferenciaNoVerificada) return { decision: 'reintentar', motivo: consultas.message, ocr, parentId };
+    const [destinoDeLaEscuela, fueraDeSportmaps, yaUsadoEn] = consultas;
 
     let pendientes: PagoPendiente[] = [];
     let pagadosQueCubren: PagoRegistrado[] = [];

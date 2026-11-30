@@ -32,6 +32,7 @@ export type VerdictCode =
     | 'FECHA_FUERA_VENTANA'
     | 'FECHA_FUTURA'
     | 'REFERENCIA_DUPLICADA'
+    | 'REFERENCIA_NO_VERIFICADA'
     | 'IMAGEN_DUPLICADA'
     | 'FORMATO_REFERENCIA'
     | 'POSIBLE_MANIPULACION';
@@ -79,6 +80,11 @@ export interface VerdictContext {
     today: string;
     /** check 7 (BD): reference_norm ya usada en la escuela. */
     referenceAlreadyUsed?: boolean;
+    /**
+     * (M5, auditoría 9) check 7 (BD): la consulta de la referencia FALLÓ. No se sabe si ya se usó: nunca verde
+     * (amarillo, a revisión), en vez de asumir «no usada» en silencio.
+     */
+    referenceCheckFailed?: boolean;
     /** check 8 (BD): image_sha256 ya visto. */
     imageHashDuplicate?: boolean;
 }
@@ -181,15 +187,47 @@ export function normalizeReference(reference: string | null | undefined): string
 }
 
 /**
- * Las formas en que ESA referencia puede estar ya guardada en `receipt_reference_norm`: la del libro y la de la
- * normalización vieja (hasta 2026-11-30: mayúsculas sin espacios ni guiones, con puntos y barras). Para buscar contra
- * la columna con `.in(…)` normalizando AMBOS lados (lo ya guardado no se reescribe). Vacía si no hay referencia. Pura.
+ * Las formas de la referencia ENTRANTE con que se busca en `receipt_reference_norm` con `.in(…)`: la del libro y la de
+ * la normalización vieja (hasta 2026-11-30: mayúsculas sin espacios ni guiones, con puntos y barras). OJO: esto
+ * normaliza SOLO el lado entrante. Lo ya guardado con la regla vieja y otra puntuación («M123.456» frente a una lectura
+ * nueva «M-123456») NO aparece por aquí; para eso está `filtroDeReferenciaGuardada`. Se usa solo en la búsqueda por
+ * lotes de la bandeja, que además compara normalizando los dos lados en JS. Vacía si no hay referencia. Pura.
  */
 export function formasGuardadasDeReferencia(reference: string | null | undefined): string[] {
     const norm = normalizeReference(reference);
     if (!norm) return [];
     const vieja = String(reference).toUpperCase().replace(/[\s-]/g, '');
     return [...new Set([norm, vieja].filter(Boolean))];
+}
+
+/**
+ * (E4, auditoría 8) El filtro PostgREST (para `.or(…)`) que encuentra la referencia en `columna` normalizando AMBOS
+ * lados de verdad: lo guardado, en cualquier forma (la del libro, la vieja con puntos y barras, o la que haya escrito
+ * la app), coincide si al quitarle todo lo que no es letra o dígito ASCII da la misma norma que la entrante. Es una
+ * expresión regular sin mayúsculas/minúsculas anclada: entre cada letra o dígito de la norma solo admite caracteres que
+ * no son letra ni dígito ASCII, así que es exactamente `normalizeReference(guardada) === normalizeReference(entrante)`
+ * (igual que `_libro_ref` de la base). null si la entrante no tiene referencia. Pura.
+ */
+export function filtroDeReferenciaGuardada(reference: string | null | undefined, columna = 'receipt_reference_norm'): string | null {
+    const re = regexDeReferenciaGuardada(reference);
+    return re ? `${columna}.imatch."${re}"` : null;
+}
+
+/**
+ * (M5, auditoría 9) Tope de la norma dentro del filtro: una lectura de 1.000 caracteres armaba un filtro de ~11 KB en la
+ * URL. Ninguna referencia bancaria real llega a 64; si una lectura pasa de ahí, se compara su PREFIJO de 64 (sin anclar
+ * el final): puede dar «ya usada» de más (a revisión), nunca «no usada» de más.
+ */
+export const REFERENCIA_EN_FILTRO_MAX = 64;
+
+/** La expresión regular de `filtroDeReferenciaGuardada` (POSIX, para `~*`). null sin referencia. Pura. */
+export function regexDeReferenciaGuardada(reference: string | null | undefined): string | null {
+    const norm = normalizeReference(reference);
+    if (!norm) return null;
+    const relleno = '[^a-z0-9]*';
+    const larga = norm.length > REFERENCIA_EN_FILTRO_MAX;
+    const cuerpo = norm.slice(0, REFERENCIA_EN_FILTRO_MAX).toLowerCase().split('').join(relleno);
+    return larga ? `^${relleno}${cuerpo}` : `^${relleno}${cuerpo}${relleno}$`;
 }
 
 /** ¿Dos referencias son la MISMA transferencia? Las dos normalizadas y presentes (sin referencia nunca es «igual»). */
@@ -438,6 +476,17 @@ export function evaluateVerdict(ocr: OcrResult, ctx: VerdictContext): VerdictRes
             code: 'REFERENCIA_DUPLICADA',
             level: 'rojo',
             message: 'Este comprobante ya fue utilizado.',
+            detail: referenceNorm ? { referenceNorm } : undefined,
+        });
+    }
+
+    // 7·bis) (M5, auditoría 9) No se pudo verificar la referencia: a revisión, nunca auto-aprobado.
+    if (ctx.referenceCheckFailed === true && ctx.referenceAlreadyUsed !== true) {
+        reasons.push({
+            check: 7,
+            code: 'REFERENCIA_NO_VERIFICADA',
+            level: 'amarillo',
+            message: 'No se pudo verificar si este comprobante ya se había usado; revísalo antes de aprobarlo.',
             detail: referenceNorm ? { referenceNorm } : undefined,
         });
     }

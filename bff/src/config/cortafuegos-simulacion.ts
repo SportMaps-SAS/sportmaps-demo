@@ -222,16 +222,59 @@ function filtroPorOperador(col: string, op: string, valor: any): Filtro | null {
         case 'in': return (f) => (Array.isArray(valor) ? valor : []).some((x: any) => comparar(valorDeColumna(f, col), x) === 0);
         case 'like': return (f) => patronLike(valor, false).test(String(valorDeColumna(f, col) ?? ''));
         case 'ilike': return (f) => patronLike(valor, true).test(String(valorDeColumna(f, col) ?? ''));
+        // `~` y `~*` de PostgreSQL (la sintaxis que se usa aquí —anclas, clases, `*`— es la misma en JS).
+        case 'match': return (f) => new RegExp(String(valor)).test(String(valorDeColumna(f, col) ?? ''));
+        case 'imatch': return (f) => new RegExp(String(valor), 'i').test(String(valorDeColumna(f, col) ?? ''));
         default: return null;
     }
+}
+
+/**
+ * Un `.or('a.eq.1,b.imatch."^x$"')` de PostgREST como filtro, para las condiciones simples (`col.op.valor`, con el
+ * valor entre comillas o no, `in.(…)`). Si alguna parte no se entiende (`not.`, `and(…)`) devuelve null y el `or` no
+ * filtra, como antes. Pura.
+ */
+function filtroOr(expr: string): Filtro | null {
+    const partes: string[] = [];
+    let actual = '';
+    let comillas = false;
+    let nivel = 0;
+    for (const ch of String(expr)) {
+        if (ch === '"') comillas = !comillas;
+        else if (!comillas && ch === '(') nivel++;
+        else if (!comillas && ch === ')') nivel--;
+        if (ch === ',' && !comillas && nivel === 0) { partes.push(actual); actual = ''; continue; }
+        actual += ch;
+    }
+    partes.push(actual);
+    const filtros: Filtro[] = [];
+    for (const parte of partes) {
+        const m = /^([A-Za-z_][\w>-]*)\.(eq|neq|gt|gte|lt|lte|is|in|like|ilike|match|imatch)\.(.*)$/s.exec(parte.trim());
+        if (!m) return null;
+        const [, col, op, crudo] = m;
+        let valor: any = crudo.startsWith('"') && crudo.endsWith('"') && crudo.length >= 2 ? crudo.slice(1, -1) : crudo;
+        if (op === 'in') {
+            const lista = /^\((.*)\)$/s.exec(crudo);
+            if (!lista) return null;
+            valor = lista[1] ? lista[1].split(',').map((x) => x.trim().replace(/^"(.*)"$/s, '$1')) : [];
+        }
+        if (op === 'is') valor = valor === 'null' ? null : valor === 'true' ? true : valor === 'false' ? false : valor;
+        if (op === 'like' || op === 'ilike') valor = String(valor).replace(/\*/g, '%');
+        const f = filtroPorOperador(col, op, valor);
+        if (!f) return null;
+        filtros.push(f);
+    }
+    return (f) => filtros.some((p) => p(f));
 }
 
 /**
  * Un builder de PostgREST sobre una tabla en memoria. Implementa lo que usan
  * los servicios de WhatsApp (eq/neq/gt/gte/lt/lte/is/in/like/ilike/not/match,
  * order, limit, range, single, maybeSingle, insert, upsert, update, delete).
- * Lo que no entiende (`or`, `contains`, `textSearch`…) NO filtra: en una
- * conversación de una sola persona devolver de más es inofensivo.
+ * `or` filtra cuando trae condiciones simples (`filtroOr`; E4, auditoría 8: el
+ * dedup de referencias va por `.or(…imatch…)`). Lo que no entiende (`or`
+ * anidado, `contains`, `textSearch`…) NO filtra: en una conversación de una
+ * sola persona devolver de más es inofensivo.
  */
 export class ConsultaVirtual {
     private op: 'select' | 'insert' | 'upsert' | 'update' | 'delete' = 'select';
@@ -395,7 +438,11 @@ export class ConsultaVirtual {
     returns(): this { return this; }
     abortSignal(): this { return this; }
     throwOnError(): this { return this; }
-    or(): this { return this; }
+    or(expr?: string): this {
+        const f = typeof expr === 'string' ? filtroOr(expr) : null;
+        if (f) this.filtros.push(f);
+        return this;
+    }
     contains(): this { return this; }
     containedBy(): this { return this; }
     textSearch(): this { return this; }

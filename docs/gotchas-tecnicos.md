@@ -659,12 +659,24 @@ solo corría en `awaiting_approval → paid`, y `payment_audit_logs.changed_by` 
      Juan Bueno; «Ruiz» no es nadie). Homónimos de pila (Juan Ruiz y Juan David Ruiz): hace falta la palabra que los
      distingue; si no está, es DUDOSO. Un nombre de pila que es palabra común (`PALABRAS_COMUNES`: bueno, cruz, rico,
      franco, santos, alegría, paz, victoria, ángel, luz, rosa, mercedes, gloria, dolores, consuelo, esperanza, fe, sol,
-     mar, cielo, reina, domingo…) o un mes («Abril», «Julio») tampoco nombra a nadie: DUDOSO. La lista solo crece.
+     mar, cielo, reina, domingo, nina/nino —«niña» sin eñe—, máximo, simón, lucas…) o un mes («Abril», «Julio») tampoco
+     nombra a nadie: DUDOSO. La lista solo crece. (Auditoría 8, R1) En `decidirCobroPorTexto` el SEGUNDO NOMBRE de un
+     hijo también lo nombra («es de Camila» = María Camila Ruiz López), si no es palabra común ni lo tiene nadie más; si
+     es el nombre de pila de otra persona, DUDOSO. (Auditoría 9, R9-1) SOLO en nombres de 4+ palabras: en «Juan Ruiz
+     López» (el formato más común) la segunda palabra es el primer APELLIDO, y «pago con mora», «le envío la plata» o la
+     nota «ANDRES RUIZ» le llevaban la plata al hermano. Con 3 palabras «es de Camila» se pregunta.
   2. **El recordatorio decide** (uno solo; dos o más → se pregunta entre ellos) únicamente si en la ventana del
      comprobante (pie + TODOS los textos de la ráfaga, sin filtrar) la familia no escribió nada, o si lo escrito se
      ENTIENDE entero (`textoEntendido`: solo saludo, cortesía, palabras de pago, meses, montos, parentesco y nombres de la
      familia) y nombra EXACTAMENTE el cobro recordado: ni otra persona (tampoco en la nota del comprobante), ni un nombre
-     dudoso, ni otro mes, ni otro concepto, ni otro valor. Si no: al nombrado solo si es inequívoco (una persona por su
+     dudoso, ni otro mes, ni otro concepto, ni otro valor. (Auditoría 8, R1/R2) Para avalar, lo escrito se entiende SOLO
+     con el nombre del recordado y el de quien paga: cualquier palabra del nombre de OTRA persona (pila, segundo nombre o
+     apellido, aunque el recordado la comparta: «Ruiz») ya no avala; tampoco el parentesco («mi hija», «la niña», «el
+     hermano», «el deportista») ni «de los 2»/«ambos» cuando hay dos o más personas con cobros. (Auditoría 9, M1) Ni
+     un pronombre en lugar del nombre («es de él», «es de este», «de ese»; «de este mes» sí vale) ni «son 2
+     mensualidades» con el monto de una (`senalaSinNombrar`). (Auditoría 9) La NOTA del comprobante con una palabra del
+     nombre de otra persona que NO está en el del recordado ni en el de quien paga tampoco avala, con o sin texto («RUIZ»
+     del papá de los dos sí puede venir). Si no: al nombrado solo si es inequívoco (una persona por su
      nombre de pila, texto entendido) y su ÚNICO cobro cuadra; si tiene varios, se pregunta entre los suyos; si no, se
      pregunta. «Mañana Juan no va», «ese no es de Sofía», «creo que de Juan» → se pregunta. Lo mismo en 3c (confirmar el
      mes). Un nombre suelto ya no hace que un texto «cuente» para el mes (`textoCuentaParaElPago`).
@@ -675,21 +687,33 @@ solo corría en `awaiting_approval → paid`, y `payment_audit_logs.changed_by` 
   no, el de Sofía») o una duda («no sé», «creo», «no me acuerdo», «no estoy segura», «tal vez», «puede ser») no se
   interpreta: se repregunta con la lista completa. Un «no» puro («no», «no gracias», «no, espera») cancela sin aplicar.
   «Ninguno de los dos» solo → a la bandeja como acción (`ninguno_de_los_cobros`); «ninguno, es de Juan» → se repregunta.
-  Descartar no es elegir: «julio y agosto ya están pagos» con tres opciones pregunta por la que queda. Siguen: «el de
-  este mes» / «el pendiente» (regla de la escuela 2026-09-15) con empate de vencimiento → se repregunta entre los
-  empatados. TODA repregunta suma `retries`; pasado el tope (2) va a la escuela.
+  Descartar no es elegir: «julio y agosto ya están pagos» con tres opciones pregunta por la que queda. (Auditoría 8, E1)
+  También repreguntan la exclusión y el descarte («todos menos el de Juan», «excepto», «salvo», «sin contar», «nunca»,
+  «jamás», «nop», «nel», «el otro»), la duda sin tilde («nose», «ns») y «el de Sofía ya está pago / ya le pagué».
+  (E2) «El de este mes» / «el pendiente» / «el último» / «la deuda» / «lo atrasado» solo ELIGEN dentro de un mismo
+  deportista; entre dos o más deportistas acotan a los de esa fecha y se repregunta (aunque quede uno). Con empate de
+  vencimiento → se repregunta entre los empatados. TODA repregunta suma `retries`; pasado el tope (2) va a la escuela.
 - **Por clasificar: la constancia del comprobante anterior va ANTES de estampar, y sin ella no se aplica (auditoría 7,
-  N6).** Al reemplazar el archivo de un cobro abonado, «comprobante anterior conservado (ruta): Por clasificar lo
-  reemplaza por …» se escribe en `payment_audit_logs` (con `changed_by` = quien aplica) ANTES del estampado; si no se
-  puede guardar (dos intentos) → 500 `historial_no_guardado` y NO se estampa: la evidencia nunca queda solo en un log.
+  N6).** Al reemplazar el archivo de un cobro abonado, «comprobante anterior conservado (ruta): Por clasificar va a
+  reemplazarlo (intento) por …» se escribe en `payment_audit_logs` (con `changed_by` = quien aplica) ANTES del estampado;
+  si no se puede guardar (dos intentos) → 500 `historial_no_guardado` y NO se estampa: la evidencia nunca queda solo en
+  un log. (Auditoría 8, E5) El HECHO se anota después: «lo reemplazó por …» solo si el estampado tuvo éxito; si dio
+  409, «NO lo reemplazó (intento fallido: …)»; si dio error (500, timeout), «no se pudo confirmar el reemplazo
+  (error: …)» (auditoría 9, M4: un timeout no prueba que el UPDATE no quedó). Esas notas de después no frenan la respuesta.
   Es idempotente (misma nota en el mismo cobro = ya está): un reintento tras 409/500, o el que reanuda tras un cierre
   fallido, no la duplica. Sin archivo previo, la escritura es optimista (`archivo: null` → `receipt_url IS NULL`).
 - **Referencia normalizada = la del libro, en TODO el BFF (auditoría 7).** `normalizeReference` es
   `upper(regexp_replace(ref, '[^0-9A-Za-z]', '', 'g'))` igual que `_libro_ref` (20261127130504), y con menos de 6
   caracteres es «sin referencia» (null). Es lo que se escribe en `receipt_reference_norm` y con lo que corre
   REFERENCIA_DUPLICADA. Lo YA guardado con la normalización vieja (mayúsculas sin espacios ni guiones, con puntos y
-  barras) no se reescribe: al buscar contra la columna se normalizan AMBOS lados (`formasGuardadasDeReferencia` →
-  `.in(…)`; en memoria, `normalizeReference` sobre lo leído). Dos referencias «sin referencia» nunca son «la misma»
+  barras) no se reescribe. (Auditoría 8, E4) Por eso `.in(…)` con las formas de la entrante NO alcanza («M123.456»
+  guardada no aparece buscando «M-123456»): el dedup busca con `filtroDeReferenciaGuardada` → `.or('col.imatch."^…$"')`,
+  una expresión que entre cada letra o dígito de la norma solo admite no-alfanuméricos, o sea exactamente
+  `normalizeReference(guardada) === normalizeReference(entrante)`. (Auditoría 9, M5) La norma va recortada a 64 dentro
+  del filtro (`REFERENCIA_EN_FILTRO_MAX`; más larga → compara el prefijo, sin anclar el final). Si la consulta FALLA no es
+  «no usada»: el veredicto lleva `REFERENCIA_NO_VERIFICADA` (amarillo, nunca verde), `pagoYaRegistrado` devuelve
+  `sin_verificar` (a la escuela) y la recuperación reintenta. Solo la búsqueda por lotes de la bandeja sigue con
+  `formasGuardadasDeReferencia` (y normaliza en memoria lo leído). Dos referencias «sin referencia» nunca son «la misma»
   (`mismaReferencia`). El frontend que todavía escriba `receipt_reference_norm` tiene que usar la misma regla.
 - **Archivo nuevo en un cobro → su lectura o NULL, nunca la del anterior (base v7, punto 4).** `columnasDeLectura` manda
   `receipt_image_sha256`, `ocr_reference`, `receipt_reference_norm` y el resto de `ocr_*` del archivo NUEVO, con `null`

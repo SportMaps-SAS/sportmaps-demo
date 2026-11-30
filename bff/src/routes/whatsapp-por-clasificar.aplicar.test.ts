@@ -91,10 +91,14 @@ describe('Por clasificar → Aplicar a un cobro', () => {
         h.estampar.mockImplementation(async () => { expect(h.inserts).toHaveLength(1); return { ok: true, veredicto: { verdict: 'amarillo' }, actualizado: true }; });
         const r = await aplicar();
         expect(r.status).toBe(200);
-        expect(h.inserts).toHaveLength(1);
+        // (E5, auditoría 8) Antes: el INTENTO. Después del estampado con éxito: el hecho.
+        expect(h.inserts).toHaveLength(2);
         expect(h.inserts[0]).toMatchObject({ tabla: 'payment_audit_logs', v: { payment_id: PAGO, school_id: S, changed_by: 'U1' } });
         expect(h.inserts[0].v.notes).toContain('payment-receipts/escuela/abono1.jpg');
-        expect(h.inserts[0].v.notes).toContain('lo reemplaza por x.jpg');
+        expect(h.inserts[0].v.notes).toContain('va a reemplazarlo (intento) por x.jpg');
+        expect(h.inserts[0].v.notes).not.toMatch(/lo reemplaz[aó] por/);
+        expect(h.inserts[1].v.notes).toContain('payment-receipts/escuela/abono1.jpg');
+        expect(h.inserts[1].v.notes).toContain('lo reemplazó por x.jpg');
         expect(await r.json()).toEqual({ ok: true, payment_id: PAGO, veredicto: 'amarillo' });
         // Solo si el cobro SIGUE con ese archivo.
         expect(h.estampar.mock.calls[0][3]).toMatchObject({ estados: ['pending', 'overdue', 'partial'], archivo: 'escuela/abono1.jpg' });
@@ -131,10 +135,34 @@ describe('Por clasificar → Aplicar a un cobro', () => {
             h.estampar.mockResolvedValue(resultado);
             const r = await aplicar();
             expect(r.status).toBe(http);
-            expect(h.inserts).toHaveLength(1);
+            // (E5, auditoría 8) El intento y después el intento FALLIDO; nunca «lo reemplazó».
+            expect(h.inserts).toHaveLength(2);
+            expect(h.inserts[0].v.notes).toContain('va a reemplazarlo (intento) por x.jpg');
+            // (M4, auditoría 9) Con error al estampar no se sabe si el UPDATE quedó: «no se pudo confirmar», nunca «NO lo reemplazó».
+            if (http === 500) {
+                expect(h.inserts[1].v.notes).toContain('no se pudo confirmar el reemplazo (error: boom)');
+                expect(h.inserts[1].v.notes).not.toContain('NO lo reemplazó');
+            } else expect(h.inserts[1].v.notes).toContain('NO lo reemplazó (intento fallido');
+            expect(h.inserts.some((i) => /lo reemplaz[aó] por/.test(i.v.notes))).toBe(false);
             expect(h.cerrar).not.toHaveBeenCalled();
         });
     }
+
+    it('(E5, auditoría 8) si la nota de DESPUÉS no se puede guardar, el estampado ya ocurrió: 200 igual (la constancia del anterior quedó antes)', async () => {
+        h.pago = { ...h.pago, receipt_url: 'escuela/abono1.jpg' };
+        h.estampar.mockImplementation(async () => { h.errorInsert = { message: 'boom' }; return { ok: true, veredicto: { verdict: 'amarillo' }, actualizado: true }; });
+        const r = await aplicar();
+        expect(r.status).toBe(200);
+        expect(h.inserts[0].v.notes).toContain('va a reemplazarlo (intento) por x.jpg');
+        expect(h.cerrar).toHaveBeenCalledTimes(1);
+    });
+
+    it('(E5) reanuda (la referencia ya está en ESTE cobro) con otro archivo guardado → cierra, pero NO anota «lo reemplazó» (no se estampó nada ahora)', async () => {
+        h.pago = { ...h.pago, receipt_url: 'escuela/abono1.jpg' };
+        h.estampar.mockResolvedValue({ ok: false, duplicado: true, yaAplicado: { id: PAGO } });
+        expect((await aplicar()).status).toBe(200);
+        expect(h.inserts.some((i) => /lo reemplazó por/.test(i.v.notes))).toBe(false);
+    });
 
     it('(N6) reanuda: reintento tras un cierre fallido (el comprobante ya está en ESTE cobro) → cierra sin escribir otra constancia', async () => {
         h.pago = { ...h.pago, receipt_url: 'x.jpg' };
