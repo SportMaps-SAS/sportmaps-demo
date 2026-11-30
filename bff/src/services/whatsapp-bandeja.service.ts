@@ -21,6 +21,7 @@
  *     sigue registrado — eran ruido que la escuela no podía sacar de la lista.
  */
 
+import { normalizeReference } from './receipt-verdict';
 import { ETIQUETA_DE_MARCA, esContactoSinContenido, esMarcaNoFamilia, marcaPorNombre,
          type TipoMarcado } from './whatsapp-tipo-contacto';
 
@@ -75,6 +76,9 @@ const ETIQUETAS: Record<string, string> = {
     esperando_familia: 'Esperando respuesta de la familia',
     archivo_no_disponible: 'No se pudo descargar el archivo',
     bot_apagado: 'Llegó con el asistente apagado',
+    // (2026-11-27) Con el asistente apagado, lo que parece un comprobante (habla de un pago o viene del botón de pago
+    // de la app) se guarda y queda acá, sin aplicar ni responder.
+    bot_apagado_comprobante: 'Comprobante que llegó con el asistente apagado: aplicarlo a mano',
     contacto_no_atendido: 'Número que no es de una familia',
     no_es_comprobante: 'No era un comprobante',
     es_listado: 'Era un listado de movimientos',
@@ -100,6 +104,12 @@ const ETIQUETAS: Record<string, string> = {
     pago_partido: 'Pago partido en varios comprobantes',
     monto_distinto_aplicado: 'Se aplicó, pero el monto no es el del cobro',
     reclamo_del_cliente: 'La familia corrigió o reclamó el resultado',
+    // (2026-11-27) Lo que escribió la familia (otra persona, otro concepto, otro mes, sobrante) contradice el cobro.
+    destino_dudoso: 'Lo que escribió la familia no cuadra con el cobro: aplicarlo a mano',
+    // (2026-11-27, H9) El cobro cambió antes de estampar (ya pagado, en revisión…): el comprobante no quedó en ninguno.
+    cobro_cambio: 'El cobro cambió antes de aplicar: aplicarlo a mano',
+    // (2026-11-27, sombra #189) PDF o imagen sin valor leído: nunca se aplica solo.
+    monto_sin_leer: 'No se pudo leer el valor del comprobante: abrirlo y aplicarlo a mano',
     motivo_esperado: 'Pago de un prospecto que no coincide con lo esperado',
     ocr_omitido: 'No se leyó: ráfaga de imágenes de un número sin ficha',
     otro: 'Sin clasificar',
@@ -130,6 +140,10 @@ const GRUPO_DE: Record<string, GrupoBandeja> = {
     pago_partido: 'accion',
     monto_distinto_aplicado: 'accion',
     reclamo_del_cliente: 'accion',
+    destino_dudoso: 'accion',
+    cobro_cambio: 'accion',
+    monto_sin_leer: 'accion',
+    bot_apagado_comprobante: 'accion',
     motivo_esperado: 'accion',
     ocr_omitido: 'revisar',
     sin_pendientes: 'revisar',
@@ -168,6 +182,10 @@ const ALIAS_RECUPERACION: Record<string, string> = {
  */
 const PREFIJOS_CON_PLATA: [string, string][] = [
     ['reclamo_del_cliente', 'reclamo_del_cliente'],
+    ['destino_dudoso', 'destino_dudoso'],
+    ['cobro_cambio', 'cobro_cambio'],
+    ['monto_sin_leer', 'monto_sin_leer'],
+    ['bot_apagado_comprobante', 'bot_apagado_comprobante'],
     ['monto_distinto_aplicado', 'monto_distinto_aplicado'],
     ['abono_en_revision', 'monto_distinto_aplicado'],
     ['pago_partido', 'pago_partido'],
@@ -567,9 +585,12 @@ export function filasParaAutocierrePorDecision(
         if (sha) candidatos.push(...deLaEscuela.filter((p) => p.receipt_image_sha256 === sha));
         if (referencias.length) {
             const refs = new Set(referencias);
+            // (Auditoría 7) Ambos lados normalizados con la regla del libro: la norm guardada pudo escribirse con la
+            // normalización vieja (con puntos o barras).
+            const refsNorm = new Set(referencias.map((r) => normalizeReference(r)).filter((r): r is string => !!r));
             candidatos.push(...deLaEscuela.filter((p) =>
-                (p.ocr_reference && refs.has(p.ocr_reference))
-                || (p.receipt_reference_norm && refs.has(p.receipt_reference_norm))));
+                (p.ocr_reference && (refs.has(p.ocr_reference) || refsNorm.has(normalizeReference(p.ocr_reference) ?? '')))
+                || (p.receipt_reference_norm && refsNorm.has(normalizeReference(p.receipt_reference_norm) ?? ''))));
         }
         for (const pago of candidatos) {
             const decision = decisionDelPago(pago, f.created_at);

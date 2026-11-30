@@ -20,6 +20,30 @@
 
 import type { PagoPendiente } from './whatsapp-receipt-matching.service';
 import { mesDePago, mesesDelTexto, NOMBRE_MES } from './whatsapp-eleccion-de-pago.service';
+import { conceptoDePago, conceptosNombrados, nombraMensualidad, sinLoNegado } from './whatsapp-otro-concepto.service';
+import { nombresDePila } from './whatsapp-nombre-de-pila';
+import { categoriaDelCobro } from './tipo-de-cobro';
+
+/**
+ * (H11, Monster 2026-11-18) Los conceptos que nombra un texto (sin lo negado), con la mensualidad. «Sara Valentina
+ * mensualidad y camisetas» → mensualidad + uniforme. Pura.
+ */
+function conceptosDelTexto(texto: string | null | undefined): string[] {
+    const t = sinLoNegado(String(texto ?? ''));
+    return [...(nombraMensualidad(t) ? ['mensualidad'] : []), ...conceptosNombrados(t)];
+}
+
+/**
+ * (I-4, 2026-11-27) El concepto de UN cobro en el mismo vocabulario que `conceptosDelTexto` (mensualidad, torneo,
+ * uniforme…): por su categoría y, si no, por su texto. Pura.
+ */
+export function conceptosDeUnCobro(c: { concept?: string | null; categoria?: string | null; due_date?: string | null } | null | undefined): string[] {
+    if (!c) return [];
+    const otro = conceptoDePago({ concept: String(c.concept ?? ''), categoria: c.categoria ?? null });
+    if (otro) return [otro];
+    const cat = categoriaDelCobro({ payment_category: c.categoria ?? null, concept: c.concept ?? null, due_date: c.due_date ?? null });
+    return cat === 'mensualidad' ? ['mensualidad'] : [];
+}
 
 const plano = (s: string | null | undefined) => String(s ?? '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
     .replace(/[^a-z0-9]+/g, ' ').trim();
@@ -99,44 +123,39 @@ export interface PersonaConNombre { id: string; nombre: string | null }
 
 /** Palabras que no identifican a nadie aunque estén en un nombre («de», «la») o que también son un mes. */
 const CONECTORES = new Set(['de', 'del', 'la', 'las', 'los', 'el', 'y', 'san', 'santa']);
-const MESES_PLANOS = new Set(NOMBRE_MES.map((m) => plano(m)));
 
 const palabrasDe = (nombre: string | null | undefined) =>
     [...new Set(plano(nombre).split(' ').filter((w) => w.length >= 3 && !CONECTORES.has(w)))];
 
 /**
- * El hijo de ESTA familia que nombran el pie, la nota del comprobante o los textos de la ráfaga, si es UNO solo.
- * Cuenta el nombre de pila con al menos un apellido, o una palabra del nombre que solo tiene ese hermano (los
- * apellidos los comparten, así que «Isabella» desempata entre Isabella y Juliana Rodríguez Amórtegui). Un nombre que
- * también es un mes («Abril», «Julio») necesita otra palabra más. Si nombra a dos, a ninguno o a alguien que no es
- * de la familia: null (se pregunta como siempre). Pura.
+ * El hijo de ESTA familia que nombran el pie, la nota del comprobante o los textos de la ráfaga, si es UNO solo y sin
+ * duda. (Auditoría 7) Por la regla única del nombre de pila (`nombresDePila`): el nombre de pila como palabra completa
+ * (y, entre homónimos de pila, la palabra que los distingue); nunca un apellido suelto ni una palabra común («Bueno»,
+ * «Paz») ni un mes («Abril»). Si nombra a dos, a ninguno, o trae un nombre dudoso: null (se pregunta). Pura.
  *
  * Casos de la auditoría: pie «Mensualidad Isabella Rodríguez Amórtegui» (se preguntó por Juliana); pie «Juan Diego
  * Osorio» (se preguntó por Victoria); «pago del mes de noviembre de mi hija Antonella» («¿De cuál deportista es?»).
  */
-export function hijoNombrado<T extends PersonaConNombre>(textos: (string | null | undefined)[], hijos: T[]): T | null {
+export function hijoNombrado<T extends PersonaConNombre>(
+    textos: (string | null | undefined)[], hijos: T[],
+    /**
+     * (Auditoría 7, regla 1) TODO lo escrito en la ventana del comprobante (pie, textos de la ráfaga SIN filtrar, nota).
+     * Si ahí aparece OTRO hijo (o un nombre dudoso), el nombre no decide: «1. ANA Nov $90.000» / «2. LUCIANA $90.000»
+     * son dos comprobantes de la misma ráfaga (sombra #215).
+     */
+    ventana?: (string | null | undefined)[],
+): T | null {
     const conNombre = hijos.filter((h) => h.nombre && plano(h.nombre));
     if (!conNombre.length) return null;
-    const t = ` ${plano(textos.filter(Boolean).join(' · '))} `;
-    if (t.trim().length < 3) return null;
-    const veces = new Map<string, number>();
-    for (const h of conNombre) for (const w of palabrasDe(h.nombre)) veces.set(w, (veces.get(w) ?? 0) + 1);
-    const escritasDe = (h: T) => palabrasDe(h.nombre).filter((w) => t.includes(` ${w} `));
-    /** Una palabra que solo tiene este hermano (su nombre de pila, casi siempre), y que no es un mes. */
-    const conPalabraPropia = (h: T) => conNombre.length >= 2
-        && escritasDe(h).some((w) => veces.get(w) === 1 && !MESES_PLANOS.has(w) && w.length >= 4);
-    const nombrados = conNombre.filter((h) => {
-        const escritas = escritasDe(h);
-        if (!escritas.length) return false;
-        // Nombre de pila + al menos un apellido (u otro nombre).
-        if (escritas.includes(palabrasDe(h.nombre)[0]) && escritas.length >= 2) return true;
-        return conPalabraPropia(h);
-    });
-    if (nombrados.length === 1) return nombrados[0];
-    // «María Camila Torres» nombra a María Camila y, por «María» + «Torres», también a María José: gana la que
-    // tiene escrita una palabra que es solo suya.
-    const propias = nombrados.filter(conPalabraPropia);
-    return propias.length === 1 ? propias[0] : null;
+    const personas = conNombre.map((h) => ({ clave: h.id, nombre: h.nombre }));
+    const l = nombresDePila(textos, personas);
+    if (l.dudoso || l.nombradas.size !== 1) return null;
+    const [id] = [...l.nombradas];
+    if (ventana) {
+        const v = nombresDePila(ventana, personas);
+        if (v.dudoso || [...v.nombradas].some((k) => k !== id)) return null;
+    }
+    return conNombre.find((h) => h.id === id) ?? null;
 }
 
 /**
@@ -168,6 +187,8 @@ export function mesNombrado(
  */
 export function acotarCobrosPorLoEscrito(
     opciones: PagoPendiente[], textos: (string | null | undefined)[], monto: number | null,
+    /** (Auditoría 7) La ventana completa: si nombra a otro hijo, no se acota por nombre (`hijoNombrado`). */
+    ventana?: (string | null | undefined)[],
 ): { elegido: PagoPendiente | null; opciones: PagoPendiente[] | null; por: 'nombre' | 'nombre_y_mes' | null } {
     const hijos = new Map<string, PersonaConNombre>();
     for (const p of opciones) {
@@ -175,7 +196,7 @@ export function acotarCobrosPorLoEscrito(
         if (id && p.atleta && !hijos.has(id)) hijos.set(id, { id, nombre: p.atleta });
     }
     if (hijos.size < 2) return { elegido: null, opciones: null, por: null };
-    const hijo = hijoNombrado(textos, [...hijos.values()]);
+    const hijo = hijoNombrado(textos, [...hijos.values()], ventana);
     if (!hijo) return { elegido: null, opciones: null, por: null };
     let suyos = opciones.filter((p) => (p.child_id ?? p.atleta ?? '') === hijo.id);
     let por: 'nombre' | 'nombre_y_mes' = 'nombre';
@@ -187,11 +208,9 @@ export function acotarCobrosPorLoEscrito(
     if (monto !== null) {
         const delMonto = suyos.filter((p) => igual(Number(p.amount), monto));
         if (delMonto.length === 1) return { elegido: delMonto[0], opciones: suyos, por };
-        // Varios del mismo valor del MISMO deportista: el más antiguo (la regla de la escuela, 2026-09-15).
-        if (delMonto.length > 1) {
-            const masAntiguo = [...delMonto].sort((a, b) => String(a.due_date ?? '9999').localeCompare(String(b.due_date ?? '9999')))[0];
-            return { elegido: masAntiguo, opciones: suyos, por };
-        }
+        // Varios del mismo valor del MISMO deportista y no dijo el mes: se pregunta entre ellos (2026-11-27 y auditoría 7:
+        // nunca «el más antiguo» en silencio; el más viejo pudo pagarse por fuera).
+        if (delMonto.length > 1) return { elegido: null, opciones: delMonto, por };
     }
     return { elegido: null, opciones: suyos.length && suyos.length < opciones.length ? suyos : null, por };
 }
@@ -479,6 +498,12 @@ export interface UltimoResultado {
     texto?: string | null;
     /** Minutos desde ese mensaje. Sin dato, se asume dentro de la ventana. */
     minutos?: number | null;
+    /**
+     * (I-4, 2026-11-27) El cobro donde quedó el comprobante (concepto, categoría, vencimiento). Cuando viene, la
+     * corrección se compara contra SU categoría y su mes, no contra el texto del bot: «Lo dejé en revisión con
+     * *noviembre* de *Sofía*» no dice «mensualidad», y «pago mensualidad noviembre Sofía» NO es un reclamo.
+     */
+    cobro?: { concept?: string | null; categoria?: string | null; due_date?: string | null } | null;
 }
 
 export type Correccion =
@@ -516,7 +541,13 @@ export function esCorreccionDeResultado(texto: string | null | undefined, ultimo
     if (noEraPago) return INSISTE_QUE_ES_PAGO_RE.test(t) ? { tipo: 'si_es_un_pago' } : null;
 
     const mesesDichos = mesesDelTexto(crudo);
-    const mesesDelResultado = mesesDelTexto(String(ultimoResultado.texto ?? ''));
+    // (I-4) Con el cobro a la mano, el mes es el de la mensualidad donde quedó (otro concepto no tiene mes).
+    const cobroRes = ultimoResultado.cobro ?? null;
+    const mesDelCobro = cobroRes && conceptosDeUnCobro(cobroRes)[0] === 'mensualidad'
+        ? mesDePago({ due_date: cobroRes.due_date ?? null, concept: cobroRes.concept ?? '' } as PagoPendiente) : null;
+    const mesesDelResultado = cobroRes
+        ? (mesDelCobro !== null ? [mesDelCobro] : [])
+        : mesesDelTexto(String(ultimoResultado.texto ?? ''));
     const otroMes = mesesDichos.find((m) => !mesesDelResultado.includes(m)) ?? null;
     if (CORRIGE_RE.test(t) && (mesesDichos.length > 0 || DE_LA_FAMILIA_RE.test(t) || /\b(clinica|torneo|uniforme|inscripcion|matricula|vacacional)\b/.test(t))) {
         return { tipo: 'mes_o_concepto', mesDicho: otroMes };
@@ -524,6 +555,18 @@ export function esCorreccionDeResultado(texto: string | null | undefined, ultimo
     // Nombra un mes distinto del que se le confirmó, hablando de un pago: también es una corrección.
     if (otroMes !== null && mesesDelResultado.length > 0 && /\b(pago|pague|pagando|comprobante|mensualidad|es de|es el de)\b/.test(t)) {
         return { tipo: 'mes_o_concepto', mesDicho: otroMes };
+    }
+    // (H11, Monster 2026-11-18) «Sara Valentina mensualidad y camisetas» tras «comprobante … para torneo»: nombra
+    // conceptos que el resultado no tenía (sin «es para» ni mes). Una pregunta («¿cuánto vale el uniforme?») no.
+    // (I-4) Se compara contra la categoría del COBRO donde quedó; sin cobro, contra el texto del resultado, y un resultado
+    // que nombra un mes sin otro concepto es de la mensualidad.
+    if (!crudo.includes('?')) {
+        const dichos = conceptosDelTexto(crudo);
+        let delResultado = ultimoResultado.cobro ? conceptosDeUnCobro(ultimoResultado.cobro) : conceptosDelTexto(ultimoResultado.texto);
+        if (!delResultado.length && mesesDelResultado.length) delResultado = ['mensualidad'];
+        if (dichos.length && delResultado.length && dichos.some((c) => !delResultado.includes(c))) {
+            return { tipo: 'mes_o_concepto', mesDicho: otroMes };
+        }
     }
     return null;
 }
@@ -537,6 +580,8 @@ export function puedeSerCorreccion(texto: string | null | undefined): boolean {
     const t = plano(crudo);
     if (!t || t.split(' ').length < 2) return false;
     if (INSISTE_QUE_ES_PAGO_RE.test(t) || NO_REVISADO_RE.test(t) || CORRIGE_RE.test(t)) return true;
+    // (H11) Nombra un concepto (mensualidad, camisetas, torneo…) sin preguntar: puede corregir el resultado.
+    if (!crudo.includes('?') && conceptosDelTexto(crudo).length > 0) return true;
     return mesesDelTexto(crudo).length > 0 && /\b(pago|pague|pagando|comprobante|mensualidad|es de|es el de)\b/.test(t);
 }
 

@@ -17,3 +17,20 @@ export const ACUDIENTE_V2 = import.meta.env.VITE_ACUDIENTE_V2 !== 'false';
 // reglas que el acudiente. `false` en Vercel + redesplegar = versión anterior.
 export const ENTRENADOR_V2 = import.meta.env.VITE_ENTRENADOR_V2 !== 'false';
 export const DEPORTISTA_V2 = import.meta.env.VITE_DEPORTISTA_V2 !== 'false';
+
+// Glosas (aclaraciones) APAGADAS por orden del usuario (2026-11-27, incidente
+// Monster): no se abren glosas nuevas desde la app (ni el botón «Glosar» ni el
+// interruptor de glosa automática). Las que ya existen se siguen resolviendo en
+// la pestaña Glosas. Para un comprobante que es de otro cobro va «Este
+// comprobante es de otro cobro» (mover_comprobante_a_cobros). Se prende solo con
+// `VITE_GLOSAS_HABILITADAS=true` (el BFF tiene su propia bandera GLOSAS_HABILITADAS).
+export const GLOSAS_HABILITADAS = import.meta.env.VITE_GLOSAS_HABILITADAS === 'true';
+
+/**
+ * Pura: ¿se muestra el interruptor «Abrir glosa automática»? Con glosas
+ * habilitadas, siempre; con glosas apagadas, SOLO si la escuela lo tiene
+ * prendido, para que lo pueda apagar (ocultarlo lo dejaba prendido sin salida).
+ */
+export function mostrarInterruptorAutoGlosa(glosasHabilitadas: boolean, autoGlosaPrendida: boolean | null | undefined): boolean {
+  return glosasHabilitadas || autoGlosaPrendida === true;
+}

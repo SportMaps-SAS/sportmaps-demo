@@ -316,7 +316,7 @@ export async function comprobanteSimulado(
             const { buildVerdictContext } = await import('./receipt-context.service');
             const { evaluateVerdict, normalizeReference } = await import('./receipt-verdict');
             const vctx = await buildVerdictContext(schoolId, {
-                referenceNorm: normalizeReference(ocr.reference), imageSha256: sha,
+                referenceNorm: normalizeReference(ocr.reference), reference: ocr.reference ?? null, imageSha256: sha,
                 expectedAmount: r.esperado ?? r.pago.amount, paymentId: r.pago.id,
             });
             veredicto = evaluateVerdict(ocr, vctx);

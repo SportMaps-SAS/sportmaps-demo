@@ -12,12 +12,13 @@ import { z } from 'zod';
 import { createClient } from '@supabase/supabase-js';
 import { requireAuth, AuthenticatedRequest } from '../middlewares/authMiddleware';
 import {
-    createGlosa, respondGlosa, conciliateGlosa, resolveGlosa, reopenGlosa,
+    createGlosa, respondGlosa, conciliateGlosa, resolveGlosa, reopenGlosa, estadoDelCobroDeGlosa,
     listGlosasBySchool, listGlosasForParent,
     sendGlosaCreatedEmail, sendGlosaRespondedEmail, sendGlosaResolvedEmail,
     GlosaRpcError,
 } from '../services/glosa.service';
 import { sellarComprobante, respuestaDelSellado, limiteSellado } from '../services/comprobante-sellado.service';
+import { glosasHabilitadas, MENSAJE_GLOSAS_APAGADAS } from '../services/glosas-bandera';
 
 const router = Router();
 
@@ -36,6 +37,36 @@ const REASONS = [
 // Mapea el código Postgres del RPC a un HTTP status con mensaje claro.
 function sendGlosaError(err: unknown, res: Response) {
     const code = err instanceof GlosaRpcError ? err.code : undefined;
+    // (2026-11-27, base v3) Errores de negocio del núcleo de aprobación (P0001): texto claro, nunca un éxito.
+    const msg = String((err as Error)?.message ?? '');
+    // (Base v5) `supera_comprobante` del trigger llega con mensaje legible y el código en `details`.
+    const detalle = String((err as GlosaRpcError)?.details ?? '');
+    // (Base 20261127130504/…509) `comprobante_ya_aplicado` pasó a `comprobante_ya_acreditado` («en este u otros cobros»);
+    // se leen los dos para que el BFF funcione con y sin la migración.
+    if (/^comprobante_ya_(aplicado|acreditado)/.test(msg)) {
+        return res.status(409).json({ error: 'No se aceptó: ese comprobante ya se acreditó (en este u otros cobros). Ratifica la aclaración o mueve el comprobante; si la familia pagó más, registra el abono con su comprobante.', code: 'comprobante_ya_acreditado' });
+    }
+    if (/^glosa_sin_comprobante/.test(msg)) {
+        return res.status(409).json({ error: 'No se aceptó: el cobro ya no está en aclaración con su comprobante. Resuélvelo desde Pagos o ratifica la aclaración.', code: 'glosa_sin_comprobante' });
+    }
+    if (/^glosa_no_reabrible/.test(msg)) {
+        return res.status(409).json({ error: 'No se puede reabrir: el comprobante ya se soltó del cobro o el cobro ya no está abierto. Pide a la familia que lo envíe de nuevo.', code: 'glosa_no_reabrible' });
+    }
+    if (/^comprobante_otra_familia/.test(msg)) {
+        return res.status(409).json({ error: 'No se aceptó: ese comprobante ya pagó un cobro de otra familia.', code: 'comprobante_otra_familia' });
+    }
+    if (/^supera_comprobante/.test(msg) || /^supera_comprobante\b/.test(detalle) || /^El comprobante trae /.test(msg)) {
+        return res.status(409).json({ error: 'No se aceptó: el comprobante trae menos de lo que se iba a registrar.', code: 'supera_comprobante' });
+    }
+    if (/^nivel_3: el comprobante no cubre el cobro y la escuela no recibe abonos/.test(msg)) {
+        return res.status(409).json({ error: 'No se aceptó: el comprobante no cubre el cobro y la escuela no recibe abonos. Ratifica la aclaración o pide el resto.', code: 'nivel_3' });
+    }
+    if (/^cobro_cambio/.test(msg)) {
+        return res.status(409).json({ error: 'El cobro cambió mientras tanto. Actualiza la pantalla y vuelve a intentarlo.', code: 'cobro_cambio' });
+    }
+    if (/^sin_comprobante/.test(msg)) {
+        return res.status(409).json({ error: 'El cobro ya no tiene un comprobante en revisión.', code: 'sin_comprobante' });
+    }
     switch (code) {
         case '23505':
             return res.status(409).json({ error: 'Este pago ya tiene una aclaración en curso.' });
@@ -76,6 +107,8 @@ const CreateSchema = z.object({
 });
 
 router.post('/', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    // Glosas apagadas (2026-11-27): no se abren nuevas; ver y resolver las que existen sigue igual.
+    if (!glosasHabilitadas()) return res.status(409).json({ error: MENSAJE_GLOSAS_APAGADAS, code: 'GLOSAS_DESACTIVADAS' });
     const parsed = CreateSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Datos inválidos', details: parsed.error.issues });
     try {
@@ -106,12 +139,22 @@ const ResolveSchema = z.object({
 });
 
 router.post('/:id/resolve', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    // (Auditoría H2, atacante) Con las glosas apagadas tampoco se resuelven por la API: ACEPTADA aprobaba el cobro con
+    // el comprobante de la glosa por un camino que la pantalla ya no ofrece. Las que vencen las ratifica el cron.
+    if (!glosasHabilitadas()) return res.status(409).json({ error: MENSAJE_GLOSAS_APAGADAS, code: 'GLOSAS_DESACTIVADAS' });
     const parsed = ResolveSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Datos inválidos', details: parsed.error.issues });
     try {
         await resolveGlosa(req.user.id, String(req.params.id), parsed.data.outcome, parsed.data.resolutionNote);
         void sendGlosaResolvedEmail(String(req.params.id), parsed.data.outcome, req.log);
-        return res.json({ ok: true });
+        // (2026-11-27, base v3) ACEPTADA puede dejar el cobro `partial` (abono) sin lanzar: se relee y se devuelve el
+        // estado real para que la pantalla no diga «aprobado» de un abono.
+        const cobro = await estadoDelCobroDeGlosa(String(req.params.id));
+        return res.json({
+            ok: true, estado: cobro?.estado ?? null, es_abono: cobro?.esAbono ?? false,
+            // (Base v5) Quedó pagado pero con revisión (el comprobante también acreditó en otra identidad): se muestra.
+            ...(cobro?.revisar ? { revisar: cobro.revisar } : {}),
+        });
     } catch (err) {
         req.log?.warn({ err }, '[glosa] resolve falló');
         return sendGlosaError(err, res);
@@ -121,6 +164,8 @@ router.post('/:id/resolve', requireAuth, async (req: AuthenticatedRequest, res: 
 const ReopenSchema = z.object({ note: z.string().trim().min(1, 'La nota es obligatoria') });
 
 router.post('/:id/reopen', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    // (Auditoría H2) Reabrir devuelve el comprobante al cobro: con las glosas apagadas, no.
+    if (!glosasHabilitadas()) return res.status(409).json({ error: MENSAJE_GLOSAS_APAGADAS, code: 'GLOSAS_DESACTIVADAS' });
     const parsed = ReopenSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Datos inválidos', details: parsed.error.issues });
     try {

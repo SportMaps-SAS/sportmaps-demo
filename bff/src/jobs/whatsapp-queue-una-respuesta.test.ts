@@ -48,6 +48,16 @@ function makeChain(result: any, table?: string) {
         single: () => Promise.resolve(result),
         then: (resolve: any, reject: any) => Promise.resolve(result).then(resolve, reject),
     };
+    // (2026-11-27, H9) El estampado verifica que la escritura tocó el cobro: el `update … select('id')` de
+    // payments devuelve la fila estampada (en la base real, [] si el cobro ya no estaba pendiente).
+    if (table === 'payments') {
+        const upd = chain.update;
+        chain.update = (v: any) => {
+            upd(v);
+            if (!result?.error) chain.then = (res: any, rej: any) => Promise.resolve({ data: [{ id: 'estampado' }], error: null }).then(res, rej);
+            return chain;
+        };
+    }
     return chain;
 }
 
@@ -149,6 +159,8 @@ vi.mock('../services/receipt-context.service', () => ({
 vi.mock('../services/receipt-verdict', () => ({
     normalizeDestination: (d: any) => d,
     normalizeReference: (r: any) => r,
+    formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+    mismaReferencia: (a: any, b: any) => !!a && a === b,
     destinationMatchesRegistered: () => true,
     evaluateVerdict: vi.fn(() => ({ verdict: 'YELLOW', reasons: [] })),
 }));
@@ -157,9 +169,11 @@ vi.mock('../services/receipt-approval.service', () => ({
     redRejectionMessage: vi.fn(() => ''),
 }));
 
+// (2026-11-27) Dos hermanos (c1 y c2), cada uno con UNA mensualidad abierta: al día, el monto exacto se aplica solo.
+// Con las dos mensualidades del MISMO deportista y sin el mes escrito, ahora se pregunta (nunca «el más antiguo»).
 const PAGOS = [
     { id: 'p-sep', concept: 'Mensualidad 09/2026', amount: 90000, child_id: 'c1' },
-    { id: 'p-oct', concept: 'Mensualidad 10/2026', amount: 180000, child_id: 'c1' },
+    { id: 'p-oct', concept: 'Mensualidad 10/2026', amount: 180000, child_id: 'c2' },
 ];
 const resolverPagoMock = vi.fn();
 vi.mock('../services/whatsapp-receipt-matching.service', () => ({
@@ -218,8 +232,8 @@ describe('…9ed973 / …b62e3f: familia con cuenta, una foto', () => {
         expect(sendTextMessageMock).not.toHaveBeenCalled();
         const [, , cuerpo, botones] = sendInteractiveButtonsMock.mock.calls[0];
         expect(cuerpo.startsWith('Hola 👋 soy el asistente automático')).toBe(true);
-        expect(cuerpo).toContain('Listo: comprobante de *$180.000* para *octubre*. La escuela lo confirma.');
-        expect(cuerpo.indexOf('Listo: comprobante')).toBeLessThan(cuerpo.indexOf('Responde *SÍ*'));
+        expect(cuerpo).toContain('Recibí tu comprobante de *$180.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *octubre*; si es de otro mes, concepto o persona, escríbemelo.');
+        expect(cuerpo.indexOf('Recibí tu comprobante de *$180.000*')).toBeLessThan(cuerpo.indexOf('Responde *SÍ*'));
         expect(botones).toEqual(BOTONES);
         // Ni la pregunta aparte ni el acuse.
         expect(ofrecerConsentimientoMock).not.toHaveBeenCalled();
@@ -235,7 +249,7 @@ describe('…9ed973 / …b62e3f: familia con cuenta, una foto', () => {
         await runWhatsAppQueue();
         expect(mensajesDelBot()).toBe(1);
         expect(sendInteractiveButtonsMock).not.toHaveBeenCalled();
-        expect(enviados()[0]).toMatch(/^Listo: comprobante de \*\$180\.000\* para \*octubre\*/);
+        expect(enviados()[0]).toMatch(/^Recibí tu comprobante de \*\$180\.000\* 📄 La escuela lo revisa/);
     });
 
     it('si Meta rechaza los botones, sale el MISMO mensaje como texto (uno, no dos)', async () => {
@@ -293,7 +307,7 @@ describe('…8804c0: familia sin cuenta', () => {
         state.dijoSinCuenta = true;
         await runWhatsAppQueue();
         expect(mensajesDelBot()).toBe(1);
-        expect(enviados()[0]).toBe('Recibí tu comprobante 📄 Se lo paso a la escuela para que lo aplique.');
+        expect(enviados()[0]).toBe('Recibí tu comprobante 📄 Se lo paso a la escuela para que lo registre.');
         expect(enviados()[0]).not.toContain('cuenta');
     });
 });
@@ -416,11 +430,13 @@ describe('Bandeja: número desconocido', () => {
         expect(mensajesDelBot()).toBe(0);
     });
 
-    it('sin hablar de pagos y la imagen NO es un comprobante (un afiche con un precio): sigue sin ruido, sin guardar', async () => {
+    it('sin hablar de pagos y la imagen NO es un comprobante (un afiche con un precio): sigue sin ruido (el archivo se guarda)', async () => {
         state.textos = [{ text_body: 'Urgente' }];
         extractReceiptMock.mockResolvedValue({ isReceipt: false, isTransactionList: false, amount: 90000, destination: null });
         await runWhatsAppQueue();
-        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(false);
+        // (2026-11-27, invertido) TODA imagen o documento entrante se guarda antes de decidir (Meta borra el medio a los
+        // ~10–14 días); sigue en silencio y sin bandeja.
+        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(true);
         expect(updatesCola.find((u) => u.status === 'ignored')).toMatchObject({ result_type: 'none', error_message: 'contacto_no_atendido' });
         expect(mensajesDelBot()).toBe(0);
     });
@@ -429,8 +445,8 @@ describe('Bandeja: número desconocido', () => {
         state.atencion = { atender: false, tipo: 'personal', botEncendido: true };
         state.textos = [{ text_body: 'te mando el pago' }];
         await runWhatsAppQueue();
-        // Sin cuentas de la escuela con qué cruzar el destino: no se guarda ni se escala.
-        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(false);
+        // Sin cuentas de la escuela con qué cruzar el destino: no se escala (2026-11-27: el archivo sí se guarda).
+        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(true);
         expect(mensajesDelBot()).toBe(0);
     });
 });

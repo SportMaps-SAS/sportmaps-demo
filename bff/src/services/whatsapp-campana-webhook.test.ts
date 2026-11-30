@@ -109,7 +109,9 @@ beforeEach(() => {
 });
 
 describe('webhook — respuesta a una campaña', () => {
-    it('«No recibir más» de la plantilla: baja de promociones y confirmación, sin pasar por debeAtender (bot apagado incluido)', async () => {
+    // (2026-11-27, invertido) Interruptor único: con el bot apagado la baja se REGISTRA pero no se confirma por mensaje
+    // (antes: confirmación aun con el bot apagado). Sin fila de ajustes del asistente en esta base = apagado.
+    it('«No recibir más» de la plantilla con el bot apagado: baja de promociones registrada, sin mensaje, sin pasar por debeAtender', async () => {
         await handleBotTurn(req, INTEGRATION, 'conv-1', mensaje({ botonId: `smc:${CAMP}:baja`, textBody: 'No recibir más' }));
         expect(atencion.debeAtender).not.toHaveBeenCalled();
         // Baja de promociones (no la baja total): sus avisos de pago le siguen llegando.
@@ -117,6 +119,13 @@ describe('webhook — respuesta a una campaña', () => {
             p_integration_id: INTEGRATION.id, p_school_id: ESC, p_contact_wa_id: TEL, p_ref: 'w1',
         });
         expect(db.rpc.some((l) => l.fn === 'wa_register_optin')).toBe(false);
+        expect(db.t.whatsapp_campana_envios[0].estado).toBe('baja');
+        expect(enviados.texto).toHaveLength(0);
+    });
+
+    it('«No recibir más» con el bot encendido: baja y confirmación', async () => {
+        db.t.whatsapp_settings = [{ integration_id: INTEGRATION.id, ai_enabled: true }];
+        await handleBotTurn(req, INTEGRATION, 'conv-1', mensaje({ botonId: `smc:${CAMP}:baja`, textBody: 'No recibir más' }));
         expect(db.t.whatsapp_campana_envios[0].estado).toBe('baja');
         expect(enviados.texto).toHaveLength(1);
         expect(enviados.texto[0]).toMatch(/no volverás a recibir promociones de Monster´s Volley Club/);

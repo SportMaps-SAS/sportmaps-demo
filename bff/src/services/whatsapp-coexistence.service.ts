@@ -192,6 +192,31 @@ type EchoGuardado = {
  * Si la consulta falla se responde "humano": es el comportamiento de antes y
  * no marca de golpe todo como automático por un error de red.
  */
+/**
+ * (2026-11-27, V02/F10) El saludo y el mensaje de ausencia de la app del negocio salen SOLO como respuesta a un
+ * entrante, en segundos. Un texto repetido a 3+ contactos que NO sigue a un entrante de ese contacto en esta ventana
+ * lo escribió (o lo pegó) la escuela desde el celular: una difusión, no la app. Monster, 2026-11-26/27: 105 echos de
+ * una difusión manual («¡Este viernes 27 de noviembre tenemos una oportunidad especial…») quedaron «automáticos».
+ */
+export const ECHO_RESPUESTA_DE_APP_MS = 60_000;
+
+/** ¿Hubo un entrante de ESTA conversación en los `ECHO_RESPUESTA_DE_APP_MS` antes del echo? Ante error: true (como antes). */
+async function sigueAUnEntrante(conversationId: string, hasta: number): Promise<boolean> {
+    try {
+        const { data, error } = await supabase.from('whatsapp_messages')
+            .select('id')
+            .eq('conversation_id', conversationId)
+            .eq('direction', 'inbound')
+            .gte('wa_timestamp', new Date(hasta - ECHO_RESPUESTA_DE_APP_MS).toISOString())
+            .lte('wa_timestamp', new Date(hasta).toISOString())
+            .limit(1);
+        if (error) return true;
+        return Array.isArray(data) && data.length > 0;
+    } catch {
+        return true;
+    }
+}
+
 export async function esEchoAutomatico(params: {
     integrationId: string;
     conversationId: string;
@@ -225,7 +250,8 @@ export async function esEchoAutomatico(params: {
     const iguales = ((data ?? []) as EchoGuardado[]).filter((r) =>
         r.wa_message_id !== params.waMessageId && normalizarTextoEcho(r.text_body) === normalizado);
     const contactos = new Set([params.conversationId, ...iguales.map((r) => r.conversation_id)]);
-    const automatico = esTextoAutomatico(normalizado, contactos.size);
+    // (V02/F10) Repetido a 3+ contactos, pero sin un entrante justo antes: lo escribió la escuela (difusión).
+    const automatico = esTextoAutomatico(normalizado, contactos.size) && await sigueAUnEntrante(params.conversationId, hasta);
     return { automatico, previosSinMarca: automatico ? iguales.filter((r) => !esSalienteAutomatico(r)) : [] };
 }
 

@@ -27,6 +27,7 @@ import {
     Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
 import { FileText, Inbox, Loader2 } from 'lucide-react';
+import { detalleLegible } from '@/lib/whatsapp/motivosLegibles';
 
 export interface FilaPorClasificar {
     id: string;
@@ -178,7 +179,7 @@ export function PorClasificarCard({ schoolId, onCambio }: { schoolId: string; on
                                         {f.banco ? ` · ${f.banco}` : ''}
                                     </div>
                                     {(f.propuesta?.texto || f.propuesta?.detalle) && (
-                                        <div className="line-clamp-2 text-xs italic text-muted-foreground">{f.propuesta?.texto || f.propuesta?.detalle}</div>
+                                        <div className="line-clamp-2 text-xs italic text-muted-foreground">{detalleLegible(f.propuesta?.texto || f.propuesta?.detalle)}</div>
                                     )}
                                 </div>
                                 <div className="flex flex-wrap gap-2 sm:justify-end">

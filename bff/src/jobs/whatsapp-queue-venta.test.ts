@@ -317,6 +317,8 @@ vi.mock('../services/receipt-verdict', () => {
     return {
         normalizeDestination: (d: any) => d,
         normalizeReference: (r: any) => r,
+        formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+        mismaReferencia: (a: any, b: any) => !!a && a === b,
         destinationMatchesRegistered: (d: any, a: any[]) => clasificar(d, a) !== 'none',
         classifyDestinationMatch: clasificar,
         maskedDestinationSuffix: () => null,
@@ -987,7 +989,7 @@ describe('PRIVACIDAD — número sin verificar (Ethann, bd8a1532): nunca nombres
         const bot = responderDelBot();
         await resolverRespuestaDeCobro(INTEGRACION as any, TEL, 'ETHANN MATÍAS PEDRAZA PINTO', bot.fn as any);
         expect(evaluatePaymentReceiptMock).toHaveBeenCalledTimes(1);
-        expect(bot.enviados.map((e) => e.texto)).toEqual(['¡Listo! ✅ Quedó registrado tu pago de *$117.750*. Gracias.']);
+        expect(bot.enviados.map((e) => e.texto)).toEqual(['Recibí tu comprobante de *$117.750* y quedó registrado ✅ (la escuela lo validó). Gracias.']);
     });
 
     it('(R5) «…comprobante de pago de Ethann Pedraza» (nombre + apellido, única coincidencia) con un cobro abierto de $117.750: NO se pregunta ni se aplica solo → ACCIÓN con la propuesta exacta; a él, nada del menor', async () => {
@@ -1054,8 +1056,8 @@ describe('aprobación automática: cada camino de comprobante del bot pasa por e
             comprobante(300000), 'A');
         const pago = pagos()[0];
         expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith(pago.id, undefined);
-        expect(textosEnviados()).toEqual(['¡Listo! ✅ Quedó registrado tu pago de *$300.000* para la *Clínica de armadores y atacantes* '
-            + 'a nombre de *Nicolás Cubides Ávila*. Tu cupo está confirmado.' + PIDE_FECHA]);
+        expect(textosEnviados()).toEqual(['Recibí tu comprobante de *$300.000* para la *Clínica de armadores y atacantes* '
+            + 'a nombre de *Nicolás Cubides Ávila* y quedó registrado ✅ (la escuela lo validó). Tu cupo está confirmado.' + PIDE_FECHA]);
     });
 
     it('venta de un servicio, la respuesta al nombre de quien asiste: también se evalúa', async () => {

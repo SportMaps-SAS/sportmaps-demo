@@ -43,16 +43,15 @@
 import type { Logger } from 'pino';
 import { supabase } from '../config/supabase';
 import { extractReceipt, type OcrResult } from './ocr.service';
-import { normalizeReference } from './receipt-verdict';
+import { normalizeReference, formasGuardadasDeReferencia } from './receipt-verdict';
 import {
     pagosPendientesDe, resolverPago, describirPago, type PagoPendiente,
 } from './whatsapp-receipt-matching.service';
 import crypto from 'node:crypto';
 import {
-    destinoEsDeLaEscuela, destinoFueraDeSportmaps, estamparComprobante, obtenerArchivoDeFila, elegirPorPista,
+    destinoEsDeLaEscuela, destinoFueraDeSportmaps, estamparComprobante, obtenerArchivoDeFila, soltarArchivoDeFila, elegirPorPista,
     pistaDesdeTextos, type FilaCola,
 } from '../jobs/whatsapp-queue.job';
-import { elMasAntiguoDelMismoDeportista } from './whatsapp-cobro-por-texto.service';
 import {
     cargarRecargos, cubrirCobrosConComprobante, huellasDelComprobante, ordenarDelMasAntiguo, textoExcedente,
 } from './whatsapp-excedente.service';
@@ -74,6 +73,7 @@ import {
 import { cargarItemsDeTorneo, cruzarTorneo, motivoTorneo, type ItemDeTorneo } from './whatsapp-torneos-pago.service';
 import { candidatosParaPreguntar, nombreDelMes } from './whatsapp-comprobante-guiado.service';
 import { deportistaPorNombreSinVerificar } from './whatsapp-comprobante-de-ficha.service';
+import { revisarDestino } from './whatsapp-destino-seguro.service';
 
 // ─── Tipos ───────────────────────────────────────────────────────────────────
 
@@ -236,7 +236,28 @@ export function pagosQueYaCubren(
  * Qué hacer con un comprobante ya leído. Función pura: es LA regla, se prueba
  * sin mocks.
  */
-export function decidirRecuperacion(e: {
+/**
+ * (H1/H2, 2026-11-27) La gemela de `revisarDestino` del worker: si lo escrito (pie, chat, nota del comprobante)
+ * nombra a otra persona, otro concepto u otro mes que el cobro elegido, o el sobrante cae con cobros de varias
+ * personas, NO se estampa: va al buzón (`monto_distinto`) con el resumen. Pura.
+ */
+export function decidirRecuperacion(e: Parameters<typeof decidirRecuperacionSinRevisar>[0]): DecisionDeRecuperacion {
+    const d = decidirRecuperacionSinRevisar(e);
+    if ((d.decision !== 'en_revision' && d.decision !== 'abono_en_revision') || !d.pago) return d;
+    const monto = typeof e.ocr.amount === 'number' && e.ocr.amount > 0 ? e.ocr.amount : null;
+    const dudoso = revisarDestino({
+        destinos: [d.pago, ...(d.pagosCubiertos ?? [])],
+        pendientes: e.pendientes,
+        textos: [e.pie, e.ocr.description, ...(e.textos ?? [])],
+        monto,
+        excedente: !!d.excedente,
+        nota: e.ocr.description ?? null,
+    });
+    if (!dudoso) return d;
+    return { decision: 'monto_distinto', motivo: `destino_dudoso: ${dudoso.codigo}: ${dudoso.resumen}` };
+}
+
+function decidirRecuperacionSinRevisar(e: {
     familia: Familia;
     ocr: OcrResult;
     destinoDeLaEscuela: boolean;
@@ -303,9 +324,22 @@ export function decidirRecuperacion(e: {
                 pagoRegistradoId: reg.id,
             };
         }
+        const refN = normalizeReference(ocr.reference ?? null);
+        const refR = normalizeReference(reg.ocr_reference ?? null);
+        if (refN && refR && refN.length >= 6 && refN === refR) {
+            return {
+                decision: 'ya_registrado',
+                motivo: `la referencia ${ocr.reference} ya está en el pago ${reg.status} (${reg.concept ?? reg.id})`,
+                pagoRegistradoId: reg.id,
+            };
+        }
+        // (D6, auditoría 5) Mismo monto y fecha NO prueba que sea el mismo pago (sin referencia en alguno de los dos):
+        // puede ser uno nuevo del mismo valor. «Ya registrado» queda solo para la misma referencia o la misma imagen
+        // (`yaUsadoEn`, arriba); esto va al buzón como acción.
         return {
-            decision: 'ya_registrado',
-            motivo: `ya hay un pago ${reg.status} de ${monto} (${reg.concept ?? reg.id}, ${reg.payment_date ?? reg.updated_at?.slice(0, 10) ?? 's/f'})`,
+            decision: 'varios_cobros',
+            motivo: `puede ser el pago ya registrado (${reg.status} de ${monto}: ${reg.concept ?? reg.id}, ${reg.payment_date ?? reg.updated_at?.slice(0, 10) ?? 's/f'}) `
+                + 'o un pago NUEVO del mismo valor (por ejemplo, el mes siguiente por adelantado): revisen y regístrenlo si es nuevo',
             pagoRegistradoId: reg.id,
         };
     }
@@ -342,7 +376,8 @@ export function decidirRecuperacion(e: {
     // recargo online (aunque hoy la escuela cobre otro %): pago completo de ese.
     if (monto !== null && e.pendientes.length > 1 && !e.pendientes.some((p) => p.amount === monto)) {
         const conRecargo = e.pendientes.filter((p) => (recargos.get(p.id) ?? []).includes(monto));
-        const elegido = conRecargo.length === 1 ? conRecargo[0] : elMasAntiguoDelMismoDeportista(conRecargo);
+        // (2026-11-27) Sin «el más antiguo»: con varios, lo decide la escuela (abajo, varios_cobros).
+        const elegido = conRecargo.length === 1 ? conRecargo[0] : null;
         if (elegido) return decidirPorMonto(elegido, monto, e.pendientes, 'el cobro del enlace de pago', recargos);
     }
 
@@ -384,14 +419,8 @@ export function decidirRecuperacion(e: {
     const candidatos = exactos.length > 1 ? exactos : e.pendientes;
     const elegido = desempatarCobro(candidatos, e.textos ?? []);
     if (elegido) return decidirPorMonto(elegido.pago, monto, e.pendientes, `el cobro señalado ${elegido.via}`, recargos);
-    // «El más antiguo» (la misma regla del worker, `elMasAntiguoDelMismoDeportista`):
-    // varios del mismo monto del MISMO deportista, o un monto MAYOR que el más
-    // antiguo (lo de más queda como saldo a favor). Con deportistas distintos,
-    // o un monto menor, no se adivina.
-    const masAntiguo = elMasAntiguoDelMismoDeportista(candidatos);
-    if (masAntiguo && (exactos.length > 1 || (monto !== null && monto > masAntiguo.amount))) {
-        return decidirPorMonto(masAntiguo, monto, e.pendientes, 'el cobro más antiguo', recargos);
-    }
+    // (2026-11-27, decisión del usuario) NUNCA «el más antiguo» en silencio: varios cobros posibles y nada que
+    // desempate → al buzón para que la escuela elija (en el worker, se le pregunta a la familia con botones).
     return {
         decision: 'varios_cobros',
         motivo: `${e.pendientes.length} cobros pendientes y ni el monto ni el chat desempatan: `
@@ -449,17 +478,18 @@ export function decidirPorMonto(
         }
         return { decision: 'monto_distinto', motivo: `leído ${monto}: menos del ${ABONO_MINIMO * 100} % de ${describirPago(pago)} (${cual})` };
     }
-    // MAYOR (decisión de la escuela, 2026-10-13): se toma el pago igual y lo de
-    // más queda como saldo a favor cuando la escuela lo aprueba (lo registra la
-    // base: trg_payments_saldo_a_favor_al_aprobar). Si suma justo TODOS los
-    // pendientes y no se pudo repartir (más de una combinación), decide la escuela.
+    // MAYOR (decisión de la escuela, 2026-10-13): se toma el pago y la escuela
+    // revisa la diferencia. Si suma justo TODOS los pendientes y no se pudo
+    // repartir (más de una combinación), decide la escuela. (H1, 2026-11-27)
+    // Tampoco con un sobrante de la mitad del cobro o más (varios meses, otra
+    // persona u otro concepto: Monster, $205.000 sobre un torneo de $85.000).
     const suma = pendientes.reduce((s, p) => s + p.amount, 0);
-    if (pendientes.length > 1 && suma === monto) {
+    if ((pendientes.length > 1 && suma === monto) || (monto - pago.amount) * 2 >= pago.amount) {
         return { decision: 'monto_distinto', motivo: `leído ${monto}: MAYOR que ${describirPago(pago)} (${cual}); ${sugerenciaMontoMayor(monto, pago, pendientes)}` };
     }
     return {
         decision: 'en_revision',
-        motivo: `leído ${monto}: MAYOR que ${describirPago(pago)}${sufijo}; ${monto - pago.amount} de más quedan como saldo a favor al aprobar`,
+        motivo: `leído ${monto}: MAYOR que ${describirPago(pago)}${sufijo}; ${monto - pago.amount} de más: la escuela revisa la diferencia (no se prometió saldo a favor)`,
         pago,
         excedente: monto - pago.amount,
     };
@@ -633,7 +663,7 @@ export async function buscarComprobanteYaUsado(
             .eq('school_id', schoolId).eq('ocr_reference', ocr.reference as string).limit(1);
         if (porCrudo?.length) return { paymentId: porCrudo[0].id as string, por: 'referencia' };
         const { data: porNorm } = await supabase.from('payments').select('id')
-            .eq('school_id', schoolId).eq('receipt_reference_norm', norm).limit(1);
+            .eq('school_id', schoolId).in('receipt_reference_norm', formasGuardadasDeReferencia(ocr.reference)).limit(1);
         if (porNorm?.length) return { paymentId: porNorm[0].id as string, por: 'referencia' };
     }
     // Igual que el índice único parcial: un rechazo libera la imagen.
@@ -664,7 +694,11 @@ async function hijosDelAcudiente(parentId: string, schoolId: string): Promise<st
 }
 
 /** Quién es la familia en la tabla `payments`: cualquiera de los cuatro caminos que tenga. */
-export interface LlavesDeFamilia { parentId?: string | null; childIds?: string[]; unregisteredIds?: string[] }
+export interface LlavesDeFamilia {
+    parentId?: string | null; childIds?: string[]; unregisteredIds?: string[];
+    /** (H2, 2026-11-27) Otros perfiles del mismo teléfono (la mamá deportista adulta + acudiente). */
+    parentIds?: string[];
+}
 
 /** Filtro `.or()` de PostgREST para las llaves; null si no hay ninguna. */
 export function filtroDeFamilia(k: LlavesDeFamilia): string | null {
@@ -672,6 +706,7 @@ export function filtroDeFamilia(k: LlavesDeFamilia): string | null {
     // Un atleta ADULTO identificado por su número (bug 5, 2026-10-13) aparece
     // como `parentId`; sus cobros pueden estar con user_id = él.
     if (k.parentId) partes.push(`parent_id.eq.${k.parentId}`, `user_id.eq.${k.parentId}`);
+    for (const id of k.parentIds ?? []) if (id && id !== k.parentId) partes.push(`parent_id.eq.${id}`, `user_id.eq.${id}`);
     if (k.childIds?.length) partes.push(`child_id.in.(${k.childIds.join(',')})`);
     if (k.unregisteredIds?.length) partes.push(`unregistered_athlete_id.in.(${k.unregisteredIds.join(',')})`);
     return partes.length ? partes.join(',') : null;
@@ -693,7 +728,7 @@ export async function pendientesDeLaFamilia(
     const filtro = filtroDeFamilia(k);
     if (!filtro) return [];
     const { data, error } = await supabase.from('payments')
-        .select('id, amount, early_payment_discount_applied, concept, due_date, child_id, unregistered_athlete_id, payment_category, payment_type, child:children(full_name)')
+        .select('id, amount, early_payment_discount_applied, concept, due_date, child_id, unregistered_athlete_id, user_id, parent_id, payment_category, payment_type, child:children(full_name)')
         .eq('school_id', schoolId)
         .in('status', ['pending', 'overdue'])
         .or(filtro)
@@ -709,6 +744,9 @@ export async function pendientesDeLaFamilia(
         atleta: p.child?.full_name ?? (p.unregistered_athlete_id ? nombresSinRegistrar?.get(p.unregistered_athlete_id) ?? null : null),
         categoria: categoriaDelCobro(p),
         ...(Number(p.early_payment_discount_applied) > 0 ? { descuento: Number(p.early_payment_discount_applied) } : {}),
+        // (H2) Dueño del cobro, para no acreditarle a una persona lo de otra.
+        persona: p.child_id ? `c:${p.child_id}` : p.unregistered_athlete_id ? `u:${p.unregistered_athlete_id}`
+            : (p.user_id ?? p.parent_id) ? `p:${p.user_id ?? p.parent_id}` : null,
     }));
 }
 
@@ -1058,7 +1096,9 @@ async function leerTelefonosDeLaEscuela(schoolId: string, cache: CacheEscuela): 
     cache.adultosPorTel = adultos;
 
     const hijosPorTel = new Map<string, string[]>();
-    for (const h of (hijos ?? []) as any[]) if (h.id) agregar(hijosPorTel, tel10(h.parent_phone_temp), h.id);
+    // (Base 20261127130507) Por el teléfono de la FICHA solo cuenta un hijo sin acudiente con cuenta (`parent_id IS NULL`);
+    // los demás llegan por el teléfono de su acudiente (`acudientesPorTel`).
+    for (const h of (hijos ?? []) as any[]) if (h.id && !h.parent_id) agregar(hijosPorTel, tel10(h.parent_phone_temp), h.id);
     cache.hijosPorTelFicha = hijosPorTel;
 
     // Mismo filtro que `wa_es_familia_sin_registrar`: activos y sin perfil vinculado.
@@ -1149,6 +1189,9 @@ export function esRecuperable(
     if (fila.status !== 'ignored') return false;
     const em = fila.error_message ?? '';
     if ((MOTIVOS_RECUPERABLES as readonly string[]).includes(em)) return true;
+    // (2026-11-27) Con el bot apagado, lo que parecía un comprobante ahora se guarda y queda en la bandeja con este
+    // prefijo (whatsapp-queue.job `cerrarConBotApagado`): sigue siendo «nunca se leyó», la recuperación lo toma.
+    if (em.startsWith('bot_apagado_comprobante:')) return true;
     if (!reprocesar) return false;
     if ((MOTIVOS_DEL_WORKER_REPROCESABLES as readonly string[]).includes(em)) return true;
     if (PREFIJOS_DEL_WORKER_REPROCESABLES.some((p) => em.startsWith(p))) return true;
@@ -1286,6 +1329,9 @@ export async function recuperarFilaDeCola(
     } catch (err: any) {
         await devolver();
         return { decision: 'reintentar', motivo: `excepción: ${err?.message ?? err}`, ocr: null };
+    } finally {
+        // (M-8) Lo que obtenerArchivoDeFila dejó en memoria no sobrevive a la fila (el script procesa cientos).
+        soltarArchivoDeFila(fila.id);
     }
 }
 
@@ -1319,12 +1365,12 @@ export function mensajeRecuperacion(
     const de = monto ? ` de ${monto}` : '';
     const cierre = '\n\nLa escuela lo está revisando y te confirmo por aquí cuando lo apruebe.';
     if (r.decision === 'abono_en_revision') {
-        return `Recibí tu comprobante${de} y quedó como abono a *${describirPago(r.pago)}* 📄${cierre}`;
+        return `Recibí tu comprobante${de} 📄 Quedó en revisión como abono de *${describirPago(r.pago)}*.${cierre}`;
     }
     if (r.decision === 'en_revision') {
         const cobros = [r.pago, ...(r.pagosCubiertos ?? [])].map((p) => `*${describirPago(p)}*`).join(' y ');
         const extra = r.excedente ? `\n\n${textoExcedente(r.excedente)}` : '';
-        return `Recibí tu comprobante${de} y quedó aplicado a ${cobros} 📄${extra}${cierre}`;
+        return `Recibí tu comprobante${de} 📄 Quedó en revisión con ${cobros}.${extra}${cierre}`;
     }
     return null;
 }

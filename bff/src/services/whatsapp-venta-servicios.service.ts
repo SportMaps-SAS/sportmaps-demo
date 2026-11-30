@@ -954,6 +954,6 @@ export function decidirComprobanteDeVenta<P extends { id: string }>(
         tipo: 'a_la_escuela',
         motivo: `otro_concepto: venta por WhatsApp (${venta.nombre ?? 'servicio'}) sin cobro pendiente`.slice(0, 500),
         mensaje: `Recibí tu comprobante 📄 Parece ser de ${que}, pero ese cobro ya no está pendiente. ` +
-            'Se lo paso a la escuela para que lo registre; no lo apliqué a la mensualidad.',
+            'Se lo paso a la escuela para que lo registre en ese servicio (no en la mensualidad) y te confirme por aquí.',
     };
 }

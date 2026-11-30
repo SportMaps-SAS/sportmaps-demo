@@ -4,6 +4,11 @@
  * pendiente; solo la mensualidad (categoría NULL o 'mensualidad') lo hace.
  * También: isOneOffCharge (solo para mostrar) sigue la regla única cuando hay
  * categoría explícita.
+ *
+ * Desde 20261127130504 la aprobación CON comprobante la hace la base
+ * (aprobar_comprobante_nucleo, que activa solo con mensualidad completa): aquí se
+ * prueba el camino del navegador, que queda para la aprobación SIN comprobante
+ * (con constancia de recibido).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,7 +27,10 @@ vi.mock('@/integrations/supabase/client', () => {
             eq: (c: string, v: unknown) => { filtros.push(['eq', c, v]); return api; },
             in: (c: string, v: unknown) => { filtros.push(['in', c, v]); return api; },
             is: (c: string, v: unknown) => { filtros.push(['is', c, v]); return api; },
-            select: () => Promise.resolve({ data: st.paymentRow ? [st.paymentRow] : [], error: null }),
+            maybeSingle: () => Promise.resolve({ data: { notes: null }, error: null }),
+            select: (cols?: string) => (cols === 'notes'
+                ? api
+                : Promise.resolve({ data: st.paymentRow ? [st.paymentRow] : [], error: null })),
             then: (ok: any, ko: any) => {
                 if (tabla === 'enrollments') st.enrollmentUpdates.push({ cambios, filtros });
                 return Promise.resolve({ data: null, error: null }).then(ok, ko);
@@ -45,7 +53,10 @@ const PAGO = {
     id: 'pay-1', amount: 100000, amount_paid: 0, concept: 'Cobro',
     child_id: 'kid-1', parent_id: 'par-1', team_id: 'team-1',
 };
-const OPTS = { userId: 'admin-1', schoolId: 'esc-1', schoolName: 'Escuela' };
+const OPTS = {
+    userId: 'admin-1', schoolId: 'esc-1', schoolName: 'Escuela',
+    recibido: { metodo: 'cash' as const, fecha: '2026-11-11', por: 'Caja' },
+};
 
 beforeEach(() => {
     st.enrollmentUpdates = [];
@@ -92,6 +103,13 @@ describe('approvePayment — activar inscripción solo con mensualidad', () => {
 
     it('abono de mensualidad → no activa (como antes)', async () => {
         await approvePayment(PAGO, { ...OPTS, abonoAmount: 40000 });
+        expect(st.enrollmentUpdates).toHaveLength(0);
+    });
+
+    it('con comprobante (sin constancia) va por la RPC de la base y el navegador no activa nada', async () => {
+        const r = await approvePayment(PAGO, { userId: 'admin-1', schoolId: 'esc-1', schoolName: 'Escuela' });
+        expect(r.ok).toBe(true);
+        expect(st.rpcCalls).toEqual(['aprobar_comprobante']);
         expect(st.enrollmentUpdates).toHaveLength(0);
     });
 

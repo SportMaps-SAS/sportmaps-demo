@@ -10,13 +10,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const llamadas: { op: string; args: any[] }[] = [];
 let respuesta: { data: any; error: any } = { data: [{ id: 'p1' }], error: null };
+/** (N5, auditoría 7) La fila que lee `mediosVacios` (método y canal del cobro). */
+let filaLeida: any = null;
 
 function chain() {
     const c: any = {};
-    for (const m of ['select', 'eq', 'in', 'not', 'neq', 'limit', 'update']) {
+    for (const m of ['select', 'eq', 'in', 'not', 'neq', 'limit', 'update', 'is']) {
         c[m] = (...args: any[]) => { llamadas.push({ op: m, args }); return c; };
     }
-    c.maybeSingle = () => Promise.resolve({ data: null, error: null });
+    c.maybeSingle = () => Promise.resolve({ data: filaLeida, error: null });
     c.then = (ok: any, ko: any) => Promise.resolve(respuesta).then(ok, ko);
     return c;
 }
@@ -41,7 +43,7 @@ const OCR = {
 const SHA = 'a'.repeat(64);
 const PAGO = { id: 'p1', amount: 150000, concept: 'Mensualidad 11/2026', due_date: null, child_id: 'h1', atleta: null };
 
-beforeEach(() => { llamadas.length = 0; contexto.mockClear(); respuesta = { data: [{ id: 'p1' }], error: null }; });
+beforeEach(() => { llamadas.length = 0; contexto.mockClear(); respuesta = { data: [{ id: 'p1' }], error: null }; filaLeida = null; });
 
 describe('columnasDeLectura', () => {
     it('incluye las columnas que antes solo escribía el navegador', () => {
@@ -80,9 +82,26 @@ describe('estamparComprobante', () => {
             ocr_currency: 'COP', ocr_time: '10:31', ocr_destination_name: 'Escuela Demo',
             ocr_raw_response: { amount: 142500, currency: 'COP' },
         });
-        expect(upd.receipt_reference_norm).toBeTruthy();
+        expect(upd.receipt_reference_norm).toBe('M00944183');
+        // (N5) No se pudo leer el método/canal (filaLeida null): ante la duda no se tocan.
+        expect(upd).not.toHaveProperty('payment_method');
+        expect(upd).not.toHaveProperty('payment_channel');
         expect(llamadas).toContainEqual({ op: 'in', args: ['status', ['pending', 'overdue']] });
         expect(llamadas.some((l) => l.op === 'eq' && l.args[0] === 'receipt_url')).toBe(false);
+        // (2026-11-27) Nunca sobre un cobro que ya tiene comprobante: un cobro guarda UN archivo.
+        expect(llamadas).toContainEqual({ op: 'is', args: ['receipt_url', null] });
+    });
+
+    it('(2026-11-27) el bot sobre un cobro que YA tiene comprobante: la base no toca nada → actualizado: false (no pisa el archivo)', async () => {
+        respuesta = { data: [], error: null };
+        const r = await estamparComprobante(ctx, PAGO);
+        expect(r).toMatchObject({ ok: true, actualizado: false });
+        expect(llamadas).toContainEqual({ op: 'is', args: ['receipt_url', null] });
+    });
+
+    it('caminos con estados propios (saldo de un abono, enlace público) no exigen receipt_url vacío', async () => {
+        await estamparComprobante(ctx, PAGO, 50000, { estados: ['partial'] });
+        expect(llamadas.some((l) => l.op === 'is')).toBe(false);
     });
 
     it('el sellado: solo si el cobro sigue con ESE archivo, desde awaiting_approval, con la categoría real', async () => {
@@ -103,5 +122,75 @@ describe('estamparComprobante', () => {
         respuesta = { data: [], error: null };
         const r = await estamparComprobante(ctx, PAGO, 142500, { estados: ['awaiting_approval'], archivo: 'u1/a.png' });
         expect(r).toMatchObject({ ok: true, actualizado: false });
+    });
+
+    it('(D-A8) `archivo: null` con estados propios (Por clasificar sin archivo previo): solo si el cobro SIGUE sin comprobante', async () => {
+        await estamparComprobante(ctx, PAGO, 50000, { estados: ['pending', 'overdue', 'partial'], archivo: null });
+        expect(llamadas).toContainEqual({ op: 'is', args: ['receipt_url', null] });
+        expect(llamadas.some((l) => l.op === 'eq' && l.args[0] === 'receipt_url')).toBe(false);
+    });
+
+    it('(N5) método/canal con valor (efectivo de un abono, o el «manual» por defecto) NUNCA se cambian', async () => {
+        for (const fila of [
+            { payment_method: 'cash', payment_channel: 'cash' },
+            { payment_method: 'transfer', payment_channel: 'saldo_a_favor' },
+            { payment_method: 'pse', payment_channel: 'pse' },
+        ]) {
+            llamadas.length = 0;
+            filaLeida = fila;
+            await estamparComprobante(ctx, PAGO, 100000, { estados: ['pending', 'overdue', 'partial'], archivo: null });
+            const upd = llamadas.find((l) => l.op === 'update')!.args[0];
+            expect(upd).not.toHaveProperty('payment_method');
+            expect(upd).not.toHaveProperty('payment_channel');
+            expect(upd).toMatchObject({ status: 'awaiting_approval', receipt_url: 'u1/a.png' });
+        }
+        // Con `estados` de awaiting_approval (el sellado de la app, el caso de N5): igual.
+        llamadas.length = 0;
+        filaLeida = { payment_method: 'cash', payment_channel: 'cash' };
+        await estamparComprobante(ctx, PAGO, 100000, { estados: ['awaiting_approval'], archivo: 'u1/a.png' });
+        expect(llamadas.find((l) => l.op === 'update')!.args[0]).not.toHaveProperty('payment_channel');
+    });
+
+    it('(N5) solo lo VACÍO (NULL) se llena con transfer, y la escritura exige que siga vacío', async () => {
+        filaLeida = { payment_method: null, payment_channel: 'manual' };
+        await estamparComprobante(ctx, PAGO, 150000, { estados: ['pending', 'overdue', 'partial'] });
+        let upd = llamadas.find((l) => l.op === 'update')!.args[0];
+        expect(upd).toMatchObject({ payment_method: 'transfer' });
+        expect(upd).not.toHaveProperty('payment_channel');
+        expect(llamadas).toContainEqual({ op: 'is', args: ['payment_method', null] });
+        expect(llamadas).not.toContainEqual({ op: 'is', args: ['payment_channel', null] });
+        llamadas.length = 0;
+        filaLeida = { payment_method: null, payment_channel: null };
+        await estamparComprobante(ctx, PAGO);
+        upd = llamadas.find((l) => l.op === 'update')!.args[0];
+        expect(upd).toMatchObject({ payment_method: 'transfer', payment_channel: 'transfer' });
+        expect(llamadas).toContainEqual({ op: 'is', args: ['payment_channel', null] });
+    });
+
+    it('(Base v7, punto 4) archivo nuevo sin referencia ni lectura: sha, ocr_reference y norm DEL NUEVO o NULL, nunca los anteriores', async () => {
+        const sinRef = { ...OCR, reference: undefined, date: undefined, bank: undefined, destination: undefined } as any;
+        await estamparComprobante({ ...ctx, ocr: sinRef, sha: 'b'.repeat(64) }, PAGO);
+        const upd = llamadas.find((l) => l.op === 'update')!.args[0];
+        // Las llaves están (con null): PostgREST omite las `undefined` y dejaba la lectura del archivo anterior.
+        expect(upd).toHaveProperty('ocr_reference', null);
+        expect(upd).toHaveProperty('receipt_reference_norm', null);
+        expect(upd).toHaveProperty('ocr_date', null);
+        expect(upd).toHaveProperty('ocr_bank', null);
+        expect(upd).toHaveProperty('ocr_destination', null);
+        expect(upd).toHaveProperty('receipt_image_sha256', 'b'.repeat(64));
+        // Sin huella del archivo nuevo: null explícito, nunca la del anterior.
+        llamadas.length = 0;
+        await estamparComprobante({ ...ctx, sha: '' }, PAGO);
+        const sinSha = llamadas.find((l) => l.op === 'update')!.args[0];
+        expect(sinSha).toHaveProperty('receipt_image_sha256', null);
+        expect(sinSha).toHaveProperty('receipt_image_sha256_source', null);
+        // Referencia corta (< 6 tras normalizar) = sin referencia.
+        llamadas.length = 0;
+        await estamparComprobante({ ...ctx, ocr: { ...OCR, reference: 'A-12' } }, PAGO);
+        expect(llamadas.find((l) => l.op === 'update')!.args[0]).toMatchObject({ ocr_reference: 'A-12', receipt_reference_norm: null });
+        // Con puntos y barras: igual que el libro.
+        llamadas.length = 0;
+        await estamparComprobante({ ...ctx, ocr: { ...OCR, reference: 'a71.ref/445-566' } }, PAGO);
+        expect(llamadas.find((l) => l.op === 'update')!.args[0]).toMatchObject({ receipt_reference_norm: 'A71REF445566' });
     });
 });

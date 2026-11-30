@@ -32,6 +32,8 @@ const state = {
     /** Filas de la cola tal como quedaron después de cada update (por id). */
     cola: {} as Record<string, any>,
     rpcCrear: null as null | ((args: any) => any),
+    /** (M-9) El cobro cambió entre la creación y el estampado: el `update … select('id')` de payments trae []. */
+    cobroCambio: false,
 };
 
 const updatesCola: any[] = [];
@@ -53,6 +55,17 @@ function makeChain(result: any, table?: string) {
         single: () => Promise.resolve(result),
         then: (resolve: any, reject: any) => Promise.resolve(result).then(resolve, reject),
     };
+    // (2026-11-27, H9) El estampado verifica que la escritura tocó el cobro: el `update … select('id')` de
+    // payments devuelve la fila estampada (en la base real, [] si el cobro ya no estaba pendiente).
+    if (table === 'payments') {
+        const upd = chain.update;
+        chain.update = (v: any) => {
+            upd(v);
+            const vacio = state.cobroCambio && v?.status === 'awaiting_approval';
+            if (!result?.error) chain.then = (res: any, rej: any) => Promise.resolve({ data: vacio ? [] : [{ id: 'estampado' }], error: null }).then(res, rej);
+            return chain;
+        };
+    }
     return chain;
 }
 
@@ -126,6 +139,8 @@ vi.mock('../config/supabase', () => ({
             if (table === 'offering_plans') return makeChain({ data: state.planes, error: null }, table);
             if (table === 'school_merchandise_items') return makeChain({ data: state.articulos, error: null }, table);
             if (table === 'school_tournament_items') return makeChain({ data: state.servicios, error: null }, table);
+            // (M-9) La marca «lo creó el asistente» que mira anularCobroCreado.
+            if (table === 'wa_cobros_desde_comprobante' && state.cobroCambio) return makeChain({ data: { payment_id: 'pay-1' }, error: null }, table);
             if (table === 'whatsapp_messages') {
                 const result: any = { data: [], error: null };
                 const chain = makeChain(result, table);
@@ -189,6 +204,8 @@ vi.mock('../services/receipt-verdict', () => {
     return {
         normalizeDestination: (d: any) => d,
         normalizeReference: (r: any) => r,
+        formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+        mismaReferencia: (a: any, b: any) => !!a && a === b,
         destinationMatchesRegistered: (d: any, a: any[]) => clasificar(d, a) !== 'none',
         classifyDestinationMatch: clasificar,
         maskedDestinationSuffix: () => null,
@@ -272,6 +289,7 @@ beforeEach(() => {
     state.servicios = [];
     state.cola = {};
     state.rpcCrear = null;
+    state.cobroCambio = false;
     updatesOtras.length = 0;
     pagosCreados = 0;
     _fijarCargadorAgenda(null);
@@ -329,7 +347,7 @@ describe('caracterización (interruptor apagado, sin motivo esperado): la cola r
         extractReceiptMock.mockResolvedValue(comprobante(60000));
         await runWhatsAppQueue();
         expect(enviados()).toEqual([
-            'Recibí tu comprobante de *uniforme* 📄 Se lo paso a la escuela para que lo registre; no lo apliqué a la mensualidad.',
+            'Recibí tu comprobante de *$60.000* por *uniforme* 📄 Se lo paso a la escuela para que lo registre y te confirme por aquí.',
         ]);
         const c = cierre();
         expect(c).toMatchObject({ status: 'ignored', result_type: 'escalated' });
@@ -349,8 +367,8 @@ describe('caracterización (interruptor apagado, sin motivo esperado): la cola r
         expect(sendInteractiveButtonsMock).not.toHaveBeenCalled();
         expect(sendTextMessageMock).toHaveBeenCalledTimes(1);
         const texto = enviados()[0];
-        expect(texto.startsWith('Recibí tus 2 comprobantes:\n\n*1.* Listo: comprobante de *$180.000* de *Laura* para *octubre*.')).toBe(true);
-        expect(texto).toContain('*2.* Listo: comprobante de *$310.000* de *Laura* para *inscripción*. La escuela lo confirma.');
+        expect(texto.startsWith('Recibí tus 2 comprobantes:\n\n*1.* Recibí tu comprobante de *$180.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *octubre* de *Laura*')).toBe(true);
+        expect(texto).toContain('*2.* Recibí tu comprobante de *$310.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *inscripción* de *Laura*; si es de otro mes, concepto o persona, escríbemelo.');
         expect(registrados[0].p_payload).toMatchObject({ step: 'resultado_rafaga', queue_ids: ['f1', 'f2'] });
         expect(updatesPagos.map((u) => u.status)).toEqual(['awaiting_approval', 'awaiting_approval']);
     });
@@ -624,7 +642,17 @@ describe('familia: cobro desde el comprobante por el monto (sin cobro creado)', 
         })]);
         expect(updatesPagos[0]).toMatchObject({ status: 'awaiting_approval', ocr_amount: 310000 });
         expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('pay-1', undefined);
-        expect(enviados()[0]).toBe('Listo: comprobante de *$310.000* de *Laura* para *inscripción*. La escuela lo confirma.');
+        expect(enviados()[0]).toBe('Recibí tu comprobante de *$310.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *inscripción* de *Laura*; si es de otro mes, concepto o persona, escríbemelo.');
+    });
+
+    it('(M-9) el cobro creado cambió antes del estampado (actualizado:false): el cobro creado se ANULA, nada huérfano', async () => {
+        extractReceiptMock.mockResolvedValue(comprobante(310000));
+        state.cobroCambio = true;
+        await runWhatsAppQueue();
+        expect(crearLlamadas()).toHaveLength(1);
+        expect(updatesPagos).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'cancelled' })]));
+        expect(evaluatePaymentReceiptMock).not.toHaveBeenCalled();
+        expect(cierre().error_message).toMatch(/^cobro_cambio: /);
     });
 
     it('$370.000 = matrícula + uniformes → crea los 2 y el comprobante cubre los dos', async () => {
@@ -632,7 +660,9 @@ describe('familia: cobro desde el comprobante por el monto (sin cobro creado)', 
         await runWhatsAppQueue();
         expect(crearLlamadas().map((a) => [a.p_categoria, a.p_monto])).toEqual([['inscripcion', 310000], ['articulos', 60000]]);
         expect(llamadasRpc('wa_cubrir_cobros_con_comprobante')[0][1]).toEqual({ p_school_id: 'school-1', p_principal_id: 'pay-1', p_cobros: ['pay-2'] });
-        expect(enviados()[0]).toMatch(/^Recibí tu comprobante y lo apliqué a \*Inscripción — Laura Peña por .*\* y \*Uniformes — Laura Peña por /);
+        // (H7, 2026-11-27) Sin «lo apliqué»: queda en revisión con los dos cobros.
+        expect(enviados()[0]).toMatch(/^Recibí tu comprobante 📄 Lo dejé en revisión con \*Inscripción — Laura Peña por .*\* y \*Uniformes — Laura Peña por /);
+        expect(enviados()[0]).not.toMatch(/apliqu|Listo/i);
     });
 
     it('$55.000 no es ningún precio → botones con los motivos que tienen precio + «Otro»', async () => {
@@ -679,7 +709,7 @@ describe('familia: cobro desde el comprobante por el monto (sin cobro creado)', 
         extractReceiptMock.mockResolvedValue(comprobante(60000));
         await runWhatsAppQueue();
         expect(crearLlamadas()).toEqual([expect.objectContaining({ p_categoria: 'articulos', p_fuente: 'merchandise_item', p_fuente_id: 'art-1' })]);
-        expect(enviados()[0]).toContain('para *uniformes*');
+        expect(enviados()[0]).toContain('en revisión con *uniformes*');
         expect(enviados()[0]).toContain('Te queda pendiente');
     });
 

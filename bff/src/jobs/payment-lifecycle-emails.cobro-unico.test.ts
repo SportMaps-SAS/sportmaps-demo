@@ -111,4 +111,12 @@ describe('sendOverdueNoticeEmails con cobros únicos', () => {
         expect(estado.whatsapp).toHaveLength(1);
         expect(estado.plantillasVencido[0]).toMatchObject({ chargeLabel: null, concept: null });
     });
+
+    it('(auditoría 6) el aviso de vencido es de UN cobro: guarda ese cobro y su valor (regla 4 del worker)', async () => {
+        estado.tablas.payments = [vencido('mens'), vencido('mens2', { child_id: 'c1', amount: 120000, concept: 'Mensualidad Septiembre 2026' })];
+        await sendOverdueNoticeEmails(AHORA);
+        const porId = new Map(estado.whatsapp.map((p: any) => [p.paymentId, p]));
+        expect(porId.get('mens')).toMatchObject({ cobrosCubiertos: ['mens'], montoCobrado: 150000 });
+        expect(porId.get('mens2')).toMatchObject({ cobrosCubiertos: ['mens2'], montoCobrado: 120000 });
+    });
 });

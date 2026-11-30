@@ -857,6 +857,8 @@ export async function subirComprobantePorToken(
         const { evaluatePaymentReceipt } = await import('./receipt-approval.service');
         const resultado = await evaluatePaymentReceipt(p.id, log as any).catch(() => ({ action: 'none' as const }));
         accion = (resultado as { action?: string })?.action;
+        // (2026-11-27) Aprobado pero quedó `partial`: es un abono, no «pagado».
+        if (accion === 'approved' && (resultado as { estadoFinal?: string | null })?.estadoFinal === 'partial') accion = 'approved_partial';
     }
     log?.info?.({ paymentId: p.id, veredicto: estampado.veredicto.verdict, accion }, '[cobro-publico] comprobante subido');
 

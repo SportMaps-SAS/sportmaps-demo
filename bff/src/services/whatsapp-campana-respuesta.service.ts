@@ -34,6 +34,7 @@ import { conversacionTomada } from './whatsapp-tomada.service';
 import { registrarBajaDePromos } from './whatsapp-optin.service';
 import { escuelaActiva, modoDiscreto } from './whatsapp-modo-discreto';
 import { modoDiscretoEfectivo } from './whatsapp-ajustes-escuela.service';
+import { puedeEscribirleAFamilias } from './whatsapp-interruptor';
 import { registrarLeadDeProspecto } from './whatsapp-prospecto-lead.service';
 import { etiquetaDeContacto } from './avisos-correo.service';
 import { nombreDeEscuela } from './plataforma-wa.service';
@@ -124,7 +125,16 @@ interface CampanaMin {
     estado?: string | null; vence_at?: string | null; servicio_id?: string | null;
     /** (2026-11-26) `destino: 'convocatorias'`: el «Sí» arranca la convocatoria guiada del bot. */
     filtro?: { destino?: string | null } | null;
+    /** (2026-11-27, R05) Para vencer una campaña sin `vence_at`. Pueden no venir (base vieja). */
+    aprobada_at?: string | null; created_at?: string | null;
 }
+
+/**
+ * (2026-11-27, R05) Una campaña SIN fecha de vencimiento deja de responder su oferta pasados estos días desde que se
+ * aprobó (o se creó): su `respuesta_si` (precios, fechas, cupos) envejece, y un «Sí» semanas después recibía la oferta
+ * vieja.
+ */
+export const DIAS_OFERTA_SIN_VENCIMIENTO = 30;
 
 /** ¿El «Sí» de esta campaña arranca la convocatoria guiada? Pura. */
 export function esCampanaDeConvocatorias(c: Pick<CampanaMin, 'filtro'> | null | undefined): boolean {
@@ -208,10 +218,15 @@ async function servicioCerradoDeLaCampana(schoolId: string, campana: CampanaMin)
  * (2026-11-25) ¿La campaña ya terminó, se canceló o venció (`vence_at`: cuando las fechas de su texto pasan)?
  * Entonces su `respuesta_si` NUNCA sale: era de una oferta que ya pasó (precios, fechas, descuentos). Pura.
  */
-export function campanaYaNoVigente(c: Pick<CampanaMin, 'estado' | 'vence_at'>, ahora = Date.now()): boolean {
+export function campanaYaNoVigente(
+    c: Pick<CampanaMin, 'estado' | 'vence_at'> & Partial<Pick<CampanaMin, 'aprobada_at' | 'created_at'>>, ahora = Date.now(),
+): boolean {
     if (c.estado === 'terminada' || c.estado === 'cancelada') return true;
     const vence = c.vence_at ? new Date(c.vence_at).getTime() : NaN;
-    return Number.isFinite(vence) && vence <= ahora;
+    if (Number.isFinite(vence)) return vence <= ahora;
+    // (R05) Sin vencimiento: vence sola a los DIAS_OFERTA_SIN_VENCIMIENTO días.
+    const desde = new Date(String(c.aprobada_at ?? c.created_at ?? '')).getTime();
+    return Number.isFinite(desde) && ahora - desde > DIAS_OFERTA_SIN_VENCIMIENTO * 86_400_000;
 }
 
 /**
@@ -249,7 +264,8 @@ async function ofertaTerminadaDeLaCampana(
 async function campanaPorId(id: string): Promise<CampanaMin | null> {
     const leer = (cols: string) => supabase.from('whatsapp_campanas').select(cols).eq('id', id).maybeSingle();
     const base = 'id, school_id, integration_id, nombre, respuesta_si';
-    let { data, error } = await leer(`${base}, estado, vence_at, servicio_id, filtro`);
+    let { data, error } = await leer(`${base}, estado, vence_at, servicio_id, filtro, aprobada_at, created_at`);
+    if (error) ({ data, error } = await leer(`${base}, estado, vence_at, servicio_id, filtro`));
     // Base vieja sin alguna de esas columnas: las de siempre (la campaña se atiende igual).
     if (error) ({ data, error } = await leer(base));
     return error ? null : ((data as unknown as CampanaMin) ?? null);
@@ -288,6 +304,22 @@ export async function atenderRespuestaDeCampana(p: {
 }): Promise<ResultadoRespuesta> {
     try {
         const boton = parsearBotonDeCampana(p.msg.botonId);
+        // (2026-11-27, F2) Interruptor único: con el asistente apagado (o la integración inactiva) no se le contesta
+        // nada a nadie. Lo único que se hace es registrar la baja («No recibir más» se respeta siempre), sin
+        // confirmarla por mensaje. Lo demás sigue el camino de siempre (que, apagado, tampoco responde).
+        if (!(await puedeEscribirleAFamilias(p.integration as { id: string; status?: string | null })).ok) {
+            if (boton?.accion === 'baja') {
+                await registrarBajaDePromos(p.integration, p.msg.contactWaId, p.msg.waMessageId);
+                await excluirDeAudiencia(p.integration.id, p.msg.contactWaId, 'baja');
+                const campana = await campanaPorId(boton.campanaId);
+                if (campana && campana.integration_id === p.integration.id) {
+                    const envio = await envioDe(campana.id, p.msg.contactWaId);
+                    if (envio?.estado !== 'baja') await marcarEnvio(envio?.id, 'baja');
+                }
+                return 'baja';
+            }
+            return 'no_aplica';
+        }
         if (boton) return await atenderBoton(p, boton);
         if (p.msg.type === 'text' && esNoMeInteresa(p.msg.textBody)) return await atenderNoMeInteresa(p);
         return 'no_aplica';

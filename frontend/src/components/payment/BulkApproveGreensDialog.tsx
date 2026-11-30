@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button';
 import { CheckCircle2, Loader2 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { formatCurrency } from '@/lib/utils';
-import { approvePayment, type ApprovablePayment } from '@/lib/approvePayment';
+import { approvePayment, AVISO_REVISION_FAMILIA, type ApprovablePayment } from '@/lib/approvePayment';
 import { bulkGreenSelection, remainingOf, type QueueItem } from '@/lib/receiptReview';
 
 type Item = QueueItem & ApprovablePayment & { athlete_name?: string | null };
@@ -51,11 +51,17 @@ export function BulkApproveGreensDialog({ items, open, onOpenChange, onDone, use
     if (!userId || !schoolId || eligible.length === 0) return;
     setRunning(true);
     let ok = 0;
+    let abonos = 0;
     let skipped = 0;
     const errors: string[] = [];
+    const enRevision: string[] = [];
     for (const p of eligible) {
       const r = await approvePayment(p, { userId, schoolId, schoolName });
-      if (!('reason' in r)) ok++;
+      if (!('reason' in r)) {
+        ok++;
+        if (r.isAbono) abonos++;
+        if (r.revisionFamilia) enRevision.push(p.athlete_name || p.concept || 'Cobro');
+      }
       else if (r.reason === 'already_handled') skipped++;
       else errors.push(`${p.athlete_name || p.concept || p.id}: ${r.message}`);
       setProgress((n) => n + 1);
@@ -64,10 +70,15 @@ export function BulkApproveGreensDialog({ items, open, onOpenChange, onDone, use
     toast({
       title: `${ok} cobro(s) aprobado(s)`,
       description: [
+        // La base deja ABONO si el comprobante no cubre (20261127130504): se dice.
+        abonos > 0 ? `${abonos} quedaron como abono (el comprobante no cubría todo el cobro).` : null,
         skipped > 0 ? `${skipped} ya estaban resueltos.` : null,
         errors.length > 0 ? `${errors.length} con error: ${errors.slice(0, 2).join(' · ')}` : null,
+        // v7 (N6): familia dudosa (revision_familia), sin datos de la otra familia.
+        enRevision.length > 0 ? `${AVISO_REVISION_FAMILIA} (${enRevision.slice(0, 3).join(', ')}${enRevision.length > 3 ? '…' : ''})` : null,
       ].filter(Boolean).join(' ') || 'Las familias recibieron la confirmación.',
-      variant: errors.length > 0 ? 'destructive' : undefined,
+      variant: errors.length > 0 || enRevision.length > 0 ? 'destructive' : undefined,
+      ...(enRevision.length > 0 ? { duration: 20000 } : {}),
     });
     onDone();
     onOpenChange(false);

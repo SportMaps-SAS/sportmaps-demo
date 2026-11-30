@@ -17,6 +17,10 @@ const h = vi.hoisted(() => ({
     db: null as any,
     claude: vi.fn(),
     glosas: [] as any[][],
+    /** (base v3) El contexto no trae el valor esperado: el veredicto no compara el monto (para probar el tope del BFF). */
+    sinEsperado: false,
+    /** (M48) El correo de aprobación: lo que recibió la plantilla. */
+    correo: vi.fn(async (_d: any) => ({ subject: 's', html: 'h' })),
 }));
 
 vi.mock('../config/supabase', () => ({
@@ -36,7 +40,7 @@ vi.mock('./llm-usage.service', () => ({
 }));
 vi.mock('./receipt-context.service', () => ({
     buildVerdictContext: async (_school: string, args: any) => ({
-        expectedAmount: args.expectedAmount,
+        expectedAmount: h.sinEsperado ? null : args.expectedAmount,
         registeredAccounts: [normalizeDestination('3194505150')!],
         restrictedAccounts: [],
         dateWindowDays: 5,
@@ -45,13 +49,23 @@ vi.mock('./receipt-context.service', () => ({
         imageHashDuplicate: false,
     }),
 }));
+// (base v3) Con `sinEsperado` la evidencia se da por buena: así la prueba llega al tope propio del BFF (el comprobante
+// tiene que cubrir el saldo) aunque las demás defensas no lo frenaran.
+vi.mock('./receipt-verdict', async (orig) => {
+    const real = await orig<typeof import('./receipt-verdict')>();
+    return {
+        ...real,
+        evaluarEvidenciaAutoAprobacion: (...a: Parameters<typeof real.evaluarEvidenciaAutoAprobacion>) =>
+            (h.sinEsperado ? { ok: true, faltas: [] } as any : real.evaluarEvidenciaAutoAprobacion(...a)),
+    };
+});
 vi.mock('./glosa.service', () => ({
     autoCreateGlosaFromReasons: async (_id: string, _s: string, reasons: any[]) => { h.glosas.push(reasons); return 'glosa1'; },
     maybeAutoCreateGlosa: async () => null,
 }));
 vi.mock('../utils/emailClient', () => ({ emailClient: { send: async () => ({ success: true }) } }));
 vi.mock('../utils/emailTemplates', () => ({
-    BrandedEmailTemplates: { paymentConfirmation: async () => ({ subject: 's', html: 'h' }) },
+    BrandedEmailTemplates: { paymentConfirmation: (d: any) => h.correo(d) },
 }));
 
 import { evaluatePaymentReceipt } from './receipt-approval.service';
@@ -133,6 +147,7 @@ beforeEach(() => {
     h.glosas = [];
 });
 afterEach(() => {
+    delete process.env.GLOSAS_HABILITADAS;
     vi.unstubAllGlobals();
     for (const v of VARS) {
         if (guardado[v] === undefined) delete process.env[v];
@@ -143,6 +158,23 @@ afterEach(() => {
 const aprobo = (base: BaseFalsa) => base.llamadasRpc.some((c) => c.nombre === 'auto_approve_payment');
 
 describe('aprobación automática con Gemini (A) y Claude (B)', () => {
+    it('(base v3) auto_approve_payment acredita COMPLETO: con un comprobante menor que el saldo NO se llama, aunque el veredicto salga verde', async () => {
+        h.sinEsperado = true;
+        try {
+            const base = escenario();
+            h.db = supabaseFalso(base);
+            leeGemini({ ...COMPROBANTE, amount: 100000 });
+            leeClaude({ ...COMPROBANTE, amount: 100000 });
+            const log = logFalso();
+            const r = await evaluatePaymentReceipt('pay1', log as any);
+            expect(r.action).toBe('none');
+            expect(aprobo(base)).toBe(false);
+            expect(log.info).toHaveBeenCalledWith(expect.objectContaining({ leido: 100000, esperado: 165000 }), '[auto-approve] el comprobante no cubre el saldo → manual');
+        } finally {
+            h.sinEsperado = false;
+        }
+    });
+
     it('las dos lecturas coinciden → llama a auto_approve_payment y aprueba', async () => {
         const base = escenario();
         h.db = supabaseFalso(base);
@@ -166,7 +198,21 @@ describe('aprobación automática con Gemini (A) y Claude (B)', () => {
         expect(h.glosas).toHaveLength(0);
     });
 
-    it('Claude lee otro monto → NO aprueba (lectura inconsistente, glosa)', async () => {
+    it('(2026-11-27) glosas apagadas: Claude lee otro monto → NO aprueba y NO abre glosa (revisión manual)', async () => {
+        const base = escenario();
+        h.db = supabaseFalso(base);
+        leeGemini(COMPROBANTE);
+        leeClaude({ ...COMPROBANTE, amount: 156000 });
+
+        const r = await evaluatePaymentReceipt('pay1', logFalso() as any);
+
+        expect(r.action).toBe('none');
+        expect(aprobo(base)).toBe(false);
+        expect(h.glosas).toHaveLength(0);
+    });
+
+    it('Claude lee otro monto → NO aprueba (lectura inconsistente, glosa; con GLOSAS_HABILITADAS)', async () => {
+        process.env.GLOSAS_HABILITADAS = 'true';
         const base = escenario();
         h.db = supabaseFalso(base);
         leeGemini(COMPROBANTE);
@@ -293,5 +339,49 @@ describe('lectura previa del sellado y fallback sin re-lectura', () => {
         h.db = supabaseFalso(base);
         expect(await evaluatePaymentReceipt('pay1', logFalso() as any)).toEqual({ action: 'none' });
         expect(rechazo(base)).toBe(false);
+    });
+});
+
+// ─── (M48, auditoría 5 de pruebas) El estado FINAL tras aprobar: abono (`partial`) o pago completo ─────────────
+describe('auto_approve_payment dejó el cobro `partial` → el correo dice «Abono a …» y se devuelve estadoFinal', () => {
+    it('la relectura da `partial` → {action: approved, estadoFinal: partial} y el correo es de ABONO', async () => {
+        const base = escenario();
+        base.rpc.auto_approve_payment = () => { base.tablas.payments[0].status = 'partial'; return { data: true }; };
+        h.db = supabaseFalso(base);
+        h.correo.mockClear();
+        leeGemini(COMPROBANTE);
+        leeClaude(COMPROBANTE);
+        const r = await evaluatePaymentReceipt('pay1', logFalso() as any);
+        expect(r).toEqual({ action: 'approved', estadoFinal: 'partial' });
+        expect(h.correo).toHaveBeenCalledTimes(1);
+        expect(String(h.correo.mock.calls[0][0].concept)).toMatch(/^Abono a /);
+        expect(h.correo.mock.calls[0][0].concept).toBe('Abono a Mensualidad noviembre 2026');
+    });
+
+    it('control: la relectura da `paid` → estadoFinal paid y el concepto original (pago completo)', async () => {
+        const base = escenario();
+        base.rpc.auto_approve_payment = () => { base.tablas.payments[0].status = 'paid'; return { data: true }; };
+        h.db = supabaseFalso(base);
+        h.correo.mockClear();
+        leeGemini(COMPROBANTE);
+        leeClaude(COMPROBANTE);
+        const r = await evaluatePaymentReceipt('pay1', logFalso() as any);
+        expect(r).toEqual({ action: 'approved', estadoFinal: 'paid' });
+        expect(h.correo).toHaveBeenCalledTimes(1);
+        expect(h.correo.mock.calls[0][0].concept).toBe('Mensualidad noviembre 2026');
+        expect(h.correo.mock.calls[0][0].amount).toMatch(/165\.000/);
+    });
+
+    it('(base nueva) el LIBRO se niega (comprobante ya usado / de otra familia): auto_approve_payment → false → lo revisa una persona, sin correo', async () => {
+        const base = escenario();
+        base.rpc.auto_approve_payment = () => ({ data: false });
+        h.db = supabaseFalso(base);
+        h.correo.mockClear();
+        leeGemini(COMPROBANTE);
+        leeClaude(COMPROBANTE);
+        const r = await evaluatePaymentReceipt('pay1', logFalso() as any);
+        expect(r).toEqual({ action: 'none' });
+        expect(h.correo).not.toHaveBeenCalled();
+        expect(base.tablas.payments[0].status).toBe('awaiting_approval');
     });
 });

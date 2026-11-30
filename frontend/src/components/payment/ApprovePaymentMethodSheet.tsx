@@ -1,12 +1,12 @@
 import { useState, useEffect } from 'react';
-import { approvePayment, notifyGroupApproved } from '@/lib/approvePayment';
+import { approvePayment, notifyGroupApproved, notaEsRevisionFamilia, AVISO_REVISION_FAMILIA } from '@/lib/approvePayment';
 import { orderReceiptGroup, remainingOf, dueOf, joinSpanish, compareReceipt } from '@/lib/receiptReview';
 import { useAuth } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet';
-import { CheckCircle2, Loader2, AlertTriangle, ScanLine, FileText, Layers } from 'lucide-react';
+import { CheckCircle2, Loader2, AlertTriangle, ScanLine, FileText, Layers, ArrowRightLeft, Users } from 'lucide-react';
 import { formatCurrency } from '@/lib/utils';
 import { useSchoolContext } from '@/hooks/useSchoolContext';
 import { useToast } from '@/hooks/use-toast';
@@ -15,6 +15,14 @@ import { supabase } from '@/integrations/supabase/client';
 import { todayColombia } from '@/lib/dateUtils';
 import { errorDeRecibido, type RecibidoSinComprobante } from '@/lib/payments/constanciaDeRecibido';
 import { RecibidoSinComprobanteCampos, type RecibidoDraft } from '@/components/payment/RecibidoSinComprobanteCampos';
+import { MoverComprobanteDialog } from '@/components/payment/MoverComprobanteDialog';
+import { HistorialComprobante } from '@/components/payment/HistorialComprobante';
+import { cargarHistorialComprobante, type HistorialComprobante as Historial } from '@/lib/payments/historialComprobante';
+import { cargarCandidatos, type CandidatosComprobante } from '@/lib/payments/moverComprobante';
+import { GLOSAS_HABILITADAS } from '@/lib/feature-flags';
+
+/** Razón que queda en receipt_amount_change_reason cuando la escuela confirma el total con un comprobante menor. */
+export const RAZON_PAGO_COMPLETO_CONFIRMADO = 'La escuela confirmó el pago completo al aprobar: el resto llegó por otro medio.';
 
 interface ApprovePaymentMethodSheetProps {
   payment: any;
@@ -51,6 +59,14 @@ const itemLabel = (p: any): string => p?.period_label || p?.concept || 'Cobro';
  *   aprueba todos con un solo aviso a la familia. Caso origen (Dynasty,
  *   2026-11-06): Juliana Martínez Yopasa pagó $450.000 con el motivo «Pago
  *   Dynasty Sept Oct y Nov» y la hoja solo ofrecía aprobar septiembre.
+ * - «Este comprobante es de otro cobro» (2026-11-27, incidente Monster): mueve
+ *   el comprobante a los cobros correctos de la familia (quedan por aprobar).
+ *   La hoja muestra destacado lo que la familia corrigió por WhatsApp
+ *   (whatsapp_inbound_queue «reclamo_del_cliente») y si el teléfono tiene
+ *   varias cuentas.
+ * - Comprobante MENOR que el saldo: la base (aprobar_comprobante) lo deja como
+ *   abono salvo que la escuela confirme el pago completo con la casilla
+ *   «verifiqué que el pago está completo» (queda como nota en el cobro).
  */
 export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSuccess, familyNote, siblings }: ApprovePaymentMethodSheetProps) {
   const { user } = useAuth();
@@ -76,6 +92,11 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
   const hoy = todayColombia();
   const [recibido, setRecibido] = useState<RecibidoDraft>({ metodo: '', fecha: hoy, por: '' });
   const [verErrorRecibido, setVerErrorRecibido] = useState(false);
+  // Familia del teléfono: reclamo por WhatsApp y cuántas cuentas tiene.
+  const [familia, setFamilia] = useState<CandidatosComprobante | null>(null);
+  // Lo que el libro de comprobantes sabe de ESTE comprobante (reenvíos, abonos, movidos).
+  const [historial, setHistorial] = useState<Historial | null>(null);
+  const [moviendo, setMoviendo] = useState(false);
 
   // ── Grupo: este cobro + los que comparten comprobante ──
   const group: any[] = payment ? orderReceiptGroup([payment, ...(siblings ?? [])]) : [];
@@ -129,6 +150,22 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
     return () => { cancelled = true; };
   }, [open, schoolId]);
 
+  useEffect(() => {
+    if (!open || !payment?.id || !payment?.receipt_url) { setFamilia(null); return; }
+    let cancelled = false;
+    setFamilia(null);
+    cargarCandidatos(payment.id).then((d) => { if (!cancelled) setFamilia(d); }, () => undefined);
+    return () => { cancelled = true; };
+  }, [open, payment?.id, payment?.receipt_url]);
+
+  useEffect(() => {
+    if (!open || !payment?.id || !payment?.receipt_url) { setHistorial(null); return; }
+    let cancelled = false;
+    setHistorial(null);
+    cargarHistorialComprobante(payment.id).then((h) => { if (!cancelled) setHistorial(h); }, () => undefined);
+    return () => { cancelled = true; };
+  }, [open, payment?.id, payment?.receipt_url]);
+
   // El abono es de UN cobro: con un comprobante de varios no se ofrece.
   const canAbono = allowInstallments === true && !isGroup;
   const ocrShort = ocrAmount != null && ocrAmount > 0 && ocrAmount < remaining;
@@ -180,6 +217,11 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
     setConfirmFull(false);
   };
 
+  // La escuela marcó «verifiqué que el pago está completo» con un comprobante que
+  // trae MENOS: se acredita el saldo con una nota (si no, la base lo deja en abono).
+  // receipt_amount_confirmed NO se toca: guarda el valor del comprobante.
+  const confirmaTotal = !editable && mode === 'full' && confirmFull && ocrShort;
+
   const abonoNum = Number(abonoAmount) || 0;               // este abono
   const newTotalPaid = existingPaid + abonoNum;            // acumulado tras este abono
   const isAbono = mode === 'abono' && newTotalPaid < expected;  // aún queda saldo
@@ -191,6 +233,9 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
   const valorNum = Number(valorPagado) || 0;
   const valorBase = ocrAmount != null && ocrAmount > 0 ? ocrAmount : (isGroup ? groupAllRemaining : remaining);
   const valorCambiado = editable && valorNum !== valorBase;
+  // N1: el valor solo se manda como «valor DEL COMPROBANTE» si hay lectura o la escuela
+  // lo cambió (con razón). Sin lectura y sin cambio es el saldo precargado, no el comprobante.
+  const mandaValorComprobante = editable && ((ocrAmount != null && ocrAmount > 0) || valorCambiado);
   const groupShort = isGroup && editable && valorNum > 0 && valorNum < remaining;
   const valorInvalido = editable && (valorNum <= 0 || (valorCambiado && razon.trim().length < 3) || groupShort);
   const editAbono = editable && !isGroup && valorNum > 0 && valorNum < remaining;
@@ -225,8 +270,10 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
   const handleApproveGroup = async () => {
     if (!schoolId || !user) return;
     const ordered = orderReceiptGroup(selected);
-    const ok: { payment: any; label: string }[] = [];
+    const ok: { payment: any; label: string; isAbono?: boolean; abono?: number; saldoPendiente?: number }[] = [];
     const fails: string[] = [];
+    // v7 (N6): cobros que la base dejó en revisión por familia dudosa.
+    const enRevision: string[] = [];
     for (let i = 0; i < ordered.length; i++) {
       const p = ordered[i];
       const first = i === 0;
@@ -235,19 +282,37 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
         schoolId,
         schoolName,
         notify: false,
-        confirmedAmount: editable && first ? valorNum : undefined,
+        // El valor confirmado es el DEL COMPROBANTE (solo escuelas con valor editable).
+        confirmedAmount: mandaValorComprobante && first ? valorNum : undefined,
         confirmedReason: editable && first && valorCambiado ? razon.trim() : undefined,
+        // «Verifiqué que el pago está completo»: cada cobro marcado se acredita entero, con nota.
+        confirmaPagoCompleto: confirmaTotal,
+        motivoPagoCompleto: confirmaTotal ? RAZON_PAGO_COMPLETO_CONFIRMADO : undefined,
         recibido: constancia,
       });
       if ('reason' in r) fails.push(`${itemLabel(p)}: ${r.message}`);
-      else ok.push({ payment: p, label: itemLabel(p) });
+      else {
+        ok.push({ payment: p, label: itemLabel(p), isAbono: r.isAbono, abono: r.abono, saldoPendiente: r.saldoPendiente });
+        if (r.revisionFamilia) enRevision.push(itemLabel(p));
+      }
     }
     await notifyGroupApproved(ok, schoolName);
 
+    const pagados = ok.filter((o) => !o.isAbono);
+    const abonos = ok.filter((o) => o.isAbono);
     if (fails.length === 0) {
       toast({
-        title: `${ok.length} ${noun(ok.length)} aprobados`,
-        description: `${joinSpanish(ok.map((o) => o.label))} quedaron pagados con el mismo comprobante.`,
+        title: abonos.length === 0
+          ? `${ok.length} ${noun(ok.length)} aprobados`
+          : `${pagados.length} pagados y ${abonos.length} con abono`,
+        description: [
+          pagados.length > 0 ? `${joinSpanish(pagados.map((o) => o.label))} quedaron pagados con el mismo comprobante.` : '',
+          abonos.length > 0
+            ? `El comprobante no alcanzó para ${joinSpanish(abonos.map((o) => o.label))}: quedó como abono (saldo ${formatCurrency(abonos.reduce((s, o) => s + (o.saldoPendiente ?? 0), 0))}).`
+            : '',
+          enRevision.length > 0 ? `${AVISO_REVISION_FAMILIA} (${joinSpanish(enRevision)})` : '',
+        ].filter(Boolean).join(' '),
+        ...(enRevision.length > 0 ? { variant: 'destructive' as const, duration: 20000 } : {}),
       });
     } else {
       toast({
@@ -302,8 +367,11 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
         schoolId,
         schoolName,
         abonoAmount: editable ? (editAbono ? valorNum : undefined) : (mode === 'abono' ? abonoNum : undefined),
-        confirmedAmount: editable ? valorNum : undefined,
+        // Valor DEL COMPROBANTE (I3): nunca el saldo.
+        confirmedAmount: mandaValorComprobante ? valorNum : undefined,
         confirmedReason: editable && valorCambiado ? razon.trim() : undefined,
+        confirmaPagoCompleto: confirmaTotal,
+        motivoPagoCompleto: confirmaTotal ? RAZON_PAGO_COMPLETO_CONFIRMADO : undefined,
         recibido: constancia,
       });
       if ('reason' in r) {
@@ -317,10 +385,17 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
       }
 
       toast({
-        title: r.isAbono ? 'Abono registrado' : 'Cobro aprobado',
-        description: r.isAbono
-          ? `Se acreditó ${formatCurrency(r.abono)}. Saldo pendiente: ${formatCurrency(r.saldoPendiente)}.`
-          : 'El pago quedó confirmado y la inscripción activa.',
+        title: r.revisionFamilia
+          ? (r.isAbono ? 'Abono registrado · revisar' : 'Cobro aprobado · revisar')
+          : (r.isAbono ? 'Abono registrado' : 'Cobro aprobado'),
+        description: [
+          r.isAbono
+            ? `Se acreditó ${formatCurrency(r.abono)}. Saldo pendiente: ${formatCurrency(r.saldoPendiente)}.`
+            : 'El pago quedó confirmado y la inscripción activa.',
+          // v7 (N6): familia dudosa (revision_familia): visible, sin datos de la otra familia.
+          r.revisionFamilia ? (r.avisoRevision ?? AVISO_REVISION_FAMILIA) : '',
+        ].filter(Boolean).join(' '),
+        ...(r.revisionFamilia ? { variant: 'destructive' as const, duration: 20000 } : {}),
       });
 
       onSuccess();
@@ -410,6 +485,29 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
             </div>
           )}
 
+          {/* Lo que la familia corrigió por WhatsApp sobre ESTE pago (bandeja: reclamo_del_cliente). */}
+          {familia && familia.reclamos.length > 0 && (
+            <div className="p-3 rounded-xl border-2 border-red-300 bg-red-50 space-y-1" data-testid="aprobar-reclamo">
+              <p className="text-[10px] font-bold uppercase tracking-wide text-red-700 flex items-center gap-1.5">
+                <AlertTriangle className="h-3.5 w-3.5" /> La familia corrigió por WhatsApp
+              </p>
+              {familia.reclamos.map((r, i) => <p key={i} className="text-sm text-red-900">{r.texto}</p>)}
+              <p className="text-xs text-red-800">Antes de aprobar, revisa si este comprobante es de otro cobro.</p>
+            </div>
+          )}
+          {familia && (familia.cuentas > 1 || familia.varias_identidades) && (
+            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2 flex items-center gap-1.5" data-testid="aprobar-cuentas">
+              <Users className="h-4 w-4 shrink-0" />
+              <span>
+                Este teléfono tiene {familia.cuentas > 1 ? `${familia.cuentas} cuentas` : 'más de una identidad'} (acudiente, deportista o ficha sin cuenta).
+                Confirma que el comprobante es de <strong>{payment.athlete_name || 'este deportista'}</strong>.
+              </span>
+            </p>
+          )}
+
+          {/* Libro de comprobantes: si este comprobante ya acreditó plata (aquí o en otro cobro). */}
+          <HistorialComprobante historial={historial} />
+
           {/* Comprobante detectado por OCR */}
           {ocrAmount != null && (
             <div className={`p-3 rounded-xl border flex items-center justify-between ${hasDiscrepancy ? 'border-amber-300 bg-amber-50' : 'border-emerald-200 bg-emerald-50'}`}>
@@ -456,13 +554,23 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
                 No se pudo leer el monto del comprobante automáticamente. <strong>Abre el comprobante y verifica el valor</strong> antes de aprobar.
                 {canAbono
                   ? <> Si el pago fue menor al esperado, regístralo como <strong>abono</strong> con el monto real.</>
-                  : <> Si el pago fue menor al esperado, no lo apruebes: usa <strong>Glosar</strong> para pedirle el resto a la familia.</>}
+                  : GLOSAS_HABILITADAS
+                    ? <> Si el pago fue menor al esperado, no lo apruebes: usa <strong>Glosar</strong> para pedirle el resto a la familia.</>
+                    : <> Si el pago fue menor al esperado, no lo apruebes: pídele el resto a la familia, o <strong>Rechazar</strong>.</>}
               </p>
             </div>
           )}
 
+          {/* v7 (N6): en revisión porque el comprobante también se relaciona con otra cuenta. */}
+          {payment?.requires_review && notaEsRevisionFamilia(payment?.notes) && (
+            <div className="p-3 rounded-xl border-2 border-red-300 bg-red-50 flex items-start gap-2" data-testid="aprobar-revision-familia">
+              <Users className="h-4 w-4 text-red-700 shrink-0 mt-0.5" />
+              <p className="text-xs text-red-800">{AVISO_REVISION_FAMILIA}</p>
+            </div>
+          )}
+
           {/* Rechazo previo de la pasarela. Informativo: aprobar lo destraba. */}
-          {payment?.requires_review && (
+          {payment?.requires_review && !notaEsRevisionFamilia(payment?.notes) && (
             <div className="p-3 rounded-xl border border-amber-300 bg-amber-50 flex items-start gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
               <p className="text-xs text-amber-700">
@@ -486,6 +594,20 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
             </Button>
           )}
 
+          {/* El comprobante es de otro concepto u otra persona: moverlo (no aprobar este). */}
+          {payment?.receipt_url && (
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full text-blue-700 border-blue-200 hover:bg-blue-50"
+              onClick={() => setMoviendo(true)}
+              data-testid="aprobar-mover"
+            >
+              <ArrowRightLeft className="h-4 w-4 mr-2" />
+              Este comprobante es de otro cobro
+            </Button>
+          )}
+
           {/* Sin comprobante: no se aprueba a ciegas, se deja constancia de cómo se recibió. */}
           {sinComprobante && (
             <RecibidoSinComprobanteCampos
@@ -505,9 +627,11 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
               </p>
               <p className="text-xs text-red-700">
                 {isGroup
-                  ? <>El comprobante es de <strong>{formatCurrency(ocrAmount as number)}</strong> y los {selected.length} {noun(selected.length)} marcados suman <strong>{formatCurrency(remaining)}</strong>. Desmarca los que no cubre o, si falta plata, usa <strong>Glosar</strong>.</>
+                  ? <>El comprobante es de <strong>{formatCurrency(ocrAmount as number)}</strong> y los {selected.length} {noun(selected.length)} marcados suman <strong>{formatCurrency(remaining)}</strong>. Desmarca los que no cubre{GLOSAS_HABILITADAS ? <> o, si falta plata, usa <strong>Glosar</strong></> : null}.</>
                   : <>El comprobante es de <strong>{formatCurrency(ocrAmount as number)}</strong> y el cobro de <strong>{formatCurrency(remaining)}</strong>.
-                    Si falta plata, cierra esta ventana y usa <strong>Glosar</strong> para pedirle el resto a la familia, o <strong>Rechazar</strong>.</>}
+                    {GLOSAS_HABILITADAS
+                      ? <> Si falta plata, cierra esta ventana y usa <strong>Glosar</strong> para pedirle el resto a la familia, o <strong>Rechazar</strong>.</>
+                      : <> Si falta plata, cierra esta ventana y pídele el resto a la familia, o <strong>Rechazar</strong>. Si es de otro cobro, usa <strong>Este comprobante es de otro cobro</strong>.</>}</>}
               </p>
             </div>
           )}
@@ -622,6 +746,12 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
           </Button>
         </div>
       </SheetContent>
+      <MoverComprobanteDialog
+        origen={{ id: payment.id, concept: payment.concept, persona: payment.athlete_name, ocr_amount: ocrAmount, receipt_amount_confirmed: payment.receipt_amount_confirmed ?? null }}
+        open={moviendo}
+        onOpenChange={setMoviendo}
+        onSuccess={() => { onSuccess(); onOpenChange(false); }}
+      />
     </Sheet>
   );
 }

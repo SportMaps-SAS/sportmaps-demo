@@ -231,7 +231,7 @@ describe('caso 1: «Hola», «Ok», «.» y «ese día tenemos torneo» a mitad 
 describe('caso 2: Nicolás pagó la clínica; tras «No encontré» escribió «Como así disculpa»', () => {
     const recientes = [
         ent(1, 'Como asi disculpa'),
-        sal(2, 'Gracias 🙏 No encontré a ese deportista, así que le paso tu comprobante a la escuela para que lo aplique.',
+        sal(2, 'Gracias 🙏 No encontré a ese deportista, así que le paso tu comprobante a la escuela para que lo registre.',
             { payload: { step: 'deportista_a_la_escuela' } }),
         ent(3, 'Nicolás Cubides Ávila\n18 de Diciembre del 2006\nOpuesto'),
         ent(4, '', { type: 'image' }),

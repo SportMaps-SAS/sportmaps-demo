@@ -474,8 +474,25 @@ export const BrandedEmailTemplates = {
     /** Glosa aceptada → acudiente: pago aprobado. */
     glosaAceptada: async (params: {
         parentName: string; concept: string; amount: string; link: string; schoolId: string | null;
+        /** (2026-11-27) La aclaración aceptada dejó el cobro como ABONO: nunca se dice «aprobado». */
+        abono?: { abonado: string; saldo: string } | null;
     }): Promise<{ subject: string; html: string }> => {
         const branding = await resolveSchoolBranding(params.schoolId);
+        if (params.abono) {
+            return {
+                subject: `Abono registrado — ${branding.schoolName.replace(/&amp;/g, '&')}`,
+                html: buildBrandedEmail({
+                    branding,
+                    title: 'Abono registrado',
+                    greeting: `Hola ${escapeHtml(params.parentName)},`,
+                    bodyHtml: `<p>Revisamos tu aclaración: tu comprobante de
+                        <strong>${escapeHtml(params.concept)}</strong> quedó registrado como
+                        <strong>abono de ${escapeHtml(params.abono.abonado)}</strong>.
+                        Saldo pendiente: <strong>${escapeHtml(params.abono.saldo)}</strong>.</p>`,
+                    cta: { label: 'Ver mis pagos', url: params.link },
+                }),
+            };
+        }
         return {
             subject: `Pago aprobado — ${branding.schoolName.replace(/&amp;/g, '&')}`,
             html: buildBrandedEmail({

@@ -36,7 +36,10 @@ export interface ErrorRpc { code?: string; message?: string; details?: string; h
 /** Llama `<nombre>_por` con service_role y `p_actor = alcance.userId`. */
 export async function rpcPor<T = any>(a: Alcance, nombre: RpcPor, args: Record<string, unknown>):
     Promise<{ data: T | null; error: ErrorRpc | null }> {
-    const { data, error } = await supabase.rpc(`${nombre}_por`, { p_actor: a.userId, ...args });
+    let { data, error } = await supabase.rpc(`${nombre}_por`, { p_actor: a.userId, ...args });
+    // (Base v5) Deadlock (40P01) o lock_timeout (55P03): la transacción se deshizo entera; se reintenta UNA vez.
+    const codigo = (error as { code?: string } | null)?.code;
+    if (codigo === '40P01' || codigo === '55P03') ({ data, error } = await supabase.rpc(`${nombre}_por`, { p_actor: a.userId, ...args }));
     return { data: (data ?? null) as T | null, error: (error as ErrorRpc | null) ?? null };
 }
 

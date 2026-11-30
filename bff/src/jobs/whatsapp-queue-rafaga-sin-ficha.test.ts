@@ -136,6 +136,8 @@ vi.mock('../services/receipt-context.service', () => ({
 vi.mock('../services/receipt-verdict', () => ({
     normalizeDestination: (d: any) => d,
     normalizeReference: (r: any) => r,
+    formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+    mismaReferencia: (a: any, b: any) => !!a && a === b,
     destinationMatchesRegistered: (d: any, a: any[]) => a.includes(d),
     evaluateVerdict: vi.fn(() => ({ verdict: 'YELLOW', reasons: [] })),
 }));
@@ -220,10 +222,11 @@ describe('número sin ficha que no habla de pagos', () => {
         expect(cierre()).toMatchObject({ status: 'ignored', error_message: 'contacto_no_atendido' });
     });
 
-    it('3.ª imagen en 10 min → sin bajarla, sin OCR, sin respuesta, y marcada para no reintentarse', async () => {
+    // (2026-11-27, invertido) «sin bajarla» → se baja y se GUARDA (sin OCR): Meta borra el medio y la escuela debe poder verlo.
+    it('3.ª imagen en 10 min → se guarda sin OCR, sin respuesta, y marcada para no reintentarse', async () => {
         state.previas = 2;
         await runWhatsAppQueue();
-        expect(downloadMediaMock).not.toHaveBeenCalled();
+        expect(downloadMediaMock).toHaveBeenCalledTimes(1);
         expect(extractReceiptMock).not.toHaveBeenCalled();
         expect(enviados()).toHaveLength(0);
         expect(cierre()).toMatchObject({ status: 'ignored', result_type: 'none', error_message: MOTIVO_OCR_OMITIDO_RAFAGA });

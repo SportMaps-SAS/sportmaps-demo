@@ -18,6 +18,22 @@ export interface ResultadoSellado {
     glosaId?: string | null;
     /** La referencia o la imagen ya estaban en otro cobro de la escuela. */
     duplicado?: boolean;
+    /**
+     * (2026-11-27) Con `action: 'approved'`, el estado que de verdad quedó: 'partial'
+     * = la auto-aprobación lo dejó como ABONO (el comprobante no cubría), no pagado.
+     * Ausente en BFF viejos.
+     */
+    estadoFinal?: 'paid' | 'partial' | string | null;
+}
+
+/** Pura: ¿quedó PAGADO del todo? Un 'approved' con estadoFinal 'partial' es un abono. */
+export function quedoPagado(r: ResultadoSellado | null | undefined): boolean {
+    return r?.action === 'approved' && r.estadoFinal !== 'partial';
+}
+
+/** Pura: ¿la auto-aprobación lo dejó como abono? */
+export function quedoComoAbono(r: ResultadoSellado | null | undefined): boolean {
+    return r?.action === 'approved' && r.estadoFinal === 'partial';
 }
 
 export interface AvisoDelSellado {

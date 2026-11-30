@@ -16,9 +16,11 @@
  * Todo lo de acá es puro (se prueba sin base) salvo `textosAlrededor`.
  */
 
-import { supabase } from '../config/supabase';
+// La base se importa al usarla (`textosAlrededor`): las reglas puras de este módulo las usan wa-cola-reglas y
+// whatsapp-destino-seguro, que se prueban sin la configuración de Supabase.
 import { normalizarFrase } from './whatsapp-reglas-turno';
 import { resolverPago, type PagoPendiente } from './whatsapp-receipt-matching.service';
+import { mesDePago, mesesDelTexto } from './whatsapp-eleccion-de-pago.service';
 import { MOTIVO, type Motivo } from './motivos-de-cobro';
 
 export type OtroConcepto =
@@ -82,12 +84,48 @@ const PATRONES: [OtroConcepto, RegExp][] = [
 /** Palabras que dicen «esto ES la mensualidad». */
 const MENSUALIDAD = palabras('mensualidad');
 
+/**
+ * (I-2, 2026-11-27) «Inscripción» con un torneo, copa, liga, campeonato, festival o convocatoria en el mismo texto es la
+ * inscripción AL TORNEO: un solo concepto (torneo), nunca la matrícula. «inscripción Copa Navidad Sofía» se leía como
+ * `torneo + inscripcion` (mixto) y el pago exacto del torneo dejó de aplicarse solo en plena Copa Navidad.
+ */
+const CONTEXTO_DE_TORNEO = /\b(torneos?|copas?|ligas?|campeonatos?|convocatorias?|festival(es)?)\b/;
+const INSCRIPCION = /\b(inscripcion(es)?|inscribir|inscrita|inscrito)\b/;
+const esInscripcionAlTorneo = (t: string) => INSCRIPCION.test(t) && CONTEXTO_DE_TORNEO.test(t);
+
+/**
+ * (Sombra #166, 2026-11-27) «este mes nos vamos de viaje» explica (por qué paga menos, por qué falta), no es el
+ * concepto «viaje»: sin un pago del viaje escrito («pago del viaje», «abono a los tiquetes»), no cuenta.
+ */
+const VIAJE_DE_CONTEXTO = /\b(de viaje|viajamos|viajo|viaja|nos vamos|me voy|se va|estaremos fuera|salimos)\b/;
+const PAGO_DEL_VIAJE = /\b(pago|pague|abono|cuota|valor|saldo)( de| del| para el| para los| a los| al)? (viajes?|vuelos?|tiquetes?|pasajes?|hotel|hospedaje|transporte|excursion)\b/;
+const viajeDeContexto = (t: string) => VIAJE_DE_CONTEXTO.test(t) && !PAGO_DEL_VIAJE.test(t);
+
 /** El concepto (distinto de la mensualidad) que nombra un texto, o null. */
 export function conceptoNombrado(texto: string | null | undefined): OtroConcepto | null {
     const t = normalizarFrase(texto);
     if (!t) return null;
-    for (const [c, re] of PATRONES) if (re.test(t)) return c;
+    if (esInscripcionAlTorneo(t)) return 'torneo';
+    const sinViaje = viajeDeContexto(t);
+    for (const [c, re] of PATRONES) if (re.test(t) && !(c === 'viaje' && sinViaje)) return c;
     return null;
+}
+
+/**
+ * TODOS los conceptos (distintos de la mensualidad) que nombra un texto, en el orden del catálogo. (H10,
+ * 2026-11-27: «Sara Valentina mensualidad y camisetas» se leía solo como mensualidad.) Pura.
+ */
+export function conceptosNombrados(texto: string | null | undefined): OtroConcepto[] {
+    const t = normalizarFrase(texto);
+    if (!t) return [];
+    const sinViaje = viajeDeContexto(t);
+    const todos = PATRONES.filter(([c, re]) => re.test(t) && !(c === 'viaje' && sinViaje)).map(([c]) => c);
+    // (I-2) La inscripción al torneo es UN concepto: torneo (y la palabra «inscripción» no cuenta dos veces).
+    if (esInscripcionAlTorneo(t)) {
+        const sinMatricula = todos.filter((c) => c !== 'inscripcion');
+        return sinMatricula.includes('torneo') ? sinMatricula : ['torneo', ...sinMatricula];
+    }
+    return todos;
 }
 
 /** ¿El texto nombra la mensualidad? */
@@ -132,6 +170,29 @@ export interface SenalOtroConcepto {
     fuente: 'pie' | 'descripcion' | 'chat';
     /** El texto que lo nombró, recortado (va al motivo que ve la escuela). */
     evidencia: string;
+    /**
+     * (H10, 2026-11-27) El texto nombra VARIOS conceptos («mensualidad y camisetas»): todos, con la mensualidad
+     * si la dijo. Nunca se toma solo el primero: va a la escuela, con la repartición si el monto la da.
+     */
+    mixto?: ('mensualidad' | OtroConcepto)[];
+}
+
+/**
+ * El texto sin las frases negadas («no es la clínica», «no era de Juliana», «no estamos pagando el torneo»): se
+ * parte por comas, puntos, «sino» y «pero», y se quitan las partes que empiezan con una negación. Pura.
+ */
+export function sinLoNegado(texto: string): string {
+    return String(texto ?? '')
+        .split(/[,.;:!?\n]+|\b(?:sino|pero)\b/i)
+        .filter((parte) => !/^\s*(no|tampoco|ni)\b/i.test(normalizarFrase(parte)))
+        .join(', ');
+}
+
+/** Los conceptos de un texto (sin lo negado) con la mensualidad delante si la nombra. Pura. */
+function todosLosConceptos(crudo: string): ('mensualidad' | OtroConcepto)[] {
+    const texto = sinLoNegado(crudo);
+    const otros = conceptosNombrados(texto);
+    return nombraMensualidad(texto) ? ['mensualidad', ...otros] : otros;
 }
 
 /**
@@ -154,12 +215,25 @@ export function detectarOtroConcepto(e: {
 
     for (const [fuente, texto] of [['pie', e.pie], ['descripcion', e.descripcion]] as const) {
         if (!texto || !texto.trim()) continue;
+        const todos = todosLosConceptos(texto);
+        if (todos.length > 1) {
+            const primero = todos.find((c): c is OtroConcepto => c !== 'mensualidad') as OtroConcepto;
+            return { concepto: primero, fuente, evidencia: recorte(texto), mixto: todos };
+        }
         if (nombraMensualidad(texto)) return null;
         const c = conceptoNombrado(texto);
         if (c) return { concepto: c, fuente, evidencia: recorte(texto) };
     }
 
     const chat = (e.chat ?? []).filter((t): t is string => !!t && !!t.trim() && !t.includes('?'));
+    // «Sara Valentina … mensualidad y camisetas» un minuto después de la foto (Monster 2026-11-18): mixto.
+    for (const t of chat) {
+        const todos = todosLosConceptos(t).filter((c) => !(c === 'seguro' && normalizarFrase(t) === 'seguro'));
+        if (todos.length > 1) {
+            const primero = todos.find((c): c is OtroConcepto => c !== 'mensualidad') as OtroConcepto;
+            return { concepto: primero, fuente: 'chat', evidencia: recorte(t), mixto: todos };
+        }
+    }
     if (chat.some(nombraMensualidad)) return null;
     for (const t of chat) {
         const c = conceptoNombrado(t);
@@ -176,7 +250,13 @@ export type DecisionOtroConcepto =
     /** Hay un cobro pendiente de ESE concepto por ese monto: se aplica a ese. */
     | { tipo: 'aplicar'; pago: PagoPendiente; senal: SenalOtroConcepto }
     /** No hay a qué aplicarlo: lo registra la escuela. */
-    | { tipo: 'a_la_escuela'; senal: SenalOtroConcepto };
+    | { tipo: 'a_la_escuela'; senal: SenalOtroConcepto; reparto?: PagoPendiente[] }
+    /**
+     * (Decisión 2026-11-27, «organizar») La familia nombró los conceptos («mensualidad y camisetas») y el monto es la
+     * suma de UNA combinación de cobros abiertos de esos conceptos, cada mensualidad con su mes dicho o la única
+     * abierta de su deportista: se reparte el comprobante en esos cobros (cada uno en revisión, mismo archivo).
+     */
+    | { tipo: 'repartir'; senal: SenalOtroConcepto; pagos: PagoPendiente[] };
 
 /**
  * Qué hacer con un comprobante según el concepto que nombra. Pura.
@@ -192,6 +272,29 @@ export function decidirOtroConcepto(
     monto: number | null,
 ): DecisionOtroConcepto {
     if (!senal) return { tipo: 'seguir' };
+    // (H10) Varios conceptos: nunca se aplica solo. Si el monto es la suma de UNA combinación de cobros de esos
+    // conceptos, esa repartición va como propuesta a la escuela.
+    if (senal.mixto && senal.mixto.length > 1) {
+        if (monto !== null) {
+            const m = resolverPago(pendientes, monto);
+            const delMixto = (p: PagoPendiente) => senal.mixto!.includes(conceptoDePago(p) ?? 'mensualidad');
+            if (m.tipo === 'combinacion' && m.pagos.every(delMixto)) {
+                const cubreTodos = senal.mixto.every((c) => m.pagos.some((p) => (conceptoDePago(p) ?? 'mensualidad') === c));
+                const mesesDichos = mesesDelTexto(senal.evidencia, pendientes);
+                const mensualidadClara = (p: PagoPendiente) => {
+                    if (conceptoDePago(p) !== null) return true;
+                    const mes = mesDePago(p);
+                    if (mes !== null && mesesDichos.includes(mes)) return true;
+                    // Al día: es la ÚNICA mensualidad abierta de ese deportista.
+                    const quien = p.child_id ?? p.persona ?? p.atleta ?? '';
+                    return !!quien && pendientes.filter((x) => conceptoDePago(x) === null && (x.child_id ?? x.persona ?? x.atleta ?? '') === quien).length === 1;
+                };
+                if (cubreTodos && m.pagos.every(mensualidadClara)) return { tipo: 'repartir', senal, pagos: m.pagos };
+                return { tipo: 'a_la_escuela', senal, reparto: m.pagos };
+            }
+        }
+        return { tipo: 'a_la_escuela', senal };
+    }
     const delConcepto = pendientes.filter((p) => conceptoDePago(p) === senal.concepto);
     if (monto !== null) {
         const exactos = delConcepto.filter((p) => p.amount === monto);
@@ -210,6 +313,9 @@ export function decidirOtroConcepto(
     if (senal.fuente === 'chat' && monto !== null) {
         const cualquiera = pendientes.filter((p) => p.amount === monto);
         if (cualquiera.length > 0 && delConcepto.length === 0) return { tipo: 'seguir' };
+        // (Sombra #329) Una mención débil del chat tampoco gana a una SUMA exacta de cobros abiertos (dos meses del mismo
+        // deportista): sigue el flujo normal, que con varios meses va a la escuela con la propuesta de reparto.
+        if (delConcepto.length === 0 && resolverPago(pendientes, monto).tipo === 'combinacion') return { tipo: 'seguir' };
     }
     return { tipo: 'a_la_escuela', senal };
 }
@@ -224,15 +330,34 @@ export function nombreDeSenal(s: Pick<SenalOtroConcepto, 'concepto' | 'evidencia
 }
 
 /** Motivo que queda en `error_message` (la pantalla «Comprobantes sin resolver» lo muestra). */
-export function motivoOtroConcepto(s: SenalOtroConcepto): string {
+export function motivoOtroConcepto(s: SenalOtroConcepto, reparto?: PagoPendiente[]): string {
+    if (s.mixto && s.mixto.length > 1) {
+        const nombres = s.mixto.map((c) => (c === 'mensualidad' ? 'mensualidad' : c === s.concepto ? nombreDeSenal(s) : NOMBRE_OTRO_CONCEPTO[c]));
+        const prop = reparto?.length
+            ? ` | Propuesta → repartir entre ${reparto.map((p) => `${p.concept ?? 'cobro'} (${p.amount})`).join(' + ')}`
+            : ' | Propuesta → revisar los cobros de esos conceptos (no se aplicó a ninguno)';
+        return `otro_concepto: varios conceptos: ${nombres.join(' + ')} (${s.fuente}: «${s.evidencia}»)${prop}`.slice(0, 500);
+    }
     return `otro_concepto: ${nombreDeSenal(s)} (${s.fuente}: «${s.evidencia}»)`.slice(0, 500);
 }
 
 /** Lo que se le dice a la familia: honesto, sin prometer aplicarlo a nada. */
-export function mensajeOtroConcepto(s: SenalOtroConcepto): string {
-    return `Recibí tu comprobante de *${nombreDeSenal(s)}* 📄 ` +
-        'Se lo paso a la escuela para que lo registre; no lo apliqué a la mensualidad.';
+export function mensajeOtroConcepto(s: SenalOtroConcepto, monto: number | null = null): string {
+    if (s.mixto && s.mixto.length > 1) {
+        const nombres = s.mixto.map((c) => (c === 'mensualidad' ? 'mensualidad' : c === s.concepto ? nombreDeSenal(s) : NOMBRE_OTRO_CONCEPTO[c]));
+        return `Recibí tu comprobante de *${nombres.join(' y ')}* 📄 Se lo paso a la escuela para que lo reparta y te confirme por aquí.`;
+    }
+    // (Sombra, 2026-11-27) Sin «apliqué» (ni en negativo): solo «recibido» y que la escuela lo registra.
+    const valor = monto !== null && monto > 0 ? ` de *$${new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 }).format(monto)}*` : '';
+    return `Recibí tu comprobante${valor} por *${nombreDeSenal(s)}* 📄 ` +
+        'Se lo paso a la escuela para que lo registre y te confirme por aquí.';
 }
+
+/**
+ * (Sombra #228, 2026-11-27) Minutos ANTES de la foto en los que lo escrito cuenta («comprobante de pago
+ * correspondiente al mes de noviembre» se escribió 20 min antes de mandarlo). Eran 15.
+ */
+export const MINUTOS_TEXTO_ANTES_DE_LA_FOTO = 30;
 
 /**
  * Lo que la familia escribió alrededor de la foto (entrantes de −15 a +5 min,
@@ -243,6 +368,7 @@ export async function textosAlrededor(fila: {
     integration_id: string; wa_phone_number: string; created_at?: string | null;
 }): Promise<string[]> {
     try {
+        const { supabase } = await import('../config/supabase');
         const { data: conv } = await supabase.from('whatsapp_conversations')
             .select('id').eq('integration_id', fila.integration_id).eq('contact_wa_id', fila.wa_phone_number)
             .maybeSingle();
@@ -253,7 +379,7 @@ export async function textosAlrededor(fila: {
             .select('text_body, created_at')
             .eq('conversation_id', convId)
             .eq('direction', 'inbound')
-            .gte('created_at', new Date(base - 15 * 60_000).toISOString())
+            .gte('created_at', new Date(base - MINUTOS_TEXTO_ANTES_DE_LA_FOTO * 60_000).toISOString())
             .lte('created_at', new Date(base + 5 * 60_000).toISOString())
             .limit(30);
         return ((Array.isArray(data) ? data : []) as any[])

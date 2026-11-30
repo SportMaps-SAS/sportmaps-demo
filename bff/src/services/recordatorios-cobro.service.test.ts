@@ -37,7 +37,7 @@ vi.mock('../utils/emailTemplates', () => ({
 import {
     ESCALONES, diasDesdeVencimiento, escalonDelDia, unirNombres, planificar, esHoraDeRecordatorios,
     enviarContacto, runRecordatoriosCobro, cobrosDeAtletaDadoDeBaja, esUnicoRecordable, ESCALONES_UNICO, type EntradaPlan, type ContactoPlaneado,
-    escalonManual,
+    escalonManual, comprobanteFrenaRecordatorio,
 } from './recordatorios-cobro.service';
 import type { Familia, PagoEstado } from './estado-de-cuenta.service';
 
@@ -284,6 +284,12 @@ describe('enviarContacto', () => {
         expect(ops('payments', 'update')[0].args[0]).toHaveProperty('charge_notice_sent_at');
     });
 
+    it('(N09, auditoría 6) el recordatorio agrupado guarda TODOS sus cobros y el total (no solo el líder)', async () => {
+        h.enviar.mockResolvedValue({ enviado: true, waMessageId: 'wamid', plantilla: 'pago_vence_manana' });
+        await enviarContacto('s', { ...contacto('vence_manana'), total: 300000 }, AHORA);
+        expect(h.enviar.mock.calls[0][0]).toMatchObject({ paymentId: 'p1', cobrosCubiertos: ['p1', 'p2'], montoCobrado: 300000 });
+    });
+
     it('escalón de mora estampa overdue_notice_sent_at (el job de vencido no repite)', async () => {
         h.enviar.mockResolvedValue({ enviado: true, waMessageId: 'wamid', plantilla: 'pago_pendiente_directo' });
         await enviarContacto('s', contacto('pendiente_directo'), AHORA);
@@ -295,6 +301,31 @@ describe('enviarContacto', () => {
         expect(await enviarContacto('s', contacto('vence_hoy'), AHORA)).toBe('no_enviado:sin_optin');
         expect(ops('collection_notices', 'delete')).toHaveLength(1);
         expect(ops('payments', 'update')).toHaveLength(0);
+    });
+});
+
+describe('(2026-11-27) la familia ya mandó el comprobante: no se le recuerda', () => {
+    const P1 = '1a2b3c4d-0000-4000-8000-000000000001';
+    it('imagen o documento de las últimas 72 h sin resolver (cola, esperando, bandeja) frena; resuelto o un texto no', () => {
+        expect(comprobanteFrenaRecordatorio([{ status: 'pending', message_type: 'image' }], [P1])).toBe(true);
+        expect(comprobanteFrenaRecordatorio([{ status: 'waiting_user', message_type: 'document' }], [P1])).toBe(true);
+        expect(comprobanteFrenaRecordatorio([{ status: 'ignored', result_type: 'escalated', message_type: 'image' }], [P1])).toBe(true);
+        expect(comprobanteFrenaRecordatorio([{ status: 'done', result_type: 'payment_receipt', message_type: 'image' }], [P1])).toBe(false);
+        expect(comprobanteFrenaRecordatorio([{ status: 'ignored', result_type: 'none', message_type: 'image' }], [P1])).toBe(false);
+        expect(comprobanteFrenaRecordatorio([], [P1])).toBe(false);
+    });
+
+    it('el pie del botón de pago de la app nombra ESTE cobro (ref.) → frena aunque ya se haya resuelto', () => {
+        const pie = 'Hola, envío el comprobante de pago de Copa Navidad de Sara. (ref. 1a2b3c4d)';
+        expect(comprobanteFrenaRecordatorio([{ status: 'done', result_type: 'none', message_type: 'image', media_caption: pie }], [P1])).toBe(true);
+        expect(comprobanteFrenaRecordatorio([{ status: 'done', result_type: 'none', message_type: 'image', media_caption: pie }], ['ffffffff-0000-4000-8000-000000000001'])).toBe(false);
+    });
+
+    it('enviarContacto con un comprobante en la bandeja: no reserva ni manda', async () => {
+        const cola = new Map([['573001112233', [{ status: 'ignored', result_type: 'escalated', message_type: 'image' }]]]);
+        expect(await enviarContacto('s', contacto('vence_manana'), AHORA, undefined, 'vence_manana', cola)).toBe('no_enviado:comprobante_sin_resolver');
+        expect(h.enviar).not.toHaveBeenCalled();
+        expect(ops('collection_notices', 'insert')).toHaveLength(0);
     });
 });
 

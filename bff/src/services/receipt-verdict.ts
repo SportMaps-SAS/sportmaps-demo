@@ -164,14 +164,38 @@ export function clasificarReferencia(
     return { ok: false, problema: 'desconocida' };
 }
 
+/** Menos caracteres que esto (ya normalizada) no identifica una transferencia: «sin referencia». */
+export const REFERENCIA_NORM_MINIMA = 6;
+
 /**
- * Normaliza una referencia para dedup/índice único: mayúsculas, sin espacios ni
- * guiones. Devuelve null si queda vacía.
+ * LA normalización de una referencia bancaria en todo el BFF, IGUAL que el libro de la base (`_libro_ref`, migración
+ * 20261127130504): solo letras y dígitos ASCII (fuera puntos, barras, espacios, guiones, «#», tildes), en mayúsculas.
+ * Con menos de 6 caracteres es «sin referencia» (null): «1» u «OK» chocan con cualquier cosa. «A71.REF/445-566» →
+ * «A71REF445566». Es lo que se escribe en `receipt_reference_norm` y con lo que se compara el dedup
+ * (REFERENCIA_DUPLICADA). Pura.
  */
 export function normalizeReference(reference: string | null | undefined): string | null {
     if (!reference) return null;
-    const norm = reference.toUpperCase().replace(/[\s-]/g, '');
-    return norm.length > 0 ? norm : null;
+    const norm = String(reference).replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+    return norm.length >= REFERENCIA_NORM_MINIMA ? norm : null;
+}
+
+/**
+ * Las formas en que ESA referencia puede estar ya guardada en `receipt_reference_norm`: la del libro y la de la
+ * normalización vieja (hasta 2026-11-30: mayúsculas sin espacios ni guiones, con puntos y barras). Para buscar contra
+ * la columna con `.in(…)` normalizando AMBOS lados (lo ya guardado no se reescribe). Vacía si no hay referencia. Pura.
+ */
+export function formasGuardadasDeReferencia(reference: string | null | undefined): string[] {
+    const norm = normalizeReference(reference);
+    if (!norm) return [];
+    const vieja = String(reference).toUpperCase().replace(/[\s-]/g, '');
+    return [...new Set([norm, vieja].filter(Boolean))];
+}
+
+/** ¿Dos referencias son la MISMA transferencia? Las dos normalizadas y presentes (sin referencia nunca es «igual»). */
+export function mismaReferencia(a: string | null | undefined, b: string | null | undefined): boolean {
+    const x = normalizeReference(a);
+    return !!x && x === normalizeReference(b);
 }
 
 /**
@@ -611,7 +635,7 @@ export function evaluarEvidenciaAutoAprobacion(
         const c = o.reference ? clasificarReferencia(o.reference) : null;
         if (!c || !c.ok) faltas.add('referencia_sin_formato_bancario');
     }
-    if (normalizeReference(a.reference) !== normalizeReference(b.reference)) faltas.add('referencia_no_coincide');
+    if (!mismaReferencia(a.reference, b.reference)) faltas.add('referencia_no_coincide');
 
     // Monto
     const esperado = typeof ctx.expectedAmount === 'number' && ctx.expectedAmount > 0 ? Math.round(ctx.expectedAmount) : null;

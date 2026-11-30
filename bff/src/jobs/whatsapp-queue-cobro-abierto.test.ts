@@ -308,6 +308,8 @@ vi.mock('../services/receipt-verdict', () => {
     return {
         normalizeDestination: (d: any) => d,
         normalizeReference: (r: any) => r,
+        formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+        mismaReferencia: (a: any, b: any) => !!a && a === b,
         destinationMatchesRegistered: (d: any, a: any[]) => clasificar(d, a) !== 'none',
         classifyDestinationMatch: clasificar,
         maskedDestinationSuffix: () => null,

@@ -70,6 +70,7 @@ import {
     type ConceptoCobro, type DatosCobro,
 } from './whatsapp-plantillas.service';
 import { emitirTokenCobro } from './cobro-enlace-publico.service';
+import { asistenteEncendido } from './whatsapp-interruptor';
 import { emailClient } from '../utils/emailClient';
 import { BrandedEmailTemplates } from '../utils/emailTemplates';
 import { appPublica, enlaceDeCobro } from '../utils/url-publica-familias';
@@ -568,6 +569,11 @@ export interface DiagnosticoEscuela {
     /** Cobros sin correo ni teléfono de contacto (agruparPorFamilia los deja fuera). */
     sinContacto: number;
     migracionAplicada: boolean;
+    /**
+     * (2026-11-27, B-1) El asistente de WhatsApp de la escuela está encendido. Apagado = el WhatsApp no aplica (como
+     * sin integración) y la familia recibe la cadencia por correo si la escuela la tiene; nunca por WhatsApp.
+     */
+    asistenteEncendido?: boolean;
 }
 
 /** Columnas de `payments` que lee la cadencia (y el recordatorio a pedido, que las necesita iguales). */
@@ -672,9 +678,15 @@ export async function planDeEscuela(
         migracionAplicada = false;
     }
 
+    // (2026-11-27, B-1 y M-13) El interruptor del asistente se consulta UNA vez por escuela, antes del bucle. Calla SOLO
+    // WhatsApp: con el bot apagado nadie tiene opt-in para la cadencia (igual que sin integración) y la familia la
+    // recibe por correo si la escuela tiene ese canal. Antes se reservaba por familia, se llamaba a la plantilla, que
+    // respondía `bot_apagado`, y se borraba la reserva: ni WhatsApp ni el correo de siempre.
+    const encendido = integracion && canales.whatsapp ? await asistenteEncendido(integracion) : false;
     const [optin, estadoHoy, recordatorioHoy] = await Promise.all([
-        // Sin el canal WhatsApp prendido, nadie tiene opt-in para la cadencia: todo va por correo (si está).
-        integracion && canales.whatsapp ? telefonosConOptin(integracion) : Promise.resolve(new Set<string>()),
+        // Sin el canal WhatsApp prendido (o con el asistente apagado), nadie tiene opt-in para la cadencia: todo va
+        // por correo (si está).
+        integracion && canales.whatsapp && encendido ? telefonosConOptin(integracion) : Promise.resolve(new Set<string>()),
         contactosConEstadoDeCuentaHoy(schoolId, ahoraDelDia).catch(() => new Set<string>()),
         contactosConRecordatorioHoy(schoolId, ahoraDelDia),
     ]);
@@ -702,7 +714,7 @@ export async function planDeEscuela(
         diag: {
             escuela: nombreEscuela, integracion, plantillas, telefonosConOptin: optin.size,
             cobrosEnVentana: cobrables.length, duplicadosExcluidos: duplicados.size, atletaDadoDeBaja: inactivos.size,
-            sinContacto, migracionAplicada,
+            sinContacto, migracionAplicada, asistenteEncendido: encendido,
         },
     };
 }
@@ -770,6 +782,78 @@ export async function reclamarFilasHermanas(filas: Record<string, unknown>[]): P
     }
 }
 
+/** (2026-11-27) Horas hacia atrás en las que un archivo de la familia sin resolver frena el recordatorio. */
+export const HORAS_COMPROBANTE_FRENA_RECORDATORIO = 72;
+
+/**
+ * (2026-11-27) ¿La familia ya mandó algo que puede ser el pago de estos cobros? Pura. Frena el recordatorio:
+ *  - una imagen o un documento de las últimas 72 h que sigue SIN resolver (en la cola, esperando respuesta o en la
+ *    bandeja de la escuela), o
+ *  - un pie que nombra uno de estos cobros por su referencia (los 8 primeros hex del id, «ref. XXXXXXXX»).
+ * Recordarle a una familia que ya mandó el comprobante («mañana vence…» con la foto en la bandeja) es justo lo que
+ * rompe la confianza en el canal.
+ */
+export function comprobanteFrenaRecordatorio(
+    filas: { status?: string | null; result_type?: string | null; message_type?: string | null; media_caption?: string | null }[],
+    paymentIds: string[],
+): boolean {
+    const refs = paymentIds.map((id) => String(id).replace(/-/g, '').slice(0, 8).toLowerCase()).filter((r) => r.length === 8);
+    return filas.some((f) => {
+        const pie = String(f.media_caption ?? '').toLowerCase();
+        if (pie && refs.some((r) => pie.includes(r))) return true;
+        if (f.message_type && !['image', 'document'].includes(String(f.message_type))) return false;
+        const st = String(f.status ?? '');
+        if (['pending', 'processing', 'waiting_user'].includes(st)) return true;
+        return st === 'ignored' && f.result_type === 'escalated';
+    });
+}
+
+type FilaColaReciente = { wa_phone_number?: string | null; status?: string | null; result_type?: string | null; message_type?: string | null; media_caption?: string | null };
+
+/**
+ * La cola de la escuela de las últimas 72 h, por número: UNA lectura por escuela y corrida (no una por familia: la
+ * tabla no tiene índice por escuela y teléfono, y la base compartida no aguanta un barrido por contacto). Ante un
+ * error, null (no frena nada).
+ */
+export async function colaRecienteDeLaEscuela(schoolId: string, ahora: Date): Promise<Map<string, FilaColaReciente[]> | null> {
+    try {
+        const { data, error } = await supabase.from('whatsapp_inbound_queue')
+            .select('wa_phone_number, status, result_type, message_type, media_caption')
+            .eq('school_id', schoolId)
+            .gte('created_at', new Date(ahora.getTime() - HORAS_COMPROBANTE_FRENA_RECORDATORIO * 3600_000).toISOString())
+            .limit(5000);
+        if (error) return null;
+        const m = new Map<string, FilaColaReciente[]>();
+        for (const f of (Array.isArray(data) ? data : []) as FilaColaReciente[]) {
+            const k = String(f.wa_phone_number ?? '');
+            if (!k) continue;
+            if (!m.has(k)) m.set(k, []);
+            m.get(k)!.push(f);
+        }
+        return m;
+    } catch {
+        return null;
+    }
+}
+
+/** Lee la cola de ese número (72 h) y aplica `comprobanteFrenaRecordatorio`. Nunca lanza: ante un error, no frena. */
+async function hayComprobanteSinResolver(
+    schoolId: string, c: ContactoPlaneado, ahora: Date, cola?: Map<string, FilaColaReciente[]> | null,
+): Promise<boolean> {
+    if (!c.waId) return false;
+    if (cola) return comprobanteFrenaRecordatorio(cola.get(c.waId) ?? [], c.paymentIds);
+    try {
+        const { data } = await supabase.from('whatsapp_inbound_queue')
+            .select('status, result_type, message_type, media_caption')
+            .eq('school_id', schoolId).eq('wa_phone_number', c.waId)
+            .gte('created_at', new Date(ahora.getTime() - HORAS_COMPROBANTE_FRENA_RECORDATORIO * 3600_000).toISOString())
+            .limit(50);
+        return comprobanteFrenaRecordatorio((Array.isArray(data) ? data : []) as any[], c.paymentIds);
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Reclama el contacto en la base y lo manda. Orden:
  *   1. fila líder (candado familia-día + cobro-escalón). 23505 = otro BFF o ya hecho.
@@ -788,7 +872,12 @@ export async function reclamarFilasHermanas(filas: Record<string, unknown>[]): P
 export async function enviarContacto(
     schoolId: string, c: ContactoPlaneado, ahora: Date, hoy = fechaColombia(ahora),
     tipoRegistro: TipoAviso = c.concepto,
+    /** La cola reciente de la escuela (`colaRecienteDeLaEscuela`), para no leerla por cada familia. */
+    colaReciente?: Map<string, FilaColaReciente[]> | null,
 ): Promise<ResultadoContacto> {
+    // (2026-11-27) La familia mandó un comprobante que la escuela todavía no resolvió (o que nombra este cobro): hoy no
+    // se le recuerda nada. Sin reservar: otro día, ya resuelto, el escalón sale si sigue en su ventana.
+    if (await hayComprobanteSinResolver(schoolId, c, ahora, colaReciente)) return 'no_enviado:comprobante_sin_resolver';
     const base = { school_id: schoolId, notice_type: tipoRegistro, channel: c.canal, family_key: c.familyKey, contact_day: hoy, status: 'claimed' };
     const [lider, ...resto] = c.paymentIds;
     const { data: filaLider, error: errLider } = await supabase.from('collection_notices')
@@ -803,6 +892,8 @@ export async function enviarContacto(
         : await enviarCobroPorPlantilla({
             schoolId, concepto: c.plantilla ?? c.concepto, telefono: c.waId!, datos: c.datos,
             tokenBoton: await emitirTokenCobro(lider), paymentId: lider, parentId: c.perfilId, ahora,
+            // (D1) Todos los cobros del mensaje y su total: con varios, ninguno cuenta como «el recordatorio al que responde».
+            cobrosCubiertos: c.paymentIds, montoCobrado: c.total,
         });
 
     if (!r.enviado) {
@@ -854,8 +945,9 @@ export async function runRecordatoriosCobro(ahora: Date = new Date()): Promise<R
                 escuela: diag.escuela, contactos: plan.contactos.length, enviados: 0, yaReclamados: 0,
                 noEnviados: {}, porEscalon: {}, descartes: plan.descartes,
             };
+            const colaReciente = plan.contactos.length ? await colaRecienteDeLaEscuela(schoolId, ahora) : null;
             for (const c of plan.contactos) {
-                const res = await enviarContacto(schoolId, c, ahora, plan.hoy);
+                const res = await enviarContacto(schoolId, c, ahora, plan.hoy, c.concepto, colaReciente ?? new Map());
                 if (res === 'enviado') { r.enviados++; r.porEscalon[c.concepto] = (r.porEscalon[c.concepto] || 0) + 1; }
                 else if (res === 'ya_reclamado') r.yaReclamados++;
                 else { const m = res.slice('no_enviado:'.length); r.noEnviados[m] = (r.noEnviados[m] || 0) + 1; }

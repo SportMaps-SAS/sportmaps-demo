@@ -37,6 +37,7 @@ import { decryptToken } from './whatsapp.service';
 import { conDestinatarioDeMeta } from './whatsapp-usuario-meta';
 import { registrarAviso } from './whatsapp-avisos-log';
 import { esFestivoColombia } from '../utils/festivos-colombia';
+import { asistenteEncendido } from './whatsapp-interruptor';
 
 const GRAPH_API_VERSION = process.env.WHATSAPP_GRAPH_VERSION || 'v21.0';
 const GRAPH = `https://graph.facebook.com/${GRAPH_API_VERSION}`;
@@ -236,7 +237,8 @@ export type MotivoNoEnvio =
     | 'fuera_de_horario'         // cobro fuera del horario legal de cobranza
     | 'sin_enlace'               // el botón URL necesita token y no hay
     | 'token_invalido'
-    | 'error_graph';
+    | 'error_graph'
+    | 'bot_apagado';             // (2026-11-27) interruptor único: asistente apagado → ningún aviso automático
 
 export type ResultadoEnvio =
     | { enviado: true; waMessageId: string | null; plantilla: string }
@@ -601,6 +603,14 @@ export interface EnvioCobro {
     tokenBoton: string | null;
     /** Para trazabilidad en el payload del mensaje saliente. */
     paymentId?: string;
+    /**
+     * (D1, auditoría 5) TODOS los cobros que nombra el mensaje (el estado de cuenta familiar y el recordatorio
+     * agrupado cubren varios) y lo que dice cobrar. Quedan en el payload del saliente (`payment_ids`,
+     * `monto_cobrado`): el worker solo toma un recordatorio como «el que responde» si cubría UN cobro de ese valor.
+     * Sin `cobrosCubiertos` se asume solo `paymentId`.
+     */
+    cobrosCubiertos?: string[];
+    montoCobrado?: number | null;
     parentId?: string | null;
     ahora?: Date;
     /**
@@ -622,6 +632,9 @@ async function enviarCobroPorPlantillaSinRegistro(p: EnvioCobro): Promise<Result
 
     const integ = await integracionDeEscuela(p.schoolId);
     if (typeof integ === 'string') return { enviado: false, motivo: integ };
+    // (2026-11-27) Interruptor único: con el asistente apagado no sale ninguna plantilla automática a una familia
+    // (Monster, bot apagado, recibió «mañana vence el cobro de Copa Navidad» el 11-27 08:00).
+    if (!(await asistenteEncendido(integ.id))) return { enviado: false, motivo: 'bot_apagado' };
 
     const vigente = await plantillaAprobada(integ.id, p.concepto);
     if (!vigente.aprobada) return { enviado: false, motivo: vigente.motivo, detalle: vigente.detalle };
@@ -699,6 +712,8 @@ async function enviarCobroPorPlantillaSinRegistro(p: EnvioCobro): Promise<Result
         payload: {
             step: `cobro_${p.concepto}`, plantilla: vigente.nombre,
             payment_id: p.paymentId ?? null, parent_id: p.parentId ?? null, variables,
+            payment_ids: p.cobrosCubiertos?.length ? p.cobrosCubiertos : (p.paymentId ? [p.paymentId] : []),
+            monto_cobrado: typeof p.montoCobrado === 'number' && Number.isFinite(p.montoCobrado) ? p.montoCobrado : null,
             ...(p.payloadExtra ?? {}),
         },
     }).catch(() => undefined);

@@ -51,7 +51,7 @@ import {
     HERRAMIENTAS_PAGOS, pagosPorValidar, porQueNoSeAprobo, seguimientoWhatsapp, auditarPendientes,
     estadoAprobacionAutomatica, ventasDeServicio, pedirAclaracion, accionesDePagosPrendidas,
     proponer, destinoDe, motivoEnPalabras, textoSeguro, asistenteDelConcepto, terminaEn,
-    aprobarPago, aprobarVerdes, registrarPagoEfectivo, plataPrendida, faltaNivel2, llaveDePlata,
+    aprobarPago, aprobarVerdes, registrarPagoEfectivo, plataPrendida, faltaNivel2, llaveDePlata, AVISO_REVISION_FAMILIA,
 } from './herramientas/pagos';
 import { GlosaRpcError } from '../glosa.service';
 import { eqDe, type Consulta } from './supabase-falso.test-helper';
@@ -145,7 +145,7 @@ beforeEach(() => {
     h.responder = responderBase;
 });
 
-afterEach(() => { delete process.env.MAPI_PAGOS_ACCIONES; delete process.env.MAPI_PLATA_POR; });
+afterEach(() => { delete process.env.MAPI_PAGOS_ACCIONES; delete process.env.MAPI_PLATA_POR; delete process.env.GLOSAS_HABILITADAS; });
 
 // ─── Permisos y esquemas ────────────────────────────────────────────────────
 
@@ -500,6 +500,19 @@ describe('ventas_de_servicio', () => {
 
 describe('pedir_aclaracion', () => {
     const args = { pago: P2.id, motivo: 'MONTO_DIFIERE' as const };
+    // (2026-11-27) Las glosas nacen apagadas (GLOSAS_HABILITADAS); estas pruebas las prenden a propósito.
+    beforeEach(() => { process.env.GLOSAS_HABILITADAS = 'true'; });
+
+    it('(2026-11-27) con las glosas apagadas Mapi no la ofrece, no la prepara y no la crea', async () => {
+        delete process.env.GLOSAS_HABILITADAS;
+        process.env.MAPI_PAGOS_ACCIONES = 'true';
+        expect(pedirAclaracion.habilitada!(admin)).toBe(false);
+        expect(await pedirAclaracion.preparar(admin, args)).toEqual({ ok: false, motivo: 'Las aclaraciones están desactivadas: usa Rechazar o pídele a la escuela mover el comprobante desde la app.' });
+        expect(await pedirAclaracion.ejecutar(admin, args)).toEqual({ estado: 'failed', resultado: { motivo: 'Las aclaraciones están desactivadas: usa Rechazar o pídele a la escuela mover el comprobante desde la app.' } });
+        expect(h.createGlosa).not.toHaveBeenCalled();
+        process.env.GLOSAS_HABILITADAS = 'true';
+        expect(pedirAclaracion.habilitada!(admin)).toBe(true);
+    });
 
     it('la vista previa sale de la base y no escribe nada', async () => {
         const p = await pedirAclaracion.preparar(admin, args);
@@ -610,6 +623,23 @@ describe('aprobar_pago', () => {
         expect(aprobarPago.mensajeResultado(r, p.args)).toMatch(/^Quedó aprobado el pago de Mariana López .* por \$145\.000\. A la familia le llegó el aviso\.$/);
     });
 
+    it('(base v7, N6) revision_familia: Mapi lo dice con el texto FIJO, nunca la nota de la base (trae el monto de la otra familia)', async () => {
+        h.rpc.mockResolvedValue({ data: {
+            estado: 'paid', es_abono: false, abono: 145000, saldo_pendiente: 0, ya_aplicada: false, revision_familia: true,
+            nota_revision: 'Revisar: este comprobante también acreditó $80.000 en un cobro de otra identidad de la escuela',
+        }, error: null });
+        const r = await aprobarPago.ejecutar(admin, { pago: P1.id, monto: null });
+        const texto = aprobarPago.mensajeResultado(r, { pago: P1.id, monto: null });
+        expect(texto).toContain(AVISO_REVISION_FAMILIA);
+        expect(AVISO_REVISION_FAMILIA).toMatch(/^Revisar: este comprobante también se relaciona con otra cuenta o identidad de la escuela/);
+        expect(texto).not.toContain('$80.000');
+        expect(texto).toMatch(/^Quedó aprobado el pago de Mariana López/);
+        // Sin la marca, el mensaje de siempre.
+        h.rpc.mockResolvedValue({ data: { estado: 'paid', abono: 145000, revision_familia: false }, error: null });
+        const r2 = await aprobarPago.ejecutar(admin, { pago: P1.id, monto: null });
+        expect(aprobarPago.mensajeResultado(r2, { pago: P1.id, monto: null })).not.toContain('Revisar');
+    });
+
     it('la llave es la misma para el mismo borrador (doble clic) y por WhatsApp el canal es mapi_whatsapp', async () => {
         h.rpc.mockResolvedValue({ data: { ya_aplicada: true }, error: null });
         await aprobarPago.ejecutar(admin, { pago: P1.id, monto: null });
@@ -619,7 +649,20 @@ describe('aprobar_pago', () => {
         expect(a2.p_canal).toBe('mapi_whatsapp');
     });
 
+    it('(2026-11-27) abono con una escuela que NO recibe abonos (allow_installments=false): a la pantalla', async () => {
+        ajustes = { ...ajustes, allow_installments: false };
+        expect(await aprobarPago.preparar(admin, { pago: P2.id, monto: 100000 })).toMatchObject({ ok: false, motivo: expect.stringMatching(/no recibe abonos/) });
+        // Sin monto, pero el comprobante dice menos que el saldo: también es un abono.
+        expect(await aprobarPago.preparar(admin, { pago: P2.id, monto: null })).toMatchObject({ ok: false, motivo: expect.stringMatching(/no recibe abonos/) });
+        // (M-7) Sin pedir monto, el mensaje no afirma que pagaron de menos: puede ser pronto pago o una lectura baja.
+        const r = await aprobarPago.preparar(admin, { pago: P2.id, monto: null }) as any;
+        expect(r.motivo).toMatch(/se leyó por \$100\.000 y el saldo del cobro es \$145\.000/);
+        expect(r.motivo).toMatch(/pronto pago, una lectura equivocada o un pago incompleto/);
+        expect(r.motivo).not.toMatch(/es menor que el saldo y la escuela/);
+    });
+
     it('abono: lo que dice el comprobante, y el saldo que queda', async () => {
+        ajustes = { ...ajustes, allow_installments: true };
         const p = await aprobarPago.preparar(admin, { pago: P2.id, monto: 100000 });
         expect(p.ok).toBe(true);
         if (p.ok) expect(p.vista.lineas.join(' ')).toContain('Se aprueba como abono de $100.000: queda un saldo de $45.000.');
@@ -641,12 +684,25 @@ describe('aprobar_pago', () => {
             ['nivel_3: posible_manipulacion', /ya no es de los que se aprueban desde el chat/],
             ['supera_tope: 1 supera', /Pasa el tope/],
             ['sin_permiso: no es de la administración activa de esta escuela', /tu rol aquí no lo permite/],
+            // (2026-11-27, base v3) Errores nuevos: nunca un mensaje de éxito.
+            ['nivel_3: el comprobante no cubre el cobro y la escuela no recibe abonos', /no alcanza para el cobro y la escuela no recibe abonos/],
+            ['comprobante_ya_aplicado: el comprobante (M1) ya se acreditó en otros cobros (X)', /ya se acreditó en otros cobros/],
+            // (base 20261127130504) el código nuevo cubre «en este u otros cobros».
+            ['comprobante_ya_acreditado: el comprobante ($145.000) ya acreditó $145.000 en este u otros cobros', /ya se acreditó \(en este u otros cobros\)/],
+            ['comprobante_otra_familia: este comprobante ya pagó $145.000 a otra familia', /cobro de OTRA familia/],
+            ['supera_comprobante: el comprobante trae $100.000 (le quedan $100.000) y se registran $145.000', /trae menos de lo que se iba a registrar/],
+            ['El comprobante trae $100.000 y se intentó registrar $145.000. No se registró', /trae menos de lo que se iba a registrar/],
+            ['sin_permiso', /tu rol aquí no lo permite/],
+            ['sin_comprobante: este cobro ya no tiene un comprobante en revisión', /ya no tiene un comprobante en revisión/],
+            ['cobro_cambio: el comprobante del cobro cambió desde que se preparó', /cambió mientras tanto/],
         ];
         for (const [msg, patron] of casos) {
             h.rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: msg } });
             const r = await aprobarPago.ejecutar(admin, { pago: P1.id, monto: null });
             expect(r.estado, msg).toBe('failed');
-            expect(aprobarPago.mensajeResultado(r, { pago: P1.id, monto: null }), msg).toMatch(patron);
+            const texto = aprobarPago.mensajeResultado(r, { pago: P1.id, monto: null });
+            expect(texto, msg).toMatch(patron);
+            expect(texto, msg).not.toMatch(/Quedó aprobado/);
         }
     });
 });
@@ -666,6 +722,15 @@ describe('aprobar_verdes', () => {
         expect(h.rpc.mock.calls[0][1]).toMatchObject({ p_actor: 'u-admin', p_payment_id: P1.id, p_abono: null, p_pagado_antes: 0 });
         expect(r.estado).toBe('executed');
         expect(aprobarVerdes.mensajeResultado(r, p.args)).toBe('Quedaron aprobados 1 pago por $145.000. A cada familia le llegó el aviso.');
+    });
+
+    it('(base v7, N6) en lote: nombra a quién quedó marcado para revisar, con el texto fijo', async () => {
+        const p = await aprobarVerdes.preparar(admin, aprobarVerdes.validar({ sede: null }));
+        if (!p.ok) throw new Error('sin borrador');
+        h.rpc.mockResolvedValue({ data: { estado: 'paid', revision_familia: true, nota_revision: 'acreditó $80.000 en otra' }, error: null });
+        const texto = aprobarVerdes.mensajeResultado(await aprobarVerdes.ejecutar(admin, p.args), p.args);
+        expect(texto).toContain(`Mariana López: ${AVISO_REVISION_FAMILIA}`);
+        expect(texto).not.toContain('$80.000');
     });
 
     it('si el tope de la escuela los deja fuera, lo dice', async () => {

@@ -4,6 +4,10 @@
  * se proponía como ABONO y la familia leía «saldo $7.250». Lo debido es
  * amount − descuento − ya pagado; en el pago completo amount_paid = amount −
  * descuento (igual que auto_approve_payment).
+ *
+ * Desde 20261127130504 la aprobación CON comprobante la hace la base (que además
+ * aplica el pronto pago vigente que el bot no estampó, I4); estas cuentas son las
+ * del camino del navegador (aprobación con constancia de recibido).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,7 +24,10 @@ vi.mock('@/integrations/supabase/client', () => {
       eq: () => api,
       in: () => api,
       is: () => api,
-      select: () => Promise.resolve({ data: [{ id: 'pay-1', payment_category: 'mensualidad' }], error: null }),
+      maybeSingle: () => Promise.resolve({ data: { notes: null }, error: null }),
+      select: (cols?: string) => (cols === 'notes'
+        ? api
+        : Promise.resolve({ data: [{ id: 'pay-1', payment_category: 'mensualidad' }], error: null })),
       then: (ok: any, ko: any) => Promise.resolve({ data: null, error: null, cambios }).then(ok, ko),
     };
     return api;
@@ -43,7 +50,10 @@ const PRONTO = {
   id: 'pay-1', amount: 145000, amount_paid: 0, early_payment_discount_applied: 7250,
   concept: 'Mensualidad noviembre 2026', parent_id: 'par-1', child_id: 'kid-1',
 };
-const OPTS = { userId: 'admin-1', schoolId: 'esc-1', schoolName: 'Monster´s Volley Club' };
+const OPTS = {
+  userId: 'admin-1', schoolId: 'esc-1', schoolName: 'Monster´s Volley Club',
+  recibido: { metodo: 'transfer' as const, fecha: '2026-11-05', por: 'Caja' },
+};
 const digitos = (s: unknown) => String(s).replace(/[^\d]/g, '');
 
 beforeEach(() => { st.updates = []; st.notifs = []; vi.stubEnv('VITE_LOTE_VERDES_ACTIVO', 'true'); });

@@ -50,6 +50,7 @@ import { sendToUser } from './push.service';
 import type { FilaReciente } from './whatsapp-reglas-turno';
 import { motivoConCodigo } from './whatsapp-errores-meta';
 import { avisarSoporteDeCampanas } from './whatsapp-campana-reporte.service';
+import { asistenteEncendido } from './whatsapp-interruptor';
 
 // ─── Ajustes por escuela ─────────────────────────────────────────────────────
 
@@ -684,7 +685,10 @@ export async function runCampanas(ahora: Date = new Date()): Promise<ResultadoCa
         return r;
     }
 
-    const ctx = { calidadCache: new Map<string, string | null>(), ajustes: new Map<string, AjustesCampanas | null>() };
+    const ctx = {
+        calidadCache: new Map<string, string | null>(), ajustes: new Map<string, AjustesCampanas | null>(),
+        encendido: new Map<string, boolean>(),
+    };
     for (const c of campanas) {
         r.campanas++;
         try {
@@ -702,7 +706,7 @@ async function tickDeCampana(
     c: CampanaFila,
     ahora: Date,
     r: ResultadoCampanas,
-    ctx: { calidadCache: Map<string, string | null>; ajustes: Map<string, AjustesCampanas | null> },
+    ctx: { calidadCache: Map<string, string | null>; ajustes: Map<string, AjustesCampanas | null>; encendido?: Map<string, boolean> },
 ): Promise<void> {
     const ahoraMs = ahora.getTime();
     const ahoraIso = ahora.toISOString();
@@ -740,6 +744,13 @@ async function tickDeCampana(
         r.pausadas++;
         return;
     }
+    // (2026-11-27, B-2) Interruptor único: con el asistente APAGADO (o sin fila de ajustes) ninguna campaña programada
+    // le escribe a una familia. La campaña ESPERA: no se reserva ni se marca ningún envío (quedan `pendiente`) y sale
+    // cuando lo vuelvan a prender, si no venció. Antes salía la plantilla de marketing y el «Sí, quiero» de la familia
+    // quedaba sin respuesta (la respuesta sí consulta el interruptor).
+    const encendidos = ctx.encendido ?? new Map<string, boolean>();
+    if (!encendidos.has(integ.id)) encendidos.set(integ.id, await asistenteEncendido(integ.id));
+    if (!encendidos.get(integ.id)) return saltar(r, 'bot_apagado');
     const plantilla = await plantillaDeCampana(integ, c.plantilla, c.idioma);
     if (!plantilla.ok) {
         if (plantilla.motivo === 'plantilla_no_aprobada' && plantilla.estado) {

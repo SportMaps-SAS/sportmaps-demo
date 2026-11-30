@@ -38,6 +38,16 @@ function makeChain(result: any, table?: string) {
         single: () => Promise.resolve(result),
         then: (resolve: any, reject: any) => Promise.resolve(result).then(resolve, reject),
     };
+    // (2026-11-27, H9) El estampado verifica que la escritura tocó el cobro: el `update … select('id')` de
+    // payments devuelve la fila estampada (en la base real, [] si el cobro ya no estaba pendiente).
+    if (table === 'payments') {
+        const upd = chain.update;
+        chain.update = (v: any) => {
+            upd(v);
+            if (!result?.error) chain.then = (res: any, rej: any) => Promise.resolve({ data: [{ id: 'estampado' }], error: null }).then(res, rej);
+            return chain;
+        };
+    }
     return chain;
 }
 
@@ -138,6 +148,8 @@ vi.mock('../services/receipt-context.service', () => ({
 vi.mock('../services/receipt-verdict', () => ({
     normalizeDestination: (d: any) => d,
     normalizeReference: (r: any) => r,
+    formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+    mismaReferencia: (a: any, b: any) => !!a && a === b,
     destinationMatchesRegistered: (d: any, a: any[]) => a.includes(d),
     evaluateVerdict: vi.fn(() => ({ verdict: 'YELLOW', reasons: [] })),
 }));
@@ -225,7 +237,7 @@ describe('(a) familia sin cuenta con ficha por teléfono', () => {
         expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('p-oct', undefined);
         expect(enviados()).toHaveLength(1);
         // Cierre de una línea (spec 3.3, 2026-10-24).
-        expect(enviados()[0]).toContain('Listo: comprobante de *$150.000* de *Laura* para *octubre*. La escuela lo confirma.');
+        expect(enviados()[0]).toContain('Recibí tu comprobante de *$150.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *octubre* de *Laura*; si es de otro mes, concepto o persona, escríbemelo.');
         expect(enviados()[0]).not.toMatch(/register|cuenta creada/);
         expect(cierre()).toMatchObject({ status: 'done', result_type: 'payment_receipt', result_ref_id: 'p-oct', matched_child_id: 'c1' });
     });
@@ -357,7 +369,7 @@ describe('(b) número sin ficha', () => {
         const responder = vi.fn((..._a: any[]) => Promise.resolve());
         await aplicarComprobanteDeFicha('f9', { childIds: ['c1'], unregisteredIds: [] }, responder);
         expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('p-oct', undefined);
-        expect(responder.mock.calls[0][0]).toContain('Listo: comprobante de *$150.000* de *Laura* para *octubre*');
+        expect(responder.mock.calls[0][0]).toContain('Recibí tu comprobante de *$150.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *octubre* de *Laura*; si es de otro mes, concepto o persona, escríbemelo.');
     });
 });
 
@@ -375,11 +387,12 @@ describe('(c) varios cobros pendientes', () => {
         expect(updatesCola.find((u) => u.status === 'waiting_user').pregunta_opciones.map((p: any) => p.id)).toEqual(['p-sep', 'p-oct-2']);
     });
 
-    it('mismo deportista, mismo monto y sin pista: al vencido MÁS ANTIGUO, sin preguntar', async () => {
+    it('(2026-11-27) mismo deportista, mismo monto y sin pista: se PREGUNTA con botones (nunca el más antiguo en silencio)', async () => {
         pagosPendientesDeMock.mockResolvedValue([SEP, OCT]);
         await runWhatsAppQueue();
-        expect(sendInteractiveButtonsMock).not.toHaveBeenCalled();
-        expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('p-sep', undefined);
+        expect(sendInteractiveButtonsMock).toHaveBeenCalledTimes(1);
+        expect(evaluatePaymentReceiptMock).not.toHaveBeenCalled();
+        expect(updatesCola.find((u) => u.status === 'waiting_user')).toBeTruthy();
     });
 
     it('familia sin cuenta con dos cobros de la ficha → también con botones', async () => {
@@ -393,11 +406,25 @@ describe('(c) varios cobros pendientes', () => {
 });
 
 describe('(d) sin cobros pendientes', () => {
-    it('un pago ya aprobado coincide → «Este pago ya estaba registrado ✅», sin escalar', async () => {
-        pagoYaRegistradoMock.mockResolvedValue({ id: 'p-oct', concept: 'Mensualidad 10/2026' });
+    it('un pago ya aprobado con la MISMA referencia → «Este pago ya estaba registrado ✅», sin escalar', async () => {
+        pagoYaRegistradoMock.mockResolvedValue({ id: 'p-oct', concept: 'Mensualidad 10/2026', por: 'referencia' });
         await runWhatsAppQueue();
         expect(enviados()).toEqual(['Este pago ya estaba registrado ✅']);
         expect(cierre()).toMatchObject({ status: 'ignored', result_type: 'none', result_ref_id: 'p-oct' });
+    });
+
+    // (D6, auditoría 5) Noviembre aprobado el 25; el 28 adelantan diciembre (aún sin cobro) por el mismo valor y sin
+    // referencia legible: NO es «ya registrado» (se tragaba el pago nuevo). A la familia «recibido»; a la escuela, acción.
+    it('(D6) coincide SOLO por monto y fecha → nunca «ya estaba registrado»: «recibido» y a la escuela como ACCIÓN', async () => {
+        pagoYaRegistradoMock.mockResolvedValue({ id: 'p-nov', concept: 'Mensualidad 11/2026', por: 'monto' });
+        await runWhatsAppQueue();
+        expect(enviados()).toHaveLength(1);
+        expect(enviados()[0]).not.toMatch(/ya estaba registrado|registrad[oa] ✅/i);
+        expect(enviados()[0]).toContain('Recibí tu comprobante de *$150.000*');
+        const c = cierre();
+        expect(c).toMatchObject({ status: 'ignored', result_type: 'escalated', result_ref_id: 'p-nov', matched_parent_id: 'parent-1' });
+        expect(c.error_message).toMatch(/^sin_pendientes: /);
+        expect(c.error_message).toContain('puede ser un pago NUEVO');
     });
 
     // (R2, auditoría 1–16 nov 2026) Antes: «…no tienes cobros pendientes ✅» y la fila cerraba informativa

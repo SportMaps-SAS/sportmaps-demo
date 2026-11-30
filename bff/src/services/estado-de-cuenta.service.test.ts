@@ -531,6 +531,10 @@ describe('WhatsApp o correo (uno solo)', () => {
         expect(wa.datos.periodo).toBe('noviembre 2026');
         expect(wa.datos.monto).toBe('$270.000');              // solo los del mes, no el vencido de octubre
         expect(wa.tokenBoton).toMatch(/^Tk/);
+        // (N08, auditoría 6) El mensaje es de la FAMILIA: guarda los DOS cobros del mes y su total (no solo el del
+        // botón). Con dos cobros, ninguno cuenta como «el recordatorio al que responde» (regla 4).
+        expect([...wa.cobrosCubiertos].sort()).toEqual(['pay-a', 'pay-b']);
+        expect(wa.montoCobrado).toBe(270000);
     });
 
     it('si WhatsApp no sale (sin opt-in) cae al correo en la misma corrida', async () => {

@@ -63,6 +63,9 @@ const ETIQUETA_POR_MOTIVO: Record<string, EtiquetaPorClasificar> = {
     torneo_o_club: 'servicio_nuevo',
     pago_partido: 'otro',
     reclamo_del_cliente: 'otro',
+    destino_dudoso: 'otro',
+    cobro_cambio: 'otro',
+    monto_sin_leer: 'otro',
     motivo_esperado: 'otro',
     // «Revisar» en la bandeja: solo cuentan si el OCR leyó un comprobante real a una cuenta de la escuela
     // (la auditoría del 18-nov encontró 3 × $140.000 y otros ahí).

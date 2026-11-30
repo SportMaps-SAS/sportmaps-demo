@@ -19,11 +19,12 @@ import { buildBrandedEmail } from '../../utils/emailLayout';
 import { resolveSchoolBranding, escapeHtml } from '../../utils/schoolBrandingResolver';
 import { sendTextMessage } from '../whatsapp.service';
 import { aWaId, ventanaAbierta } from '../whatsapp-plantillas.service';
+import { asistenteEncendido } from '../whatsapp-interruptor';
 import { appPublica } from '../../utils/url-publica-familias';
 import type { Deportista } from './deportistas';
 import { rangoLegible } from './fechas';
 
-export type EstadoCanal = 'enviado' | 'sin_destinatario' | 'sin_dato' | 'ventana_cerrada' | 'sin_integracion' | 'fallo';
+export type EstadoCanal = 'enviado' | 'sin_destinatario' | 'sin_dato' | 'ventana_cerrada' | 'sin_integracion' | 'asistente_apagado' | 'fallo';
 export interface ResultadoAvisoFamilia { app: EstadoCanal; correo: EstadoCanal; whatsapp: EstadoCanal }
 
 const MOTIVO: Record<string, string> = {
@@ -37,7 +38,8 @@ export function textoAvisoExcusa(p: { nombre: string; escuela: string; desde: st
         'Esos días no cuentan como falta. Si no es correcto, responde a este mensaje o escríbele a la escuela.';
 }
 
-async function enviarWhatsApp(schoolId: string, telefono: string | null, texto: string): Promise<EstadoCanal> {
+/** Exportada para la prueba del interruptor único. */
+export async function enviarWhatsApp(schoolId: string, telefono: string | null, texto: string): Promise<EstadoCanal> {
     const waId = aWaId(telefono);
     if (!waId) return 'sin_dato';
     const { data: integraciones } = await supabase.from('school_whatsapp_integrations')
@@ -45,6 +47,9 @@ async function enviarWhatsApp(schoolId: string, telefono: string | null, texto: 
         .eq('school_id', schoolId).eq('status', 'active');
     const activas = ((integraciones as any[]) ?? []).filter((i) => i.waba_id && i.access_token_encrypted);
     if (activas.length !== 1) return 'sin_integracion'; // ninguna o ambigua: no se adivina
+    // (2026-11-27) Interruptor único: con el asistente apagado no sale nada automático por WhatsApp (la app y el
+    // correo sí, son otros canales).
+    if (!(await asistenteEncendido(activas[0].id))) return 'asistente_apagado';
     const { data: conv } = await supabase.from('whatsapp_conversations')
         .select('last_inbound_at').eq('integration_id', activas[0].id).eq('contact_wa_id', waId)
         .order('last_inbound_at', { ascending: false, nullsFirst: false }).limit(1).maybeSingle();

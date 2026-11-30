@@ -219,6 +219,34 @@ describe('lectura y veredicto del servidor', () => {
         expect(await sellar(FAMILIA)).toEqual({ ok: true, verdict: 'verde', action: 'approved', glosaId: null });
     });
 
+    it('(base v7, punto 3) rechazo AUTOMÁTICO (evaluatePaymentReceipt → rejected): después el BFF no vuelve a escribir el cobro', async () => {
+        conCobro(cobro());
+        let escriturasAntes = -1;
+        deps.evaluatePaymentReceipt.mockImplementation(async () => {
+            escriturasAntes = llamadas.filter((l) => l.op === 'update').length;
+            return { action: 'rejected', reason: 'No coincide la cuenta destino.' };
+        });
+        expect(await sellar(FAMILIA)).toMatchObject({ ok: true, action: 'rejected' });
+        expect(escriturasAntes).toBeGreaterThanOrEqual(0);
+        expect(llamadas.filter((l) => l.op === 'update').length).toBe(escriturasAntes);
+        expect(rpcs).toEqual([]);
+    });
+
+    it('(base v7, punto 3) 23505 → rechazo REFERENCIA_DUPLICADA y NINGUNA escritura de receipt_reference_norm después', async () => {
+        conCobro(cobro());
+        deps.estamparComprobante.mockResolvedValue({ ok: false, duplicado: true, yaAplicado: null });
+        await sellar(FAMILIA);
+        expect(llamadas.filter((l) => l.op === 'update' && l.args[0] && 'receipt_reference_norm' in l.args[0])).toEqual([]);
+    });
+
+    it('(base v7, punto 4) lectura fallida con archivo nuevo: sha del NUEVO y ocr_reference / norm en NULL (nunca los anteriores)', async () => {
+        conCobro(cobro());
+        lecturaMock.mockResolvedValue(null);
+        await sellar(FAMILIA);
+        const upd = llamadas.find((l) => l.op === 'update')!.args[0];
+        expect(upd).toMatchObject({ receipt_image_sha256: SHA_REAL, ocr_reference: null, receipt_reference_norm: null });
+    });
+
     it('23505 al sellar → reject_payment_receipt REFERENCIA_DUPLICADA (D4)', async () => {
         conCobro(cobro());
         deps.estamparComprobante.mockResolvedValue({ ok: false, duplicado: true, yaAplicado: null });

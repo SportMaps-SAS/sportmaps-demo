@@ -39,6 +39,16 @@ function makeChain(result: any, table?: string) {
         single: () => Promise.resolve(result),
         then: (resolve: any, reject: any) => Promise.resolve(result).then(resolve, reject),
     };
+    // (2026-11-27, H9) El estampado verifica que la escritura tocó el cobro: el `update … select('id')` de
+    // payments devuelve la fila estampada (en la base real, [] si el cobro ya no estaba pendiente).
+    if (table === 'payments') {
+        const upd = chain.update;
+        chain.update = (v: any) => {
+            upd(v);
+            if (!result?.error) chain.then = (res: any, rej: any) => Promise.resolve({ data: [{ id: 'estampado' }], error: null }).then(res, rej);
+            return chain;
+        };
+    }
     return chain;
 }
 
@@ -137,6 +147,8 @@ vi.mock('../services/receipt-context.service', () => ({
 vi.mock('../services/receipt-verdict', () => ({
     normalizeDestination: (d: any) => d,
     normalizeReference: (r: any) => r,
+    formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+    mismaReferencia: (a: any, b: any) => !!a && a === b,
     destinationMatchesRegistered: (d: any, a: any[]) => a.includes(d),
     evaluateVerdict: vi.fn(() => ({ verdict: 'YELLOW', reasons: [] })),
 }));
@@ -246,7 +258,7 @@ describe('pagos únicos del alta', () => {
         extractReceiptMock.mockResolvedValue(comprobante(35000));
         await runWhatsAppQueue();
         expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('p-seg', undefined);
-        expect(enviados()[0]).toContain('Listo: comprobante de *$35.000* de *Atleta* para *seguro de accidentes*');
+        expect(enviados()[0]).toContain('Recibí tu comprobante de *$35.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *seguro de accidentes* de *Atleta*; si es de otro mes, concepto o persona, escríbemelo.');
         // Lo que queda se nombra: la mensualidad y la inscripción siguen vivas.
         expect(enviados()[0]).toContain('Te quedan pendientes');
         expect(cierre()).toMatchObject({ status: 'done', result_ref_id: 'p-seg' });
@@ -275,14 +287,19 @@ describe('pagos únicos del alta', () => {
 });
 
 describe('excedente y cuentas por fuera de SportMaps (2026-10-13)', () => {
-    it('pagó de más que la mensualidad → se aplica y se le dice que lo de más queda como saldo a favor', async () => {
+    // (H1/H7, 2026-11-27) INVERTIDO: antes el bot le decía a la familia «Pagaste $20.000 de más: … quedan como saldo a
+    // favor». Caso Monster 2026-11-18: esa promesa salió para $120.000 que eran de la hija, y la base puede no
+    // registrar el saldo a favor (glosa, otro estado de origen). Ahora un sobrante PEQUEÑO (< 50 % del cobro) y sin
+    // nada escrito que lo contradiga se deja en revisión en el cobro, sin prometer nada: la escuela revisa la diferencia.
+    it('pagó un poco más que la mensualidad → queda en revisión en ese cobro, SIN prometer saldo a favor', async () => {
         pagosPendientesDeMock.mockResolvedValue([MEN]);
         extractReceiptMock.mockResolvedValue(comprobante(200000));
         await runWhatsAppQueue();
         expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('p-men', undefined);
-        expect(enviados()[0]).toContain('Listo: comprobante de *$200.000* de *Atleta* para *octubre*');
-        expect(enviados()[0]).toContain('$20.000 de más');
-        expect(enviados()[0]).toContain('saldo a favor');
+        expect(enviados()[0]).toContain('Recibí tu comprobante de *$200.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *octubre* de *Atleta*; si es de otro mes, concepto o persona, escríbemelo.');
+        expect(enviados()[0]).toContain('Tu comprobante es por *$20.000* más que ese cobro: la escuela revisa la diferencia');
+        expect(enviados()[0]).not.toContain('saldo a favor');
+        expect(enviados()[0]).not.toMatch(/Listo|descuent|próximo cobro/);
         // (R9, auditoría 1–16 nov 2026) Antes `done`: $197.000 leídos contra una mensualidad de $180.000 figuraban
         // resueltos y nadie los revisó. El comprobante sigue aplicado al mismo cobro; la fila queda `ignored` +
         // `payment_receipt` para que la bandeja la muestre en ACCIÓN con los dos valores.

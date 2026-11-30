@@ -28,6 +28,8 @@ const SETTINGS = {
 };
 
 const estado: { pago: { payment_category: string | null; concept: string | null } | null } = { pago: null };
+/** (Auditoría 7) Lo que se pidió con `.in(…)` sobre payments: columna y valores. */
+const filtrosIn: { col: string; vals: any[] }[] = [];
 
 function builder(table: string) {
     const result = () => {
@@ -36,7 +38,7 @@ function builder(table: string) {
         return { data: null, error: null };
     };
     const b: any = {
-        select: () => b, eq: () => b, neq: () => b, not: () => b, in: () => b,
+        select: () => b, eq: () => b, neq: () => b, not: () => b, in: (col: string, vals: any[]) => { filtrosIn.push({ col, vals }); return b; },
         single: async () => result(),
         maybeSingle: async () => result(),
         limit: async () => ({ data: [], error: null }),
@@ -120,5 +122,17 @@ describe('mediosDePago (bot de WhatsApp y página del cobro)', () => {
     it('sin duplicados: el Bre-B que también está en columnas sueltas sale una vez', async () => {
         const m = await mediosDePago('dynasty');
         expect(m.cuentas.filter((c) => c.numero === '0092231411')).toHaveLength(1);
+    });
+});
+
+describe('(auditoría 7) REFERENCIA_DUPLICADA normaliza AMBOS lados', () => {
+    it('busca la norm guardada en la forma del libro y en la vieja (con puntos y barras)', async () => {
+        filtrosIn.length = 0;
+        await buildVerdictContext('s1', { referenceNorm: 'A71REF445566', reference: 'A71.REF/445-566', imageSha256: null });
+        expect(filtrosIn).toContainEqual({ col: 'receipt_reference_norm', vals: ['A71REF445566', 'A71.REF/445566'] });
+        // Sin la cruda, solo la del libro.
+        filtrosIn.length = 0;
+        await buildVerdictContext('s1', { referenceNorm: 'A71REF445566', imageSha256: null });
+        expect(filtrosIn).toContainEqual({ col: 'receipt_reference_norm', vals: ['A71REF445566'] });
     });
 });

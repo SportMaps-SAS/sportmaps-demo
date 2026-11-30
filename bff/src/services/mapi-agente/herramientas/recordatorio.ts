@@ -28,6 +28,7 @@ import { z } from 'zod';
 import { supabase } from '../../../config/supabase';
 import {
     COLUMNAS_PAGO_RECORDATORIO, cobrosDeLotesSilenciosos, entraEnRecordatorios, enviarContacto, planDeEscuela,
+    colaRecienteDeLaEscuela,
     type ContactoPlaneado, type ResultadoContacto,
 } from '../../recordatorios-cobro.service';
 import { dentroDeHorarioDeCobranza } from '../../whatsapp-plantillas.service';
@@ -254,6 +255,7 @@ async function armar(a: Alcance, args: ArgsRecordatorio): Promise<{ ok: true; x:
     const correo = await usaCorreo(a.schoolId);
     let contactos: ContactoPlaneado[] = [];
     let sinWhatsapp = false;
+    let botApagado = false;
     if (cobros.length) {
         const { plan, diag } = await planDeEscuela(a.schoolId, new Date(), a.hoy, { whatsapp: true, correo }, { cobros });
         if (!diag.migracionAplicada) {
@@ -264,7 +266,9 @@ async function armar(a: Alcance, args: ArgsRecordatorio): Promise<{ ok: true; x:
         excluidas.sinContacto = diag.sinContacto;
         excluidas.sinCanal = plan.descartes.sin_optin + plan.descartes.sin_telefono;
         excluidas.yaAvisadaHoy = plan.descartes.ya_contactada_hoy;
-        sinWhatsapp = !diag.integracion;
+        // (2026-11-27, B-1) Con el asistente apagado el WhatsApp no aplica (como sin integración): solo el correo.
+        botApagado = !!diag.integracion && diag.asistenteEncendido === false;
+        sinWhatsapp = !diag.integracion || botApagado;
         // Plantilla del escalón sin aprobar (o recategorizada): ese WhatsApp no saldría.
         const aprobada = (c: ContactoPlaneado) => c.canal === 'email' || String(diag.plantillas[c.concepto] ?? '').startsWith('APPROVED');
         excluidas.plantillaSinAprobar = plan.contactos.filter((c) => !aprobada(c)).length;
@@ -273,7 +277,9 @@ async function armar(a: Alcance, args: ArgsRecordatorio): Promise<{ ok: true; x:
 
     if (!contactos.length) {
         const porQue = sinWhatsapp && !correo
-            ? ['La escuela no tiene WhatsApp conectado.']
+            ? [botApagado
+                ? 'El asistente de WhatsApp de la escuela está apagado: con él apagado no se le escribe a ninguna familia por WhatsApp.'
+                : 'La escuela no tiene WhatsApp conectado.']
             : lineasDeExclusion(excluidas, correo);
         return { ok: false, motivo: [`No hay a quién enviarle el recordatorio de ${mes}${dondeEquipo}.`, ...porQue].join(' ') };
     }
@@ -337,6 +343,8 @@ const MOTIVO_ENVIO: Record<string, string> = {
     plantilla_no_aprobada: 'plantilla sin aprobar',
     plantilla_recategorizada: 'plantilla recategorizada por Meta',
     sin_integracion: 'WhatsApp de la escuela desconectado',
+    bot_apagado: 'asistente de WhatsApp apagado',
+    comprobante_sin_resolver: 'ya mandó un comprobante que la escuela no ha revisado',
     fuera_de_horario: 'fuera del horario permitido',
     error_graph: 'WhatsApp rechazó el envío',
     correo_fallo: 'el correo falló',
@@ -415,10 +423,13 @@ export const enviarRecordatorioPago: HerramientaAccion<ArgsRecordatorio> = {
         const porMotivo: Record<string, number> = {};
         const fallos: { familia: string; motivo: string }[] = [];
         let enviadas = 0;
+        // (2026-11-27, I-6) La cola reciente de la escuela se lee UNA vez para todo el envío (freno «ya mandó el
+        // comprobante»), nunca una por familia: la tabla no tiene índice por teléfono. Si la lectura falla, no frena.
+        const colaReciente = (await colaRecienteDeLaEscuela(a.schoolId, ahora)) ?? new Map();
         await enParalelo(x.contactos, EN_PARALELO, async (c) => {
             let res: ResultadoContacto;
             try {
-                res = await enviarContacto(a.schoolId, c, ahora, x.hoy, 'recordatorio_manual');
+                res = await enviarContacto(a.schoolId, c, ahora, x.hoy, 'recordatorio_manual', colaReciente);
             } catch (err: any) {
                 console.error('[mapi-agente] recordatorio a una familia falló:', err?.message || String(err));
                 res = 'no_enviado:error';

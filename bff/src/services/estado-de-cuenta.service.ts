@@ -828,6 +828,9 @@ export async function enviarEstadoDeCuenta(schoolId: string, o: OpcionesEnvio): 
                 const wa = await enviarCobroPorPlantilla({
                     schoolId, concepto: soloUnicos ? 'cobro_unico_nuevo' : 'recordatorio_previo', telefono: f.waId, tokenBoton,
                     paymentId: d.paymentIdBoton ?? undefined, parentId: f.perfilId, datos: d, ahora,
+                    // (D1) El mensaje es de la FAMILIA: todos sus cobros y el total que nombra.
+                    cobrosCubiertos: (soloUnicos ? f.filas.filter((x) => x.unico && !x.delMes) : f.filas.filter((x) => x.delMes)).map((x) => x.paymentId),
+                    montoCobrado: (soloUnicos ? f.filas.filter((x) => x.unico && !x.delMes) : f.filas.filter((x) => x.delMes)).reduce((s, x) => s + x.saldo, 0),
                 });
                 if (wa.enviado) {
                     salioPorWa = true;

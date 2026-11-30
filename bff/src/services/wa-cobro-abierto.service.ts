@@ -24,6 +24,7 @@
 import { supabase } from '../config/supabase';
 import { esMigracionPendiente } from './ventas-servicios.service';
 import { normalizarFrase } from './whatsapp-reglas-turno';
+import { codigoDelLibro } from './libro-comprobantes-errores';
 import {
     decidirMontoDeVenta, motivoDelItem, previoDesdeFila,
     type CobroPrevioDeServicio, type DuenoDelCobro, type ItemDeServicio, type MontoDeVenta,
@@ -256,7 +257,7 @@ export async function reconocerAtletaDelClub(
 
 export type ResultadoAplicarAbierto =
     | { ok: true; paymentId: string; estado: 'paid' | 'partial' | string }
-    /** `codigo`: ambiguo | en_revision | sobrepago | sin_cobro_abierto | migracion_pendiente | error. */
+    /** `codigo`: ambiguo | en_revision | sobrepago | sin_cobro_abierto | migracion_pendiente | error, o uno del libro. */
     | { ok: false; codigo: string; paymentId?: string; candidatos?: string[] };
 
 /**
@@ -276,6 +277,10 @@ export async function aplicarComprobanteACobroAbierto(i: {
         });
         if (error) {
             if (esMigracionPendiente(error)) return { ok: false, codigo: 'migracion_pendiente' };
+            // (Libro de comprobantes, 20261127130504) comprobante ya acreditado / supera / de otra familia: no se
+            // reintenta (no va a ceder); quien llama lo manda a la bandeja con `TEXTO_DEL_LIBRO`.
+            const libro = codigoDelLibro(error);
+            if (libro) return { ok: false, codigo: libro };
             console.warn('[wa-cobro-abierto] la RPC falló', { schoolId: i.schoolId, code: error.code, msg: error.message });
             return { ok: false, codigo: 'error' };
         }

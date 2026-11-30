@@ -14,7 +14,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Separator } from '@/components/ui/separator';
 import { NumberStepper } from '@/components/ui/number-stepper';
-import { CheckCircle2, Clock, CreditCard, TrendingUp, Download, Eye, EyeOff, Loader2, XCircle, Save, Bell, DollarSign, Shield, AlertTriangle, Trophy, Zap, Banknote, UserPlus } from 'lucide-react';
+import { CheckCircle2, Clock, CreditCard, TrendingUp, Download, Eye, EyeOff, Loader2, XCircle, Save, Bell, DollarSign, Shield, AlertTriangle, Trophy, Zap, Banknote, UserPlus, ArrowRightLeft } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { formatCurrency, maskSensitive } from '@/lib/utils';
@@ -56,6 +56,8 @@ import { bffClient } from '@/lib/api/bffClient';
 import { GlosaConciliationDialog } from '@/components/payment/GlosaConciliationDialog';
 import { ReconciliationTab } from '@/components/payment/ReconciliationTab';
 import { CreateGlosaDialog } from '@/components/payment/CreateGlosaDialog';
+import { MoverComprobanteDialog } from '@/components/payment/MoverComprobanteDialog';
+import { GLOSAS_HABILITADAS, mostrarInterruptorAutoGlosa } from '@/lib/feature-flags';
 import { listBySchool as listSchoolGlosas, REASON_ADMIN_LABELS, STATUS_LABELS, OPEN_GLOSA_STATUSES, type Glosa } from '@/lib/api/glosas';
 import { PaymentOriginBadge } from '@/components/payment/PaymentOriginBadge';
 import { PagoOrigenInsignia } from '@/components/payment/PagoOrigenInsignia';
@@ -634,6 +636,8 @@ export default function PaymentsAutomationPage() {
   const [glosas, setGlosas] = useState<Glosa[]>([]);
   const [conciliatingGlosa, setConciliatingGlosa] = useState<Glosa | null>(null);
   const [creatingGlosaPayment, setCreatingGlosaPayment] = useState<PaymentTransaction | null>(null);
+  // «Este comprobante es de otro cobro» desde la cola Por aprobar (glosas apagadas: GLOSAS_HABILITADAS).
+  const [movingPayment, setMovingPayment] = useState<PaymentTransaction | null>(null);
   const [billing, setBilling] = useState<BillingSettings | null>(null);
   // ¿Este ambiente ya tiene la columna payment_accounts? Se resuelve al cargar.
   const accountsColumnReady = useRef(false);
@@ -1906,10 +1910,17 @@ export default function PaymentsAutomationPage() {
                             <XCircle className="h-3.5 w-3.5 mr-1" />
                             Rechazar
                           </Button>
-                          <Button size="sm" variant="outline" className="h-9 w-full text-orange-600 border-orange-200 hover:bg-orange-50" onClick={() => setCreatingGlosaPayment(payment)}>
-                            <AlertTriangle className="h-3.5 w-3.5 mr-1" />
-                            Glosar
-                          </Button>
+                          {GLOSAS_HABILITADAS ? (
+                            <Button size="sm" variant="outline" className="h-9 w-full text-orange-600 border-orange-200 hover:bg-orange-50" onClick={() => setCreatingGlosaPayment(payment)}>
+                              <AlertTriangle className="h-3.5 w-3.5 mr-1" />
+                              Glosar
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="outline" className="h-9 w-full text-blue-700 border-blue-200 hover:bg-blue-50" disabled={!payment.receipt_url} onClick={() => setMovingPayment(payment)}>
+                              <ArrowRightLeft className="h-3.5 w-3.5 mr-1" />
+                              Otro cobro
+                            </Button>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -2022,9 +2033,15 @@ export default function PaymentsAutomationPage() {
                                 <Button size="sm" variant="outline" className="text-red-600 border-red-200 hover:bg-red-50" disabled={!(payment.status === 'awaiting_approval' || ((payment.status === 'pending' || payment.status === 'overdue') && !!payment.receipt_url))} onClick={() => setRejectingPayment(payment)}>
                                   <XCircle className="h-3 w-3 mr-1" /> Rechazar
                                 </Button>
-                                <Button size="sm" variant="outline" className="text-orange-600 border-orange-200 hover:bg-orange-50" onClick={() => setCreatingGlosaPayment(payment)}>
-                                  <AlertTriangle className="h-3 w-3 mr-1" /> Glosar
-                                </Button>
+                                {GLOSAS_HABILITADAS ? (
+                                  <Button size="sm" variant="outline" className="text-orange-600 border-orange-200 hover:bg-orange-50" onClick={() => setCreatingGlosaPayment(payment)}>
+                                    <AlertTriangle className="h-3 w-3 mr-1" /> Glosar
+                                  </Button>
+                                ) : (
+                                  <Button size="sm" variant="outline" className="text-blue-700 border-blue-200 hover:bg-blue-50" disabled={!payment.receipt_url} onClick={() => setMovingPayment(payment)} title="Este comprobante es de otro cobro">
+                                    <ArrowRightLeft className="h-3 w-3 mr-1" /> Otro cobro
+                                  </Button>
+                                )}
                               </div>
                             </TableCell>
                           </TableRow>
@@ -2306,7 +2323,9 @@ export default function PaymentsAutomationPage() {
 
               {glosas.length === 0 ? (
                 <div className="py-10 text-center text-sm text-muted-foreground">
-                  No hay aclaraciones. Abre una desde un comprobante con el botón "Glosar".
+                  {GLOSAS_HABILITADAS
+                    ? 'No hay aclaraciones. Abre una desde un comprobante con el botón "Glosar".'
+                    : 'No hay aclaraciones abiertas. Las glosas nuevas están apagadas: si un comprobante es de otro cobro, usa «Otro cobro» en Por aprobar.'}
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -3047,17 +3066,28 @@ export default function PaymentsAutomationPage() {
                       </p>
                     </div>
                   )}
-                  <Separator />
-                  <div className="flex items-center justify-between">
-                    <div className="pr-4">
-                      <Label className="font-medium">Abrir glosa automática</Label>
-                      <p className="text-xs text-muted-foreground">
-                        Si un comprobante tiene inconsistencias (monto/fecha/referencia), el sistema abre
-                        una aclaración al acudiente en vez de dejarlo en revisión manual.
-                      </p>
-                    </div>
-                    <Switch checked={billing.auto_glosa_enabled} onCheckedChange={v => updateBilling('auto_glosa_enabled', v)} />
-                  </div>
+                  {/* Glosas apagadas (2026-11-27): el interruptor existe con VITE_GLOSAS_HABILITADAS=true
+                      o, si la escuela lo tiene PRENDIDO, para poder apagarlo (si no, quedaba prendido sin salida). */}
+                  {mostrarInterruptorAutoGlosa(GLOSAS_HABILITADAS, billing.auto_glosa_enabled) && (
+                    <>
+                      <Separator />
+                      <div className="flex items-center justify-between">
+                        <div className="pr-4">
+                          <Label className="font-medium">Abrir glosa automática</Label>
+                          <p className="text-xs text-muted-foreground">
+                            Si un comprobante tiene inconsistencias (monto/fecha/referencia), el sistema abre
+                            una aclaración al acudiente en vez de dejarlo en revisión manual.
+                          </p>
+                          {!GLOSAS_HABILITADAS && (
+                            <p className="text-xs text-amber-700 mt-1" data-testid="auto-glosa-apagar">
+                              Las aclaraciones ya no se usan: apágalo. Para un comprobante de otro cobro usa «Otro cobro».
+                            </p>
+                          )}
+                        </div>
+                        <Switch checked={billing.auto_glosa_enabled} onCheckedChange={v => updateBilling('auto_glosa_enabled', v)} />
+                      </div>
+                    </>
+                  )}
                 </CardContent>
               </Card>
               <Card>
@@ -3423,11 +3453,24 @@ export default function PaymentsAutomationPage() {
         schoolId={schoolId}
         schoolName={schoolName}
       />
-      <CreateGlosaDialog
-        payment={creatingGlosaPayment}
-        open={!!creatingGlosaPayment}
-        onOpenChange={(o) => { if (!o) setCreatingGlosaPayment(null); }}
-        onSuccess={() => { fetchPayments(); fetchGlosas(); }}
+      {GLOSAS_HABILITADAS && (
+        <CreateGlosaDialog
+          payment={creatingGlosaPayment}
+          open={!!creatingGlosaPayment}
+          onOpenChange={(o) => { if (!o) setCreatingGlosaPayment(null); }}
+          onSuccess={() => { fetchPayments(); fetchGlosas(); }}
+        />
+      )}
+      <MoverComprobanteDialog
+        origen={movingPayment ? {
+          id: movingPayment.id,
+          concept: movingPayment.concept,
+          persona: movingPayment.athlete_name ?? movingPayment.child?.full_name ?? movingPayment.parent?.full_name ?? null,
+          ocr_amount: movingPayment.ocr_amount ?? null,
+        } : null}
+        open={!!movingPayment}
+        onOpenChange={(o) => { if (!o) setMovingPayment(null); }}
+        onSuccess={() => { setMovingPayment(null); fetchPayments(); fetchGlosas(); }}
       />
       <GlosaConciliationDialog
         glosa={conciliatingGlosa}

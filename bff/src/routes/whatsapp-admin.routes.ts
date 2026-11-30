@@ -21,6 +21,7 @@
  * REAL en ESA escuela.
  */
 
+import { formasGuardadasDeReferencia } from '../services/receipt-verdict';
 import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
@@ -639,7 +640,9 @@ async function autocerrarPorDecision(schoolId: string, filas: any[], log?: any):
         ids.length ? supabase.from('payments').select(COLUMNAS_PAGO_DECIDIBLE).eq('school_id', schoolId).in('id', ids) : vacio,
         shas.length ? supabase.from('payments').select(COLUMNAS_PAGO_DECIDIBLE).eq('school_id', schoolId).in('receipt_image_sha256', shas) : vacio,
         refs.length ? supabase.from('payments').select(COLUMNAS_PAGO_DECIDIBLE).eq('school_id', schoolId).in('ocr_reference', refs) : vacio,
-        refs.length ? supabase.from('payments').select(COLUMNAS_PAGO_DECIDIBLE).eq('school_id', schoolId).in('receipt_reference_norm', refs) : vacio,
+        // (Auditoría 7) La norm guardada en cualquiera de sus formas (libro y vieja).
+        refs.length ? supabase.from('payments').select(COLUMNAS_PAGO_DECIDIBLE).eq('school_id', schoolId)
+            .in('receipt_reference_norm', [...new Set(refs.flatMap((r) => formasGuardadasDeReferencia(r)))].slice(0, 1000)) : vacio,
     ]);
     // Una columna que no exista todavía (migración sin aplicar) no tumba la bandeja.
     const pagos = new Map<string, PagoDecidible>();

@@ -120,6 +120,22 @@ describe('1. huellas de la recuperación y referencias alternativas', () => {
         expect(filasParaAutocierrePorDecision('s1', [fila], [pago('9988770')])).toHaveLength(0);
     });
 
+    it('(auditoría 7) autocierre: la norm guardada con la normalización VIEJA (puntos, barras) también enlaza; ambos lados normalizados', () => {
+        const fila: FilaConEnlace = {
+            id: 'f2', status: 'ignored', error_message: 'recuperado: varios_cobros — x', created_at: '2026-10-10T10:00:00Z',
+            pregunta_ocr: { sha: null, ocr: { reference: 'A71REF445566' }, referencias: ['A71REF445566'] },
+        };
+        const conNorm = (norm: string): PagoDecidible => ({
+            id: `n-${norm}`, school_id: 's1', status: 'paid', concept: 'Oct', ocr_reference: null, receipt_reference_norm: norm,
+            approved_at: '2026-10-11T10:00:00Z',
+        } as PagoDecidible);
+        expect(filasParaAutocierrePorDecision('s1', [fila], [conNorm('A71.REF/445566')])).toHaveLength(1);
+        expect(filasParaAutocierrePorDecision('s1', [fila], [conNorm('A71REF445567')])).toHaveLength(0);
+        // Referencias de menos de 6 caracteres no enlazan nada.
+        const corta: FilaConEnlace = { ...fila, id: 'f3', pregunta_ocr: { sha: null, ocr: { reference: 'AB-12' }, referencias: ['AB-12'] } };
+        expect(filasParaAutocierrePorDecision('s1', [corta], [conNorm('AB12')])).toHaveLength(0);
+    });
+
     it('huellasDeFila conserva la referencia principal y suma las alternativas sin repetir', () => {
         const h = huellasDeFila({ id: 'x', status: 'failed', error_message: null, pregunta_ocr: { sha: 's', ocr: { reference: 'R111111' }, referencias: ['R111111', 'A222222', 7] } });
         expect(h).toEqual({ sha: 's', referencia: 'R111111', referencias: ['R111111', 'A222222'] });
@@ -138,14 +154,14 @@ describe('2. «el más antiguo»: una sola regla para el worker y la recuperaci�
         expect(elMasAntiguoDelMismoDeportista([])).toBeNull();
     });
 
-    it('la recuperación y el worker eligen el MISMO cobro', () => {
+    it('(2026-11-27) ninguno elige «el más antiguo» en silencio: el worker pregunta y la recuperación va al buzón', () => {
         const rec = decidirRecuperacion({ ...base, pendientes: [oct, sep] });
         const worker = decidirCobroPorTexto({
             pendientes: [sep, oct], parciales: [], monto: 150000,
             lectura: leerTextosDelComprobante(null, [], [sep, oct]), permiteAbonos: false,
         });
-        expect(rec).toMatchObject({ decision: 'en_revision', pago: { id: 'sep' } });
-        expect(worker).toMatchObject({ tipo: 'aplicar', pago: { id: 'sep' }, motivo: 'mas_antiguo' });
+        expect(rec).toMatchObject({ decision: 'varios_cobros' });
+        expect(worker).toMatchObject({ tipo: 'preguntar' });
     });
 });
 
@@ -226,17 +242,63 @@ describe('3. excedente', () => {
         expect(ordenarDelMasAntiguo([nov, oct]).map((p) => p.id)).toEqual(['oct', 'nov']);
     });
 
-    it('c. de más → se aplica al cobro y lo de más es saldo a favor (worker y recuperación)', () => {
+    // (H1/H7, 2026-11-27) INVERTIDO en lo que se le dice a la familia: un sobrante pequeño (< 50 % del cobro) y sin
+    // texto que lo contradiga se sigue tomando, pero el bot ya NO promete saldo a favor (la base puede no
+    // registrarlo y la diferencia puede ser de otra persona). Ver el caso Monster abajo.
+    it('c. de más (poco) → se aplica al cobro y la escuela revisa la diferencia (worker y recuperación)', () => {
         expect(decidir([oct], 180000)).toEqual({ tipo: 'aplicar', pago: oct, motivo: 'excedente', excedente: 30000 });
-        // Varios del mismo deportista: al más antiguo.
+        // (2026-11-27) Varios del mismo deportista y nada dice el mes: se PREGUNTA (antes, al más antiguo; #35 del modo
+        // sombra: $180.000 sobre agosto, y era octubre).
         expect(decidir([nov, oct].sort((a, b) => a.due_date!.localeCompare(b.due_date!)), 180000))
-            .toMatchObject({ tipo: 'aplicar', pago: { id: 'oct' }, motivo: 'excedente', excedente: 30000 });
+            .toMatchObject({ tipo: 'preguntar' });
         // Con abonos prendidos, igual.
         expect(decidir([oct], 180000, undefined, true)).toMatchObject({ motivo: 'excedente' });
         const d = decidirRecuperacion({ ...base, ocr: { ...OCR, amount: 180000 }, pendientes: [oct] });
         expect(d).toMatchObject({ decision: 'en_revision', pago: { id: 'oct' }, excedente: 30000 });
         expect(textoExcedente(30000)).toContain('$30.000');
-        expect(textoExcedente(30000)).toContain('saldo a favor');
+        expect(textoExcedente(30000)).not.toContain('saldo a favor');
+        expect(textoExcedente(30000)).toContain('la escuela revisa la diferencia');
+    });
+
+    it('c·bis (Monster 2026-11-18) de más con un único pendiente de OTRA persona y un texto que nombra a la hija y otros conceptos → a la escuela, nunca excedente', () => {
+        const torneo = { id: 'torneo', amount: 85000, concept: 'Copa Monster — María Paula Plazas Llanos', due_date: '2026-11-20', child_id: null, atleta: 'María Paula Plazas Llanos', categoria: 'torneo', persona: 'p:mama' } as any;
+        const lectura = leerTextosDelComprobante(null, ['Sara Valentina Plazas mensualidad y camisetas']);
+        const d = decidirCobroPorTexto({
+            pendientes: [torneo], parciales: [], monto: 205000, lectura, permiteAbonos: false,
+            textos: [null, null, 'Sara Valentina Plazas mensualidad y camisetas'],
+            personasExtra: [{ clave: 'u:sara', nombre: 'Sara Valentina Plazas Velásquez' }, { clave: 'p:mama', nombre: 'María Paula Plazas Llanos' }],
+        });
+        expect(d).toMatchObject({ tipo: 'a_la_escuela', codigo: 'destino_dudoso', pagoId: 'torneo' });
+        if (d?.tipo !== 'a_la_escuela') return;
+        expect(d.resumen).toMatch(/^otra_persona: .*Sara Valentina/);
+        expect(d.mensaje).toBe('Recibí tu comprobante de *$205.000* 📄 Se lo paso a la escuela para que lo revise con lo que me escribiste y te confirme por aquí.');
+        expect(d.mensaje).not.toMatch(/Listo|torneo|saldo a favor|de más/);
+        // Sin texto (la foto sola): igual a la escuela, porque sobra más de la mitad del cobro.
+        const sinTexto = decidirCobroPorTexto({ pendientes: [torneo], parciales: [], monto: 205000, lectura: leerTextosDelComprobante(null, []), permiteAbonos: false, textos: [] });
+        expect(sinTexto).toMatchObject({ tipo: 'a_la_escuela', codigo: 'destino_dudoso' });
+        if (sinTexto?.tipo === 'a_la_escuela') expect(sinTexto.resumen).toMatch(/^excedente: /);
+    });
+
+    it('c·ter (D3) de más con cobros de DOS personas y el texto solo dice el mes → se PREGUNTA a la familia (botones), nunca se aplica', () => {
+        const a = { id: 'a', amount: 180000, concept: 'Mensualidad 10/2026', due_date: '2026-10-05', child_id: 'h1', atleta: 'Juan Pérez' } as any;
+        const b = { id: 'b', amount: 180000, concept: 'Mensualidad 10/2026', due_date: '2026-10-05', child_id: 'h2', atleta: 'Ana Pérez' } as any;
+        const d = decidirCobroPorTexto({
+            pendientes: [a, b], parciales: [], monto: 190000, lectura: leerTextosDelComprobante('octubre', [], [a, b]), permiteAbonos: false, textos: ['octubre'],
+        });
+        // Antes la prueba solo decía «no aplicar» y pasaba igual con develop. El comportamiento real (y el mismo de
+        // develop) es preguntar entre los dos cobros de octubre: con dos hermanos el sobrante no se resuelve solo.
+        expect(d).toMatchObject({ tipo: 'preguntar' });
+        if (d?.tipo === 'preguntar') expect(d.opciones.map((o: any) => o.id).sort()).toEqual(['a', 'b']);
+    });
+
+    it('c·quater concepto distinto: pie «mensualidad de Sara» y el único pendiente es un torneo → a la escuela', () => {
+        const torneo = { id: 't', amount: 85000, concept: 'Torneo relámpago', due_date: '2026-11-01', child_id: 'h1', atleta: 'Sara Gómez', categoria: 'torneo' } as any;
+        const d = decidirCobroPorTexto({
+            pendientes: [torneo], parciales: [], monto: 100000, lectura: leerTextosDelComprobante('mensualidad de Sara', []), permiteAbonos: false,
+            textos: ['mensualidad de Sara'],
+        });
+        expect(d).toMatchObject({ tipo: 'a_la_escuela', codigo: 'destino_dudoso' });
+        if (d?.tipo === 'a_la_escuela') expect(d.resumen).toMatch(/^otro_concepto: /);
     });
 
     it('c. de más con deportistas distintos y sin pista → no se adivina', () => {

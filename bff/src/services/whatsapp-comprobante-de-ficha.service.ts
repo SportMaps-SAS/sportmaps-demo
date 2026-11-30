@@ -27,7 +27,7 @@
 
 import { supabase } from '../config/supabase';
 import type { OcrResult } from './ocr.service';
-import { normalizeReference } from './receipt-verdict';
+import { normalizeReference, formasGuardadasDeReferencia } from './receipt-verdict';
 import { describirPago, type PagoPendiente } from './whatsapp-receipt-matching.service';
 import type { BotonInteractivo } from './whatsapp.service';
 import { categoriaDelCobro, etiquetaCortaDelCobro } from './tipo-de-cobro';
@@ -57,8 +57,10 @@ export async function fichasPorTelefono(schoolId: string, waPhone: string): Prom
     if (!/^3\d{9}$/.test(t)) return vacio;
     try {
         const [{ data: hijos }, { data: sinReg }] = await Promise.all([
+            // (Base 20261127130507) Por el teléfono de la ficha SOLO cuenta un hijo SIN acudiente con cuenta (`parent_id IS NULL`):
+            // cualquiera podía crear un hijo propio con el celular de otra familia y ver o recibir sus cobros por WhatsApp.
             supabase.from('children').select('id, parent_phone_temp')
-                .eq('school_id', schoolId).eq('is_active', true)
+                .eq('school_id', schoolId).eq('is_active', true).is('parent_id', null)
                 .ilike('parent_phone_temp', `%${t}`).limit(10),
             supabase.from('unregistered_athletes').select('id, guardian_phone, phone')
                 .eq('school_id', schoolId).eq('is_active', true).is('linked_profile_id', null)
@@ -72,6 +74,79 @@ export async function fichasPorTelefono(schoolId: string, waPhone: string): Prom
     } catch {
         return vacio;
     }
+}
+
+/**
+ * (H2, Monster 2026-11-18) TODAS las identidades de un teléfono en la escuela: el perfil identificado, los
+ * otros perfiles con ese celular (la mamá deportista adulta + acudiente), sus hijos (`children.parent_id`, aunque
+ * los cobros tengan `parent_id` NULL) y las fichas por teléfono (`fichasPorTelefono`, p. ej. la hija sin cuenta en
+ * `unregistered_athletes`). `nombres`: clave de persona (`p:`/`c:`/`u:` + id) → nombre, para buscarla en lo que
+ * escribe la familia. Nunca lanza: ante un error, lo que alcanzó a leer.
+ */
+export interface IdentidadesDelTelefono {
+    /** Otros perfiles con el mismo celular (sin el identificado). */
+    otrosPerfiles: string[];
+    childIds: string[];
+    unregisteredIds: string[];
+    nombres: Map<string, string>;
+}
+
+export async function identidadesDelTelefono(
+    schoolId: string, waPhone: string, parentId: string | null,
+    /** Las fichas por teléfono (`fichasPorTelefono`), leídas por quien llama. */
+    fichas: LlavesDeFicha = { childIds: [], unregisteredIds: [] },
+    /**
+     * (M-5, 2026-11-27) `wa_identify_by_phone` ya trajo `identidades.llaves` (migración 20261127130507): los perfiles
+     * del teléfono los resolvió la base y no se vuelven a buscar por celular.
+     */
+    o: { rpcTraeLlaves?: boolean } = {},
+): Promise<IdentidadesDelTelefono> {
+    const out: IdentidadesDelTelefono = {
+        otrosPerfiles: [], childIds: [...fichas.childIds], unregisteredIds: [...fichas.unregisteredIds], nombres: new Map(),
+    };
+    const t = tel10(waPhone);
+    try {
+        if (!o.rpcTraeLlaves && /^3\d{9}$/.test(t)) {
+            // (M-5) Antes: `profiles.phone ILIKE '%3001234567'` sobre TODA la tabla (comodín inicial = barrido) y
+            // perfiles de otras escuelas con ese celular. Ahora se parte de los miembros de ESTA escuela (índice por
+            // school_id) y el teléfono se compara sobre esas filas.
+            const { data } = await supabase.from('school_members')
+                .select('profile_id, profiles!inner(id, full_name, phone)')
+                .eq('school_id', schoolId)
+                .ilike('profiles.phone', `%${t}`)
+                .limit(5);
+            for (const m of (Array.isArray(data) ? data : []) as any[]) {
+                const p = Array.isArray(m?.profiles) ? m.profiles[0] : m?.profiles;
+                if (tel10(p?.phone) !== t || !p?.id) continue;
+                if (p.full_name) out.nombres.set(`p:${p.id}`, String(p.full_name));
+                if (p.id !== parentId && !out.otrosPerfiles.includes(p.id)) out.otrosPerfiles.push(p.id);
+            }
+        }
+        if (parentId) {
+            const { data } = await supabase.from('profiles').select('id, full_name').eq('id', parentId).maybeSingle();
+            if ((data as any)?.full_name) out.nombres.set(`p:${parentId}`, String((data as any).full_name));
+        }
+        const perfiles = [...(parentId ? [parentId] : []), ...out.otrosPerfiles];
+        if (perfiles.length) {
+            const { data } = await supabase.from('children').select('id, full_name')
+                .eq('school_id', schoolId).in('parent_id', perfiles).limit(20);
+            for (const c of (Array.isArray(data) ? data : []) as any[]) {
+                if (!c?.id) continue;
+                if (!out.childIds.includes(c.id)) out.childIds.push(c.id);
+                if (c.full_name) out.nombres.set(`c:${c.id}`, String(c.full_name));
+            }
+        }
+        const sinNombre = out.childIds.filter((id) => !out.nombres.has(`c:${id}`));
+        if (sinNombre.length) {
+            const { data } = await supabase.from('children').select('id, full_name').in('id', sinNombre);
+            for (const c of (Array.isArray(data) ? data : []) as any[]) if (c?.id && c.full_name) out.nombres.set(`c:${c.id}`, String(c.full_name));
+        }
+        if (out.unregisteredIds.length) {
+            const { data } = await supabase.from('unregistered_athletes').select('id, full_name').in('id', out.unregisteredIds);
+            for (const u of (Array.isArray(data) ? data : []) as any[]) if (u?.id && u.full_name) out.nombres.set(`u:${u.id}`, String(u.full_name));
+        }
+    } catch { /* lo que alcanzó a leer */ }
+    return out;
 }
 
 // ─── (b) Deportista por nombre ──────────────────────────────────────────────
@@ -203,11 +278,13 @@ export async function deportistaPorNombre(
  */
 export async function pendientesPorLlaves(
     schoolId: string,
-    k: { parentId?: string | null } & Partial<LlavesDeFicha>,
+    k: { parentId?: string | null; parentIds?: string[] } & Partial<LlavesDeFicha>,
+    /** Nombres de las fichas sin cuenta (id → nombre), para nombrar sus cobros. */
+    nombresSinRegistrar?: Map<string, string>,
 ): Promise<PagoPendiente[]> {
     try {
         const { pendientesDeLaFamilia } = await import('./whatsapp-recuperacion.service');
-        return await pendientesDeLaFamilia(schoolId, k);
+        return await pendientesDeLaFamilia(schoolId, k, nombresSinRegistrar);
     } catch {
         return [];
     }
@@ -219,27 +296,33 @@ export async function pendientesPorLlaves(
  * El pago YA APROBADO (paid/partial) de la familia que este comprobante ya
  * cubre: la misma referencia de banco, o mismo monto con fecha de registro
  * dentro de la ventana de la recuperación (-3 / +20 días). Nunca lanza.
+ *
+ * (D6, auditoría 5) `por` dice cómo se encontró. Solo `referencia` prueba que es el MISMO pago: por monto y fecha
+ * puede ser otro del mismo valor (el adelanto de diciembre tras aprobar noviembre). Quien llama decide con eso.
  */
 export async function pagoYaRegistrado(
     schoolId: string,
     k: { parentId?: string | null } & Partial<LlavesDeFicha>,
     ocr: Pick<OcrResult, 'amount' | 'date' | 'reference'>,
     fechaMensaje: string,
-): Promise<{ id: string; concept: string | null } | null> {
+): Promise<{ id: string; concept: string | null; por: 'referencia' | 'monto' } | null> {
     try {
         const norm = normalizeReference(ocr.reference);
-        if (norm && norm.length >= 6) {
-            for (const [col, val] of [['ocr_reference', String(ocr.reference)], ['receipt_reference_norm', norm]] as const) {
-                const { data } = await supabase.from('payments').select('id, concept')
-                    .eq('school_id', schoolId).in('status', ['paid', 'partial'])
-                    .eq(col, val).limit(1);
-                if (Array.isArray(data) && data.length) return { id: (data[0] as any).id, concept: (data[0] as any).concept ?? null };
+        if (norm) {
+            // La cruda tal cual, y la normalizada en cualquiera de sus formas guardadas (libro y vieja).
+            for (const col of ['ocr_reference', 'receipt_reference_norm'] as const) {
+                const base = supabase.from('payments').select('id, concept')
+                    .eq('school_id', schoolId).in('status', ['paid', 'partial']);
+                const { data } = await (col === 'ocr_reference'
+                    ? base.eq(col, String(ocr.reference))
+                    : base.in(col, formasGuardadasDeReferencia(ocr.reference))).limit(1);
+                if (Array.isArray(data) && data.length) return { id: (data[0] as any).id, concept: (data[0] as any).concept ?? null, por: 'referencia' };
             }
         }
         const r = await import('./whatsapp-recuperacion.service');
         const registrados = (await r.pagosRegistradosDe(schoolId, k)).filter((p) => p.status === 'paid' || p.status === 'partial');
         const cubre = r.pagosQueYaCubren(registrados, ocr.amount ?? null, r.fechaDeReferencia(ocr.date ?? null, fechaMensaje), ocr.reference ?? null);
-        return cubre.length ? { id: cubre[0].id, concept: cubre[0].concept } : null;
+        return cubre.length ? { id: cubre[0].id, concept: cubre[0].concept, por: 'monto' } : null;
     } catch {
         return null;
     }

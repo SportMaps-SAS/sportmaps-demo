@@ -165,6 +165,8 @@ function sembrar(opts: { base?: 'optin' | 'contacto_previo_declarado'; contactos
             access_token_encrypted: 'gcm:x', status: 'active',
         }],
         whatsapp_template_status: [filaPlantilla()],
+        // (2026-11-27, B-2) Interruptor único: el asistente encendido es condición para que salga la campaña.
+        whatsapp_settings: [{ integration_id: INTEG, ai_enabled: true }],
         whatsapp_campanas: [{
             id: CAMP, integration_id: INTEG, school_id: ESC, nombre: 'Cierre 2026', plantilla: 'monster_cierre_2026',
             idioma: 'es_CO', filtro: { intereses: [], branch_ids: [] }, variables: ['nombre'], respuesta_si: 'Te cuento…',
@@ -472,6 +474,30 @@ describe('runCampanas', () => {
         expect(db.rpcLlamadas).toHaveLength(0);
     });
 
+    it('(B-2) asistente APAGADO: la campaña programada no manda nada y los envíos quedan pendientes (no enviados ni marcados)', async () => {
+        sembrar();
+        db.t.whatsapp_settings[0].ai_enabled = false;
+        const r = await runCampanas(MARTES_10AM);
+        expect(r.saltadas.bot_apagado).toBe(1);
+        expect(r.enviados).toBe(0);
+        expect(meta.enviados).toHaveLength(0);
+        expect(db.t.whatsapp_campana_envios.every((e: any) => e.estado === 'pendiente' && e.enviado_at === null && e.intentos === 0)).toBe(true);
+        expect(db.t.whatsapp_campanas[0].estado).toBe('aprobada');
+        expect(db.rpcLlamadas).toHaveLength(0);
+
+        // Sin fila de ajustes del asistente = apagado.
+        db.t.whatsapp_settings = [];
+        const r2 = await runCampanas(MARTES_10AM);
+        expect(r2.saltadas.bot_apagado).toBe(1);
+        expect(meta.enviados).toHaveLength(0);
+
+        // Al prenderlo, la campaña sale.
+        db.t.whatsapp_settings = [{ integration_id: INTEG, ai_enabled: true }];
+        const r3 = await runCampanas(MARTES_10AM);
+        expect(r3.enviados).toBeGreaterThan(0);
+        expect(meta.enviados.length).toBeGreaterThan(0);
+    });
+
     it('primer tick: manda el piloto con smc: y {{1}}; queda en el buzón con step campana; el 2.º tick no reenvía', async () => {
         sembrar({ contactos: 3 });
         // Último tick del día: el piloto entero cabe en este tick.
@@ -694,6 +720,10 @@ describe('runCampanas', () => {
 });
 
 describe('aprobar', () => {
+    // (Auditoría 5 de pruebas: «bomba de tiempo») La audiencia es relativa a MARTES_10AM y el conteo previsto mira los
+    // últimos 90 días desde AHORA: con el reloj real, desde 2027 quedaba vacía. Reloj fijo en MARTES_10AM.
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(MARTES_10AM); });
+    afterEach(() => { vi.useRealTimers(); });
     beforeEach(() => {
         sembrar();
         db.t.whatsapp_campanas[0].estado = 'borrador';

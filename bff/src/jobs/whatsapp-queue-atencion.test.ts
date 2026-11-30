@@ -26,6 +26,8 @@ const state = {
     mensajes: [] as { text_body: string | null }[],
     /** Lo que devuelve invitacionPendienteVigente. */
     vigente: { invitacion: null, atletaInactivo: false } as any,
+    /** Campos extra de la fila que devuelve el claim (pie, etc.). */
+    filaExtra: {} as Record<string, unknown>,
 };
 
 /** Cada UPDATE a la cola queda acá, para ver cómo se cerró la fila. */
@@ -65,7 +67,7 @@ const FILA_BASE = {
 };
 
 const rpcMock = vi.fn((name: string) => {
-    if (name === 'wa_queue_claim') return Promise.resolve({ data: [{ ...FILA_BASE }], error: null });
+    if (name === 'wa_queue_claim') return Promise.resolve({ data: [{ ...FILA_BASE, ...state.filaExtra }], error: null });
     if (name === 'wa_identify_staff_admin_by_phone') return Promise.resolve(state.rpcStaffAdmin);
     if (name === 'wa_identify_by_phone') return Promise.resolve(state.rpcIdentifyByPhone);
     if (name === 'wa_invitacion_pendiente_por_telefono') return Promise.resolve(state.rpcInvitacion);
@@ -143,6 +145,8 @@ vi.mock('../services/receipt-context.service', () => ({
 vi.mock('../services/receipt-verdict', () => ({
     normalizeDestination: (d: any) => d,
     normalizeReference: (r: any) => r,
+    formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+    mismaReferencia: (a: any, b: any) => !!a && a === b,
     destinationMatchesRegistered: (d: any, a: any[]) => a.includes(d),
     evaluateVerdict: vi.fn(() => ({ verdict: 'YELLOW', reasons: [] })),
 }));
@@ -180,6 +184,7 @@ beforeEach(() => {
     state.rpcInvitacion = { data: null };
     state.mensajes = [];
     state.vigente = { invitacion: null, atletaInactivo: false };
+    state.filaExtra = {};
     state.atencion = { atender: true, tipo: 'familia', botEncendido: true };
     extractReceiptMock.mockResolvedValue(COMPROBANTE);
     resolverPagoMock.mockReturnValue({ tipo: 'sin_pendientes' });
@@ -220,16 +225,46 @@ describe('decidirAdjunto — la regla', () => {
 // ─── El recorrido ────────────────────────────────────────────────────────────
 
 describe('runWhatsAppQueue — la puerta de atención', () => {
-    it('bot apagado: no responde, no baja el archivo, no gasta OCR, fila ignored/bot_apagado', async () => {
+    // (2026-11-27, invertido) Antes: «no baja el archivo». Monster cerró 15 comprobantes `bot_apagado` sin archivo
+    // ni bandeja y Meta borra el medio a los ~10–14 días. Ahora el archivo SE BAJA Y SE GUARDA, sin OCR ni respuesta.
+    it('bot apagado: no responde, no gasta OCR, pero BAJA Y GUARDA el archivo; fila ignored/bot_apagado', async () => {
         state.atencion = { atender: false, tipo: 'familia', botEncendido: false };
 
         await runWhatsAppQueue();
 
         expect(sendTextMessageMock).not.toHaveBeenCalled();
-        expect(downloadMediaMock).not.toHaveBeenCalled();
+        expect(downloadMediaMock).toHaveBeenCalledTimes(1);
+        expect(updatesCola.some((u) => typeof u.storage_path === 'string' && u.storage_path.startsWith('school-1/whatsapp/fila-1'))).toBe(true);
         expect(extractReceiptMock).not.toHaveBeenCalled();
         expect(extractEnrollmentFormMock).not.toHaveBeenCalled();
         expect(ultimoCierre()).toMatchObject({ status: 'ignored', error_message: 'bot_apagado' });
+    });
+
+    it('bot apagado y el pie es el del botón de pago de la app: a la bandeja como acción, sin aplicar ni responder', async () => {
+        state.atencion = { atender: false, tipo: 'familia', botEncendido: false };
+        state.filaExtra = { media_caption: 'Hola, envío el comprobante de pago de Mensualidad 11/2026 - Sara (noviembre 2026) de Sara. (ref. 1a2b3c4d)' };
+
+        await runWhatsAppQueue();
+
+        expect(sendTextMessageMock).not.toHaveBeenCalled();
+        expect(extractReceiptMock).not.toHaveBeenCalled();
+        const c = ultimoCierre();
+        expect(c).toMatchObject({ status: 'ignored', result_type: 'escalated' });
+        expect(c.error_message).toMatch(/^bot_apagado_comprobante: .*ref\. 1a2b3c4d/);
+        expect(c.pregunta_ocr?.storagePath).toMatch(/^school-1\/whatsapp\/fila-1/);
+    });
+
+    it('bot apagado y el contacto habla de un pago: el archivo queda en la bandeja (acción), nunca se aplica', async () => {
+        state.atencion = { atender: false, tipo: 'familia', botEncendido: false };
+        state.mensajes = [{ text_body: 'te envío el pago de la mensualidad' }];
+
+        await runWhatsAppQueue();
+
+        expect(sendTextMessageMock).not.toHaveBeenCalled();
+        expect(extractReceiptMock).not.toHaveBeenCalled();
+        expect(pagosPendientesDeMock).not.toHaveBeenCalled();
+        expect(ultimoCierre()).toMatchObject({ status: 'ignored', result_type: 'escalated' });
+        expect(ultimoCierre().error_message).toMatch(/^bot_apagado_comprobante:/);
     });
 
     it('bot apagado con un admin escribiendo: tampoco corre la rama staff-admin', async () => {
@@ -325,14 +360,16 @@ describe('runWhatsAppQueue — la puerta de atención', () => {
         expect(ultimoCierre().error_message).toMatch(/^sin_familia: captura_sin_contexto/);
     });
 
-    it('desconocido: lo que no es un comprobante (sin monto) sigue en silencio, sin guardar', async () => {
+    // (2026-11-27, invertido) Antes «sin guardar». Ahora TODA imagen o documento se guarda antes de decidir (Meta borra
+    // el medio a los ~10–14 días y la escuela debe poder verlo); sigue en silencio y sin bandeja.
+    it('desconocido: lo que no es un comprobante (sin monto) sigue en silencio, pero el archivo queda guardado', async () => {
         state.atencion = { atender: true, tipo: 'desconocido', botEncendido: true };
         extractReceiptMock.mockResolvedValue({ isReceipt: false, isTransactionList: false, amount: null, provider: 'gemini' });
 
         await runWhatsAppQueue();
 
         expect(sendTextMessageMock).not.toHaveBeenCalled();
-        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(false);
+        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(true);
         expect(ultimoCierre()).toMatchObject({ status: 'ignored', error_message: 'contacto_no_atendido' });
     });
 
@@ -561,15 +598,20 @@ describe('decidirAdjunto — negocio, otro club y plataforma valen lo mismo que 
 });
 
 describe('runWhatsAppQueue — marcado personal pero «también es familia»', () => {
-    it('su comprobante se aplica al cobro del hijo, sin escribirle', async () => {
+    // (C23, 2026-11-27, invertido) Antes «se aplica al cobro del hijo, sin escribirle». El WhatsApp personal de quien
+    // dirige la escuela recibe pagos de OTRAS familias: nunca se aplica en silencio; queda en la bandeja.
+    it('su comprobante NO se aplica solo: queda en la bandeja (remitente), sin escribirle', async () => {
         state.atencion = { atender: false, tipo: 'familia', botEncendido: true, tomada: false, tambienFamilia: true };
         state.rpcIdentifyByPhone = { data: { estado: 'identificado', parent_id: 'parent-9' } };
 
         await runWhatsAppQueue();
 
         expect(extractReceiptMock).toHaveBeenCalled();
-        expect(pagosPendientesDeMock).toHaveBeenCalledWith('parent-9', 'school-1');
+        expect(pagosPendientesDeMock).not.toHaveBeenCalled();
+        expect(resolverPagoMock).not.toHaveBeenCalled();
         expect(sendTextMessageMock).not.toHaveBeenCalled();
+        expect(ultimoCierre()).toMatchObject({ status: 'ignored', result_type: 'escalated' });
+        expect(ultimoCierre().error_message).toMatch(/^destino_dudoso: remitente: .*también es familia/);
     });
 });
 

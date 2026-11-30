@@ -187,7 +187,7 @@ describe('ruteo de la venta de un servicio (atenderDesconocido)', () => {
 
     it('caso 2 (Nicolás): ficha pegada por la escuela hace 4 días, «No encontré», «Como así disculpa» → NO arranca el embudo', async () => {
         h.state.filas = [
-            sal(1, 'Gracias 🙏 No encontré a ese deportista, así que le paso tu comprobante a la escuela para que lo aplique.',
+            sal(1, 'Gracias 🙏 No encontré a ese deportista, así que le paso tu comprobante a la escuela para que lo registre.',
                 { payload: { step: 'deportista_a_la_escuela' } }),
             ent(2, 'Nicolás Cubides Ávila\n18 de Diciembre del 2006\nOpuesto'),
             sal(3, 'Recibí tu comprobante 📄 ¿De qué deportista es este pago?', { payload: { step: 'ask_deportista' } }),
