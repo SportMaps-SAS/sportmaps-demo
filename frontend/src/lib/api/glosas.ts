@@ -4,7 +4,8 @@
  */
 import { bffClient } from '@/lib/api/bffClient';
 
-export type GlosaStatus = 'GLOSADA' | 'EN_RESPUESTA' | 'EN_CONCILIACION' | 'ACEPTADA' | 'RATIFICADA';
+/** REASIGNADA (20261127130509): el comprobante se movió a otro cobro con mover_comprobante_a_cobros. */
+export type GlosaStatus = 'GLOSADA' | 'EN_RESPUESTA' | 'EN_CONCILIACION' | 'ACEPTADA' | 'RATIFICADA' | 'REASIGNADA';
 
 export type GlosaReason =
     | 'MONTO_DIFIERE'
@@ -90,6 +91,7 @@ export const STATUS_LABELS: Record<GlosaStatus, string> = {
     EN_CONCILIACION: 'En conciliación',
     ACEPTADA: 'Aceptada',
     RATIFICADA: 'Ratificada',
+    REASIGNADA: 'Comprobante movido a otro cobro',
 };
 
 /** Estados abiertos (necesitan acción). */
@@ -121,6 +123,24 @@ export const conciliate = (id: string) =>
 
 export const resolve = (id: string, outcome: GlosaOutcome, resolutionNote: string) =>
     bffClient.post<{ ok: true }>(`${BASE}/${id}/resolve`, { outcome, resolutionNote });
+
+/** Pura: el error de resolver / reabrir una glosa en palabras de la escuela. */
+export function mensajeErrorGlosa(m: string | null | undefined): string {
+    const t = String(m ?? '');
+    if (t.includes('glosa_sin_comprobante')) {
+        return 'El cobro ya no está en aclaración con su comprobante (se pagó, se devolvió a revisión o se soltó el archivo). Resuélvelo desde Pagos o ratifica la glosa.';
+    }
+    if (t.includes('glosa_no_reabrible')) {
+        return 'No se puede reabrir: el comprobante ya se soltó del cobro o el cobro ya no está abierto. Pide a la familia que lo envíe de nuevo.';
+    }
+    if (t.includes('comprobante_ya_acreditado') || t.includes('comprobante_ya_aplicado')) {
+        return 'Ese comprobante ya se acreditó completo: ratifica la glosa o mueve el comprobante.';
+    }
+    if (t.includes('comprobante_otra_familia')) {
+        return 'Ese comprobante ya pagó cobros de otra familia: ratifica la glosa o muévelo desde el cobro donde quedó.';
+    }
+    return t || 'Intenta de nuevo.';
+}
 
 export const reopen = (id: string, note: string) =>
     bffClient.post<{ ok: true }>(`${BASE}/${id}/reopen`, { note });

@@ -217,6 +217,13 @@ describe('3. «Comparto soporte pago vacacional 2 semanas (…) / Gabriela Coval
         expect(comprobanteEnCurso([{ status: 'waiting_user', created_at: at('18:58:43') }], ms('18:59:58'))).toBe(false);
     });
 
+    it('(M-2, 2026-11-27) un comprobante pendiente sigue «en curso» hasta los 5 min (ráfaga 90 s + tick + OCR ≈ 190 s)', () => {
+        const llegada = ms('18:58:43');
+        expect(comprobanteEnCurso([{ status: 'pending', created_at: at('18:58:43') }], llegada + 190_000)).toBe(true);
+        expect(comprobanteEnCurso([{ status: 'processing', created_at: at('18:58:43') }], llegada + 4.9 * 60_000)).toBe(true);
+        expect(comprobanteEnCurso([{ status: 'pending', created_at: at('18:58:43') }], llegada + 5.1 * 60_000)).toBe(false);
+    });
+
     it('lo que NO cambia: ANTES de que la cola pregunte (o cuando contesta otra cosa) el archivo sigue «en la ráfaga»', () => {
         // Sin la pregunta todavía: la cola va a contestar.
         expect(adjuntoEnLaRafaga([M_TEXTO_1, M_PAGO, M_FOTO, M_RESPUESTA], null, ms('18:59:00'))).toBe(true);

@@ -155,6 +155,8 @@ vi.mock('../services/receipt-context.service', () => ({
 vi.mock('../services/receipt-verdict', () => ({
     normalizeDestination: (d: any) => d,
     normalizeReference: (r: any) => r,
+    formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+    mismaReferencia: (a: any, b: any) => !!a && a === b,
     destinationMatchesRegistered: (d: any, a: any[]) => a.includes(d),
     evaluateVerdict: vi.fn(() => ({ verdict: 'YELLOW', reasons: [] })),
 }));
@@ -263,8 +265,14 @@ describe('runWhatsAppQueue — planilla de asistencia del equipo', () => {
 
         expect(staffSvc.recibir).not.toHaveBeenCalled();
         expect(enviarStaffMock).not.toHaveBeenCalled();
-        // La rama staff-admin aplica el comprobante como acudiente (no pierde el camino de pagos).
-        expect(pagosPendientesDeMock).toHaveBeenCalledWith('parent-9', 'school-1');
+        // (C24, 2026-11-27, invertido) La rama staff-admin ya NO lo aplica como acudiente: la dueña/admin puede estar
+        // reenviando el pago de otra familia. Queda en la bandeja.
+        expect(pagosPendientesDeMock).not.toHaveBeenCalled();
+        expect(ultimoCierre()).toMatchObject({ status: 'ignored', result_type: 'escalated' });
+        expect(ultimoCierre().error_message).toMatch(/^destino_dudoso: remitente: .*administra la escuela/);
+        // (M-4) A quien administra no se le dice «se lo paso a la escuela»: se le dice dónde quedó.
+        expect(textosEnviados()).toEqual([expect.stringContaining('Como administras la escuela, no lo aplico solo')]);
+        expect(textosEnviados().join(' ')).not.toMatch(/Se lo paso a la escuela/);
         // La lectura de comprobantes de la rama de planillas se reutiliza: una sola.
         expect(extractReceiptMock).toHaveBeenCalledTimes(1);
     });

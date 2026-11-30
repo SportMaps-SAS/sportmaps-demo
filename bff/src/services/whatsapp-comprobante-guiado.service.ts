@@ -259,14 +259,30 @@ export function interpretarOpcion(texto: string, opciones: OpcionGuiada[]): Opci
 
 // ─── Textos de cierre ────────────────────────────────────────────────────────
 
-/** El cierre de UNA línea (spec 3.3). Pura. */
+/**
+ * El cierre de UNA línea (spec 3.3). Pura.
+ *
+ * (H7/H13, 2026-11-27) Ante un comprobante el bot SOLO dice «recibido» y que la
+ * escuela lo revisa: nunca «Listo» (suena a pago cerrado) ni el concepto como
+ * hecho consumado («para torneo»). El cobro donde quedó en revisión se nombra
+ * como provisional, para que la familia pueda corregir.
+ */
 export function textoCierreEnRevision(e: {
     monto: number | null; atleta: string | null; para: string | null; abono?: boolean;
+    /**
+     * (D8, 2026-11-27) NO existe un cobro donde quede el comprobante (la escuela tiene que crearlo): no se dice «lo
+     * dejé en revisión con…», que hace creer que ya quedó en un cobro; se dice a quién y de qué se lo pasamos.
+     */
+    sinCobro?: boolean;
 }): string {
     const nombre = e.atleta ? ` de *${e.atleta.trim().split(/\s+/)[0]}*` : '';
-    const para = e.para ? ` para *${e.para}*` : '';
     const que = e.abono ? 'abono' : 'comprobante';
-    return `Listo: ${que}${e.monto ? ` de *${cop(e.monto)}*` : ''}${nombre}${para}. La escuela lo confirma.`;
+    if (e.sinCobro) {
+        const deQue = e.para ? ` que es de *${e.para}*${nombre}` : '';
+        return `Recibí tu ${que}${e.monto ? ` de *${cop(e.monto)}*` : ''} 📄 Le aviso a la escuela${deQue} para que lo registre y te confirme por aquí. Si es de otro mes, concepto o persona, escríbemelo.`;
+    }
+    const donde = e.para ? `Lo dejé en revisión con *${e.para}*${nombre}; si es de otro mes, concepto o persona, escríbemelo.` : '';
+    return `Recibí tu ${que}${e.monto ? ` de *${cop(e.monto)}*` : ''} 📄 La escuela lo revisa y te confirma por aquí.${donde ? ` ${donde}` : ''}`;
 }
 
 /** `mes` de un cobro («octubre») a partir de su vencimiento/periodo, para el cierre. Pura. */
@@ -363,14 +379,14 @@ export async function resolverRespuestaGuiada(
             return true;
         }
         await aLaBandeja(fila, `${tipo === 'mes' ? 'sin_pendientes' : 'monto_no_cuadra'}: la familia no contestó ${tipo === 'mes' ? 'de qué mes es' : 'de qué concepto es'} · ${sujeto} · ${montoTxt}${pagoPor}${prop}`, childId);
-        await responder('Gracias 🙏 Le paso tu comprobante a la escuela para que lo aplique y te confirme.', 'guiado_a_la_escuela');
+        await responder('Gracias 🙏 Le paso tu comprobante a la escuela para que lo registre y te confirme.', 'guiado_a_la_escuela');
         return true;
     }
 
     if (tipo === 'mes') {
         if (opcion.valor === 'otro') {
             await aLaBandeja(fila, `sin_pendientes: ${sujeto} no tiene cobros pendientes y la familia dice que es de OTRO mes · ${montoTxt}${pagoPor}${prop}`, childId);
-            await responder('Listo 🙏 Le paso tu comprobante a la escuela para que lo ubique en el mes correcto y te confirme.', 'guiado_a_la_escuela');
+            await responder('Gracias 🙏 Le paso tu comprobante a la escuela para que lo ubique en el mes correcto y te confirme.', 'guiado_a_la_escuela');
             return true;
         }
         const { mes, anio } = opcion.valor as MesOpcion;
@@ -380,7 +396,7 @@ export async function resolverRespuestaGuiada(
             + ` | Propuesta → deportista: ${sujeto} · mes: ${nombreDelMes(mes).toLowerCase()} ${anio} · crear el cobro de ese mes${cuota} y aplicar este comprobante`
             + (guia.propuesta ? ` · ${guia.propuesta.replace(/^Propuesta → /, '')}` : ''),
             childId);
-        await responder(textoCierreEnRevision({ monto, atleta: dep?.nombre ?? null, para: nombreDelMes(mes).toLowerCase() }), 'resultado_comprobante_guiado');
+        await responder(textoCierreEnRevision({ monto, atleta: dep?.nombre ?? null, para: nombreDelMes(mes).toLowerCase(), sinCobro: true }), 'resultado_comprobante_guiado');
         return true;
     }
 
@@ -397,7 +413,7 @@ export async function resolverRespuestaGuiada(
         ? `otro_concepto: ${etiqueta} (la familia lo eligió) · ${sujeto} · ${montoTxt}${pagoPor}${prop}`
         : `monto_no_cuadra: la familia dice que es mensualidad de ${sujeto} pero ${montoTxt} no cuadra con la cuota${pagoPor}${prop}`;
     await aLaBandeja(fila, motivo, childId);
-    await responder(textoCierreEnRevision({ monto, atleta: dep?.nombre ?? null, para: etiqueta }), 'resultado_comprobante_guiado');
+    await responder(textoCierreEnRevision({ monto, atleta: dep?.nombre ?? null, para: etiqueta, sinCobro: true }), 'resultado_comprobante_guiado');
     return true;
 }
 

@@ -194,7 +194,8 @@ export const excusarAusencia: HerramientaAccion<ArgsExcusar> = {
 
 const CANAL: Record<string, string> = {
     enviado: 'enviado', sin_destinatario: 'sin acudiente con cuenta', sin_dato: 'sin dato de contacto',
-    ventana_cerrada: 'no salió (no ha escrito en 24 h)', sin_integracion: 'la escuela no tiene WhatsApp conectado', fallo: 'falló',
+    ventana_cerrada: 'no salió (no ha escrito en 24 h)', sin_integracion: 'la escuela no tiene WhatsApp conectado',
+    asistente_apagado: 'no salió (el asistente de WhatsApp está apagado)', fallo: 'falló',
 };
 
 export function lineaFamilia(f: any): string {

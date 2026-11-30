@@ -528,7 +528,8 @@ describe('decidirComprobanteDeVenta', () => {
         expect(d.tipo).toBe('a_la_escuela');
         if (d.tipo === 'a_la_escuela') {
             expect(d.motivo).toMatch(/^otro_concepto: venta por WhatsApp/);
-            expect(d.mensaje).toContain('no lo apliqué a la mensualidad');
+            expect(d.mensaje).toContain('(no en la mensualidad)');
+            expect(d.mensaje).not.toMatch(/apliqu|Listo|aprobad/i);
         }
     });
 });

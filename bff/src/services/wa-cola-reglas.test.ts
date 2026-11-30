@@ -7,6 +7,7 @@ import {
     acotarCobrosPorLoEscrito, fichaPorNombreYApellido, propuestaNumeroFueraDeFicha, senalDeTorneoOClub,
     motivoTorneoOClub, laVentaCede, pagoPartido, motivoPagoPartido, difiereDelCobro, motivoMontoDistintoAplicado,
     hablaDePagoMesOMonto, pareceNombreDePersona, cuentaComoRespuesta, esCorreccionDeResultado, motivoReclamo,
+    puedeSerCorreccion, conceptosDeUnCobro,
 } from './wa-cola-reglas';
 import type { PagoPendiente } from './whatsapp-receipt-matching.service';
 
@@ -79,10 +80,46 @@ describe('R4 · el nombre del pie o de la nota manda sobre el hijo por defecto',
     it('la nota del comprobante también cuenta (no solo el pie)', () => {
         expect(hijoNombrado([null, 'Pago mensualidad ISABELLA', ''], hermanas)?.id).toBe('isa');
     });
-    it('una hija llamada Abril no se confunde con el mes', () => {
+    it('(auditoría 7) una hija llamada Abril: el nombre de pila es un mes → dudoso, se pregunta (nunca se adivina)', () => {
         const hijos = [{ id: 'abr', nombre: 'Abril Gómez Ruiz' }, { id: 'sam', nombre: 'Samuel Gómez Ruiz' }];
         expect(hijoNombrado(['pago del mes de abril'], hijos)).toBeNull();
-        expect(hijoNombrado(['mensualidad Abril Gómez'], hijos)?.id).toBe('abr');
+        expect(hijoNombrado(['mensualidad Abril Gómez'], hijos)).toBeNull();
+        expect(hijoNombrado(['mensualidad Samuel'], hijos)?.id).toBe('sam');
+        // Samuel nombrado, pero «abril» también está: dudoso → null.
+        expect(hijoNombrado(['Samuel, abril'], hijos)).toBeNull();
+    });
+
+    it('(auditoría 7, sombra #215) veto de la ventana: si TODO lo escrito nombra a otro hijo, el nombre no decide', () => {
+        const hijas = [{ id: 'ana', nombre: 'ANA MARIA SALCEDO BORRERO' }, { id: 'lu', nombre: 'LUCIANA SALCEDO BORRERO' }];
+        const filtrado = ['Hola buenas tardes, te envío el soporte de pago de las 2 niñas. Mil gracias', '1. ANA Nov $90.000'];
+        expect(hijoNombrado(filtrado, hijas)?.id).toBe('ana');
+        expect(hijoNombrado(filtrado, hijas, [...filtrado, '2. LUCIANA $90.000'])).toBeNull();
+        expect(hijoNombrado(filtrado, hijas, filtrado)?.id).toBe('ana');
+        // También en acotarCobrosPorLoEscrito (el elegido sin preguntar).
+        const cobros = [
+            { id: 'pa', amount: 90000, concept: 'Mensualidad 11/2026 - ANA MARIA SALCEDO BORRERO', due_date: '2026-11-10', child_id: 'ana', atleta: 'ANA MARIA SALCEDO BORRERO' },
+            { id: 'pl', amount: 90000, concept: 'Mensualidad 11/2026 - LUCIANA SALCEDO BORRERO', due_date: '2026-11-10', child_id: 'lu', atleta: 'LUCIANA SALCEDO BORRERO' },
+        ] as any[];
+        expect(acotarCobrosPorLoEscrito(cobros, filtrado, 90000).elegido?.id).toBe('pa');
+        expect(acotarCobrosPorLoEscrito(cobros, filtrado, 90000, [...filtrado, '2. LUCIANA $90.000']).elegido).toBeNull();
+    });
+
+    it('(auditoría 7) acotar: dos cobros del MISMO valor del deportista nombrado → se pregunta entre ellos, nunca «el más antiguo»', () => {
+        const cobros = [
+            { id: 'o', amount: 90000, concept: 'Mensualidad 10/2026 - Ana Gil', due_date: '2026-10-10', child_id: 'a', atleta: 'Ana Gil' },
+            { id: 'n', amount: 90000, concept: 'Mensualidad 11/2026 - Ana Gil', due_date: '2026-11-10', child_id: 'a', atleta: 'Ana Gil' },
+            { id: 'p', amount: 90000, concept: 'Mensualidad 11/2026 - Pablo Gil', due_date: '2026-11-10', child_id: 'p', atleta: 'Pablo Gil' },
+        ] as any[];
+        const r = acotarCobrosPorLoEscrito(cobros, ['pago de Ana'], 90000);
+        expect(r.elegido).toBeNull();
+        expect(r.opciones?.map((x) => x.id)).toEqual(['o', 'n']);
+    });
+
+    it('(auditoría 7, N1) un apellido o una palabra común no nombra a nadie: «bueno» no es Juan Bueno', () => {
+        const hijos = [{ id: 'jb', nombre: 'Juan Bueno' }, { id: 'sr', nombre: 'Sofía Ruiz' }];
+        expect(hijoNombrado(['bueno, aquí el pago'], hijos)).toBeNull();
+        expect(hijoNombrado(['pago Ruiz'], hijos)).toBeNull();
+        expect(hijoNombrado(['pago de Juan'], hijos)?.id).toBe('jb');
     });
 
     it('el mes: «Adjunto soporte de pago Noviembre», «Mes noviembre María Camila…», «19 de octubre de 2026»', () => {
@@ -273,7 +310,7 @@ describe('R10 · pregunta abierta que atrapa mensajes ajenos', () => {
 });
 
 describe('R11 · reclamo o corrección tras el resultado', () => {
-    const listoOctubre = { paso: 'resultado_comprobante', texto: 'Listo: comprobante de *$180.000* de *Samuel* para *octubre*. La escuela lo confirma.', minutos: 4 };
+    const listoOctubre = { paso: 'resultado_comprobante', texto: 'Recibí tu comprobante de *$180.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *octubre* de *Samuel*; si es de otro mes, concepto o persona, escríbemelo.', minutos: 4 };
     const noEsComprobante = { paso: 'no_es_comprobante', texto: 'Revisé el archivo que enviaste y *no es un comprobante de pago*.', minutos: 2 };
 
     it('«Este fue octubre» tras «…para octubre» → corrige el mes o el concepto', () => {
@@ -325,5 +362,68 @@ describe('laVentaCede · el monto es de un cobro abierto', () => {
     });
     it('un monto que no es de ningún cobro abierto no cede', () => {
         expect(laVentaCede({ textos: ['pago'], alias, monto: 90000, pendientes: [{ amount: 10000 }] }).cede).toBe(false);
+    });
+});
+
+describe('H11 / I-4 (2026-11-27): corrección del resultado, contra el COBRO donde quedó', () => {
+    const torneo = { paso: 'resultado_comprobante', texto: 'Recibí tu comprobante de $205.000 para *torneo* 📄 Lo dejé en revisión.', minutos: 2 };
+
+    it('«Sara Valentina mensualidad y camisetas» tras un resultado del torneo → corrección (mes_o_concepto)', () => {
+        expect(esCorreccionDeResultado('Sara Valentina mensualidad y camisetas', torneo)).toEqual({ tipo: 'mes_o_concepto', mesDicho: null });
+        // Con el cobro (categoría torneo) también.
+        expect(esCorreccionDeResultado('Sara Valentina mensualidad y camisetas',
+            { ...torneo, cobro: { concept: 'Copa Monster', categoria: 'torneo', due_date: '2026-11-20' } }))
+            .toEqual({ tipo: 'mes_o_concepto', mesDicho: null });
+    });
+
+    it('negativa: una pregunta («¿cuánto vale el uniforme?») no es corrección', () => {
+        expect(esCorreccionDeResultado('¿cuánto vale el uniforme?', torneo)).toBeNull();
+    });
+
+    it('negativa: «gracias, mensualidad al día» después de un resultado de mensualidad no es corrección', () => {
+        expect(esCorreccionDeResultado('gracias, mensualidad al día',
+            { paso: 'resultado_comprobante', texto: 'Recibí tu comprobante de la *mensualidad*', minutos: 3 })).toBeNull();
+    });
+
+    it('(I-4) «pago mensualidad noviembre Sofía» tras «Lo dejé en revisión con *noviembre* de *Sofía*» NO es reclamo', () => {
+        const res = { paso: 'resultado_comprobante', texto: 'Recibí tu comprobante de *$145.000* 📄 Lo dejé en revisión con *noviembre* de *Sofía*.', minutos: 3 };
+        // Sin el cobro: el resultado que nombra un mes es de la mensualidad.
+        expect(esCorreccionDeResultado('pago mensualidad noviembre Sofía', res)).toBeNull();
+        expect(esCorreccionDeResultado('Gracias, es la mensualidad de noviembre', res)).toBeNull();
+        // Con el cobro aplicado (mensualidad de noviembre de Sofía).
+        const conCobro = { ...res, cobro: { concept: 'Mensualidad 11/2026 - Sofía', categoria: 'mensualidad', due_date: '2026-11-05' } };
+        expect(esCorreccionDeResultado('pago mensualidad noviembre Sofía', conCobro)).toBeNull();
+        expect(esCorreccionDeResultado('Gracias, es la mensualidad de noviembre', conCobro)).toBeNull();
+    });
+
+    it('(I-4) la categoría del cobro manda: «Cuota noviembre» (mensualidad) y el pie «mensualidad» no es reclamo', () => {
+        const repetido = { paso: 'resultado_comprobante', texto: 'Cuota noviembre', minutos: 0,
+            cobro: { concept: 'Cuota noviembre', categoria: 'mensualidad', due_date: '2026-11-05' } };
+        expect(esCorreccionDeResultado('pago de la mensualidad', repetido)).toBeNull();
+    });
+
+    it('(I-4) sí es corrección: el comprobante quedó en noviembre y la familia dice «es la mensualidad de diciembre»', () => {
+        const conCobro = { paso: 'resultado_comprobante', texto: 'Lo dejé en revisión con *noviembre* de *Sofía*.', minutos: 3,
+            cobro: { concept: 'Mensualidad 11/2026 - Sofía', categoria: 'mensualidad', due_date: '2026-11-05' } };
+        expect(esCorreccionDeResultado('es la mensualidad de diciembre', conCobro)).toMatchObject({ tipo: 'mes_o_concepto', mesDicho: 12 });
+    });
+
+    it('(I-4) sí es corrección: quedó en la mensualidad y la familia dice que era el torneo', () => {
+        const conCobro = { paso: 'resultado_comprobante', texto: 'Lo dejé en revisión con *noviembre* de *Sofía*.', minutos: 3,
+            cobro: { concept: 'Mensualidad 11/2026', categoria: 'mensualidad', due_date: '2026-11-05' } };
+        expect(esCorreccionDeResultado('ese pago era del torneo', conCobro)).toMatchObject({ tipo: 'mes_o_concepto' });
+    });
+
+    it('puedeSerCorreccion: una sola palabra («uniforme») no; un texto con concepto sin pregunta sí', () => {
+        expect(puedeSerCorreccion('uniforme')).toBe(false);
+        expect(puedeSerCorreccion('Sara Valentina mensualidad y camisetas')).toBe(true);
+        expect(puedeSerCorreccion('¿cuánto vale el uniforme?')).toBe(false);
+    });
+
+    it('conceptosDeUnCobro: por categoría y, si no, por el texto', () => {
+        expect(conceptosDeUnCobro({ concept: 'Copa Monster', categoria: 'torneo' })).toEqual(['torneo']);
+        expect(conceptosDeUnCobro({ concept: 'Mensualidad 11/2026', categoria: 'mensualidad' })).toEqual(['mensualidad']);
+        expect(conceptosDeUnCobro({ concept: 'Camisetas', categoria: null })).toEqual(['uniforme']);
+        expect(conceptosDeUnCobro(null)).toEqual([]);
     });
 });

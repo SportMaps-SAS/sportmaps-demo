@@ -9,7 +9,8 @@
  * Plan: docs/specs/whatsapp-cola-de-comprobantes-plan.md §4.5 y §4.6
  */
 
-import { supabase } from '../config/supabase';
+// La base se importa al usarla (`pagosPendientesDe`): el resto del módulo es puro y lo usan reglas que se prueban
+// sin la configuración de Supabase (wa-cola-reglas → whatsapp-otro-concepto → resolverPago).
 import { categoriaDelCobro } from './tipo-de-cobro';
 
 /** Pago pendiente del acudiente, con lo mínimo para nombrarlo en el chat. */
@@ -32,6 +33,12 @@ export interface PagoPendiente {
      * cobro de $350.000 se leyó como abono y el bot dijo «quedan $17.500».)
      */
     descuento?: number | null;
+    /**
+     * (2026-11-27, H2) Dueño del cobro: `c:<child_id>`, `u:<unregistered_athlete_id>` o `p:<perfil>`. Opcional:
+     * sin él se deduce del hijo o del nombre (`personaDelCobro`). Sirve para no acreditarle a una persona el
+     * comprobante (o el sobrante) de otra cuando el teléfono tiene varias cuentas.
+     */
+    persona?: string | null;
 }
 
 /** Lo que de verdad debe transferir la familia por este cobro: `amount − descuento` (nunca negativo). Pura. */
@@ -68,6 +75,7 @@ export async function pagosPendientesDe(
     parentId: string,
     schoolId: string,
 ): Promise<PagoPendiente[]> {
+    const { supabase } = await import('../config/supabase');
     const { data, error } = await supabase
         .from('payments')
         .select('id, amount, early_payment_discount_applied, concept, due_date, child_id, payment_category, payment_type, child:children(full_name)')

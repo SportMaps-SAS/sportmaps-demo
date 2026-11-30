@@ -102,6 +102,8 @@ beforeEach(() => {
             filaPlantilla('pago_vence_hoy_v4', 'pago_vence_hoy_v4.json'),
         ],
         whatsapp_conversations: [{ id: 'conv-1', integration_id: INTEG.id, contact_wa_id: '573001234567' }],
+        // (2026-11-27) Interruptor único: el asistente encendido (sin esto, ninguna plantilla sale).
+        whatsapp_settings: [{ integration_id: INTEG.id, ai_enabled: true }],
     };
     estado.rpc = { wa_can_send_template: () => ({ data: true, error: null }) };
     estado.llamadasRpc = [];
@@ -157,6 +159,21 @@ describe('enviarCobroPorPlantilla — controles', () => {
         estado.rpc.wa_can_send_template = () => ({ data: null, error: { message: 'timeout' } });
         const r = await enviarCobroPorPlantilla({ ...base, concepto: 'recordatorio_previo' });
         expect(r).toMatchObject({ enviado: false, motivo: 'sin_optin' });
+    });
+
+    it('(2026-11-27) asistente APAGADO → bot_apagado, sin consultar opt-in ni llamar a Graph', async () => {
+        estado.tablas.whatsapp_settings[0].ai_enabled = false;
+        const r = await enviarCobroPorPlantilla({ ...base, concepto: 'recordatorio_previo' });
+        expect(r).toMatchObject({ enviado: false, motivo: 'bot_apagado' });
+        expect(estado.llamadasRpc).toHaveLength(0);
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('(2026-11-27) sin fila de ajustes del asistente = apagado', async () => {
+        estado.tablas.whatsapp_settings = [];
+        const r = await enviarCobroPorPlantilla({ ...base, concepto: 'recordatorio_previo' });
+        expect(r).toMatchObject({ enviado: false, motivo: 'bot_apagado' });
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('sin integración activa → motivo', async () => {
@@ -243,6 +260,29 @@ describe('enviarCobroPorPlantilla — variables de _v3 / _v4', () => {
         expect(rec?.args.p_text_body).toContain('Dynasty Volley Club');
         expect(rec?.args.p_text_body).toContain('octubre 2026 vence hoy');
         expect(rec?.args.p_text_body).not.toMatch(/\{\{\d\}\}/);
+    });
+
+    // (N07/N10, auditoría 6) Lo que el worker lee para «el recordatorio al que responde» (regla 4): sin esto, nadie
+    // notaba que el saliente dejaba de guardar los cobros que cubría o lo que decía cobrar.
+    it('guarda en el payload del saliente TODOS los cobros que cubre (`payment_ids`) y lo que cobra (`monto_cobrado`)', async () => {
+        await enviarCobroPorPlantilla({ ...base, concepto: 'vence_hoy', cobrosCubiertos: ['pay-1', 'pay-2'], montoCobrado: 290000 });
+        const rec = estado.llamadasRpc.find((c) => c.fn === 'wa_record_outbound_message');
+        expect(rec?.args.p_payload).toMatchObject({
+            step: 'cobro_vence_hoy', payment_id: 'pay-1', payment_ids: ['pay-1', 'pay-2'], monto_cobrado: 290000,
+        });
+    });
+
+    it('sin `cobrosCubiertos` el saliente es de UN cobro (`paymentId`); sin monto, `monto_cobrado` null (no cuenta)', async () => {
+        await enviarCobroPorPlantilla({ ...base, concepto: 'vence_hoy' });
+        const rec = estado.llamadasRpc.find((c) => c.fn === 'wa_record_outbound_message');
+        expect(rec?.args.p_payload.payment_ids).toEqual(['pay-1']);
+        expect(rec?.args.p_payload.monto_cobrado).toBeNull();
+    });
+
+    it('un `montoCobrado` que no es un número finito no se guarda', async () => {
+        await enviarCobroPorPlantilla({ ...base, concepto: 'vence_hoy', montoCobrado: Number.NaN });
+        const rec = estado.llamadasRpc.find((c) => c.fn === 'wa_record_outbound_message');
+        expect(rec?.args.p_payload.monto_cobrado).toBeNull();
     });
 
     it('cada concepto arma tantas variables como su JSON del repo', () => {

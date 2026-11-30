@@ -170,7 +170,7 @@ describe('«clínica» y «clase de prueba» en todas las escuelas (plan B4, 202
         const s = detectarOtroConcepto({ pie: 'Clínica de armadores — Mariana' })!;
         expect(s.concepto).toBe('clase_extra');
         expect(mensajeOtroConcepto(s)).toBe(
-            'Recibí tu comprobante de *clínica* 📄 Se lo paso a la escuela para que lo registre; no lo apliqué a la mensualidad.');
+            'Recibí tu comprobante por *clínica* 📄 Se lo paso a la escuela para que lo registre y te confirme por aquí.');
         expect(motivoOtroConcepto(s)).toMatch(/^otro_concepto: clínica \(pie: «Clínica de armadores — Mariana»\)/);
     });
 

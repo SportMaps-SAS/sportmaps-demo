@@ -58,6 +58,10 @@ let esc: {
     pagos: any[]; perfiles: any[]; hijos: any[]; optin: string[]; leadsHoy: string[]; manuales: any[];
     borradoresHoy: any[]; lotes: { pagos: any[]; batches: any[] }; equipos: any[]; atletas: any[];
     correo: boolean; choque: Set<string>; integracion: boolean;
+    /** (2026-11-27) `whatsapp_settings.ai_enabled` de la integración (interruptor único). */
+    botEncendido?: boolean;
+    /** Filas de `whatsapp_inbound_queue` (freno «ya mandó el comprobante»). */
+    cola?: any[];
 };
 
 const pago = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -95,6 +99,8 @@ function responder(c: any) {
     switch (c.tabla) {
         case 'schools': return { data: [{ name: 'Dynasty' }] };
         case 'school_whatsapp_integrations': return { data: esc.integracion ? [{ id: 'integ', waba_id: 'w', access_token_encrypted: 'x' }] : [] };
+        case 'whatsapp_settings': return { data: { ai_enabled: esc.botEncendido !== false } };
+        case 'whatsapp_inbound_queue': return { data: esc.cola ?? [] };
         case 'school_settings': return { data: [{ billing_cycle_type: 'fixed_calendar', payment_cutoff_day: 5, collection_policy_notice: null, email_collection_reminders_enabled: esc.correo }] };
         case 'payments':
             if (c.op !== 'select') return { data: null };
@@ -293,6 +299,35 @@ describe('enviar_recordatorio_pago — ejecutar', () => {
     const insertsAvisos = () => de('collection_notices', 'insert').map((c) => c.datos);
     const envioA = (waId: string) => h.enviar.mock.calls.map((c) => c[0]).find((p) => p.telefono === waId);
 
+    it('(I-6) la cola reciente se lee UNA vez por envío, no una por familia; y frena a la familia con un comprobante sin resolver', async () => {
+        escenarioBase();
+        esc.cola = [{ wa_phone_number: '573001110002', status: 'pending', result_type: null, message_type: 'image', media_caption: null }];
+        const r = await enviarRecordatorioPago.ejecutar(admin, ARGS);
+        expect(de('whatsapp_inbound_queue')).toHaveLength(1);
+        expect(r.resultado).toMatchObject({ familias: 2, enviadas: 1, por_motivo: { comprobante_sin_resolver: 1 } });
+        expect(envioA('573001110002')).toBeUndefined();
+        expect(envioA('573001110001')).toBeDefined();
+    });
+
+    it('(B-1) con el asistente apagado no sale ningún WhatsApp; sin correo en la escuela, se dice por qué', async () => {
+        escenarioBase();
+        esc.botEncendido = false;
+        const r = await enviarRecordatorioPago.ejecutar(admin, ARGS);
+        expect(r.estado).toBe('failed');
+        expect(h.enviar).not.toHaveBeenCalled();
+        expect(String((r.resultado as any).motivo)).toMatch(/asistente de WhatsApp de la escuela está apagado/);
+    });
+
+    it('(B-1) con el asistente apagado y la escuela con correo: la familia con correo lo recibe por correo, nunca por WhatsApp', async () => {
+        familia('c', 'Laura Díaz', '3001110003', [{ nombre: 'Ana Díaz' }], { email: 'laura@ejemplo.co' });
+        esc.correo = true;
+        esc.botEncendido = false;
+        const r = await enviarRecordatorioPago.ejecutar(admin, ARGS);
+        expect(h.enviar).not.toHaveBeenCalled();
+        expect(r.resultado).toMatchObject({ familias: 1, enviadas: 1 });
+        expect(insertsAvisos()[0]).toMatchObject({ channel: 'email', family_key: 'laura@ejemplo.co' });
+    });
+
     it('cada familia con la plantilla de SU escalón y registrada como recordatorio_manual', async () => {
         escenarioBase();
         const r = await enviarRecordatorioPago.ejecutar(admin, ARGS);
@@ -303,6 +338,10 @@ describe('enviar_recordatorio_pago — ejecutar', () => {
             datos: { nombreAtleta: 'Samuel y Sofía', monto: '$260.000, que incluye $10.000 de recargo por mora' },
         });
         expect(envioA('573001110002')).toMatchObject({ concepto: 'recordatorio_previo', paymentId: 'pb1', datos: { periodo: 'noviembre 2026' } });
+        // (auditoría 6) Lo que queda en el saliente para la regla 4: el de Carolina cubre los DOS cobros (y su total con
+        // mora), así que ninguno cuenta como «el recordatorio al que responde»; el de Diana es de UN cobro, por su valor.
+        expect(envioA('573001110001')).toMatchObject({ cobrosCubiertos: ['pa1', 'pa2'], montoCobrado: 260000 });
+        expect(envioA('573001110002')).toMatchObject({ cobrosCubiertos: ['pb1'], montoCobrado: 150000 });
         const avisos = insertsAvisos();
         expect(avisos).toHaveLength(3);
         for (const a of avisos) expect(a).toMatchObject({ school_id: ESCUELA, notice_type: 'recordatorio_manual', contact_day: '2026-11-24' });

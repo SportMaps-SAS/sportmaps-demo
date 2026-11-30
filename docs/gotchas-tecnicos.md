@@ -581,3 +581,132 @@ si se detiene ahí, deja al usuario borrado sin restaurar (pasó con el PIN 12 d
 guardado antes de borrar lo recuperó). Verificar **reconectando**, y guardar siempre el respaldo a disco **antes** de
 borrar. El SDK `zkemkeeper` es COM de 32 bits: va con `SysWOW64\WindowsPowerShell`, no con el Python de 64 bits.
 
+
+### Comprobantes en el cobro equivocado: mover, no aprobar (incidente Monster 2026-11-18/20)
+
+Un comprobante de $205.000 de la hija quedó en el torneo ($85.000) de la mamá. La escuela **aceptó** la glosa con la nota
+«no corresponde a torneo, sino a mensualidad…» y eso **aprobó el torneo**; el saldo a favor no se registró porque el trigger
+solo corría en `awaiting_approval → paid`, y `payment_audit_logs.changed_by` quedó NULL. Lo que cambió (migraciones
+`20261127130504`, `…130507`, `…130509`; **aplicarlas en ese orden**):
+
+- **«Este comprobante es de otro cobro»** = RPC `mover_comprobante_a_cobros(origen, destinos[], nota, monto?)`: mueve archivo,
+  lectura, huella y veredicto (recalculado contra el destino) y deja los destinos **por aprobar**; el origen vuelve a como
+  estaba antes del comprobante y su glosa se cierra como `REASIGNADA`. Los candidatos (todas las cuentas y fichas del teléfono,
+  más el reclamo de WhatsApp) salen de `cobros_candidatos_para_comprobante`. En la app: cola Por aprobar («Otro cobro»), hoja
+  de aprobación y diálogo de glosa.
+- **Glosas apagadas** (`VITE_GLOSAS_HABILITADAS`, apagada por defecto; en el BFF, `GLOSAS_HABILITADAS`). Las abiertas se siguen
+  resolviendo. **RATIFICADA** ahora suelta el comprobante como un rechazo (`rejected_receipt_url`, sin huella ni referencia,
+  `receipt_rejected_at`): antes el índice único impedía volver a aplicarlo y la familia no recibía aviso por WhatsApp (H18).
+- **Abono ≠ pago completo**: un comprobante en revisión que trae menos que lo debido queda `partial` con `amount_paid` = lo
+  recibido aunque se pida `paid`, **salvo** que la escuela confirme el valor completo (`receipt_amount_confirmed`). Vive SOLO
+  en `aprobar_comprobante_nucleo` / `aprobar_comprobante` / `resolve_glosa` (no hay trigger global: el
+  `trg_pagos_abono_no_es_pago_completo` de los primeros borradores ya no existe). `resolve_glosa` ACEPTADA puede dejar el cobro
+  `partial` sin lanzar: el BFF relee el estado y nunca dice «aprobado» de un abono. Origen: 14 clínicas de Monster pagadas por
+  $300.000 con comprobantes de $150.000.
+- **Saldo a favor** en todo paso a `paid` con comprobante, con el valor confirmado por la escuela antes que la lectura; si no
+  se acredita (sin huella, lectura > 4×, error) el cobro queda `requires_review` con una nota, nunca solo un WARNING.
+- **Auditoría:** el BFF entra con `service_role` (sin `auth.uid()`). Una RPC que recibe `p_actor` debe hacer
+  `set_config('sportmaps.actor', p_actor::text, true)` para que `fn_log_payment_status_change` lo guarde en `changed_by`
+  (y `sportmaps.audit_nota` para el porqué). El log ahora lleva `school_id` (antes la escuela no veía ninguna fila).
+- **Sigue abierto (H6):** el saldo a favor se acredita y se consume contra el **dueño del cobro** donde quedó el comprobante.
+  Si el comprobante era de otra persona de la familia, hay que moverlo **antes** de aprobar; después ya no hay RPC para
+  trasladar un saldo a favor entre dueños.
+
+### Comprobantes por WhatsApp: reglas de la ronda del 2026-11-27 (BFF)
+
+- **Sobrante pequeño = en REVISIÓN, nunca aprobado.** Un comprobante MAYOR que el cobro (menos de la mitad del cobro de más),
+  sin nada escrito que lo contradiga y con UNA sola persona con cobros abiertos en el teléfono, se estampa en ese cobro y
+  queda `awaiting_approval`: a la familia solo «recibido» y que la escuela revisa la diferencia (`textoExcedente`), nunca
+  «saldo a favor» ni «aprobado». Desde la mitad del cobro, o con otra persona con cobros abiertos, va a la escuela
+  (`decidirCobroPorTexto` 2a, `revisarDestino` (d)). La acudiente que escribe o paga, o una ficha del teléfono SIN cobros, no
+  cuenta como «otra persona» (I-1/I-3).
+- **Nunca «el más antiguo» en silencio.** El cobro se elige por (1) lo que la familia escribe (mes, persona, concepto; el pie
+  manda sobre la ráfaga; textos de hasta 30 min antes y 5 min después), (2) lo que dice el comprobante, (3) el recordatorio
+  al que responde (salientes `cobro_*` de los últimos 10 días; desde la auditoría 5 cuenta SOLO si el mensaje cubría UN
+  cobro y su `monto_cobrado` es el del comprobante: el estado de cuenta y el recordatorio de Mapi agrupan varios cobros y
+  guardan `payment_ids`; un saliente viejo sin esa lista no cuenta), (4) si no, se PREGUNTA con
+  botones. Al día (UNA mensualidad abierta) se aplica; 2+ abiertas sin el mes → pregunta. Lo organizado («mensualidad
+  noviembre 145000 / Star vivo 110.000 / Mensualidad 125.000», «mensualidad y camisetas» con la suma exacta) se reparte en
+  esos cobros (cada uno en revisión). Sin monto leído, nunca se aplica (a la escuela).
+- **Interruptor del asistente (`whatsapp_settings.ai_enabled`) calla SOLO WhatsApp.** El correo de respaldo (recordatorios de
+  cobro, estado de cuenta, aviso de pago aprobado a mano) sigue su lógica: sin asistente encendido o sin integración, la
+  familia lo recibe por correo si la escuela tiene ese canal. Las campañas programadas esperan (sus envíos quedan
+  `pendiente`). Un aviso de pago retenido sin correo posible vence a las 72 h (`aviso_no_entregado: asistente apagado: aviso
+  vencido`) y no sale al volver a prenderlo.
+- **Auditoría de pagos sin actor (excepción de sistema).** El rechazo AUTOMÁTICO por veredicto rojo (receipt-approval,
+  `service_role`) no tiene persona: `reject_payment_receipt` no recibe `p_actor` y el GUC `sportmaps.actor` no se puede fijar
+  desde PostgREST en la misma transacción. Queda `changed_by = NULL` con `p_reason_code = 'AUTOMATICO'` como rastro.
+- **Privacidad (Ley 1581):** de un contacto marcado `personal` (WhatsApp de la dueña) solo se guarda en el bucket lo que es un
+  comprobante (lo dice el pie o los textos, o el lector con el asistente encendido). El script `wa-rescatar-archivos` los salta
+  salvo `--incluir-personales` y deja su CSV en el directorio temporal del sistema.
+- **Libro de comprobantes (migraciones 20261127130504/…509).** La base se niega a acreditar de más: `auto_approve_payment`
+  devuelve `false` (comprobante usado, insuficiente, de otra familia, método que no es NULL/`transfer`) → lo revisa una
+  persona; las RPC lanzan P0001 `comprobante_ya_acreditado` (antes `comprobante_ya_aplicado`, el BFF lee los dos),
+  `supera_comprobante`, `comprobante_otra_familia`. El TRIGGER manda un mensaje legible y el código en `error.details`:
+  leer `details` además del prefijo (`codigoDelLibro`). No se reintentan; solo 40P01/55P03 se reintentan UNA vez. El
+  estampado fija `transfer` SOLO en `payment_method` / `payment_channel` vacíos (ver N5 abajo; nunca `pse`/`card`).
+- **Método y canal: NUNCA se cambian si ya tienen valor (auditoría 7, N5).** El libro y `auto_approve_payment` leen el
+  canal de la FILA: ponerle `transfer` a un cobro cuyo abono fue en efectivo (o saldo a favor, o pasarela) movía ese abono
+  de caja al libro de transferencias. `estamparComprobante` (bot, sellado de la app, Por clasificar, enlace público) lee
+  `payment_method` y `payment_channel` y solo llena con `transfer` el que está en NULL; el `update` exige que siga NULL
+  (`.is(…, null)`): si alguien lo llenó en el medio, no se estampa (`actualizado: false`) en vez de pisarlo. Ojo:
+  `payment_channel` tiene default `'manual'` (20260411): eso ES un valor y no se toca; el libro no excluye `'manual'`.
+  Si no se pudo leer el cobro, ninguno se toca.
+- **Dejar de adivinar texto libre (auditoría 7, decisión del coordinador): ante la duda se PREGUNTA.** Preguntar nunca
+  pone plata en el cobro equivocado. Tres reglas, en `whatsapp-nombre-de-pila.ts` (UN solo detector para todo el BFF:
+  `decidirCobroPorTexto`, `hijoNombrado`/`acotarCobrosPorLoEscrito` e `interpretarEleccion`):
+  1. **Personas solo por NOMBRE DE PILA**, como palabra completa y sin tildes. Nunca por un apellido suelto («bueno» no es
+     Juan Bueno; «Ruiz» no es nadie). Homónimos de pila (Juan Ruiz y Juan David Ruiz): hace falta la palabra que los
+     distingue; si no está, es DUDOSO. Un nombre de pila que es palabra común (`PALABRAS_COMUNES`: bueno, cruz, rico,
+     franco, santos, alegría, paz, victoria, ángel, luz, rosa, mercedes, gloria, dolores, consuelo, esperanza, fe, sol,
+     mar, cielo, reina, domingo…) o un mes («Abril», «Julio») tampoco nombra a nadie: DUDOSO. La lista solo crece.
+  2. **El recordatorio decide** (uno solo; dos o más → se pregunta entre ellos) únicamente si en la ventana del
+     comprobante (pie + TODOS los textos de la ráfaga, sin filtrar) la familia no escribió nada, o si lo escrito se
+     ENTIENDE entero (`textoEntendido`: solo saludo, cortesía, palabras de pago, meses, montos, parentesco y nombres de la
+     familia) y nombra EXACTAMENTE el cobro recordado: ni otra persona (tampoco en la nota del comprobante), ni un nombre
+     dudoso, ni otro mes, ni otro concepto, ni otro valor. Si no: al nombrado solo si es inequívoco (una persona por su
+     nombre de pila, texto entendido) y su ÚNICO cobro cuadra; si tiene varios, se pregunta entre los suyos; si no, se
+     pregunta. «Mañana Juan no va», «ese no es de Sofía», «creo que de Juan» → se pregunta. Lo mismo en 3c (confirmar el
+     mes). Un nombre suelto ya no hace que un texto «cuente» para el mes (`textoCuentaParaElPago`).
+  3. **Entre varios cobros iguales del mismo deportista nunca «el más antiguo» en silencio** (tampoco en
+     `acotarCobrosPorLoEscrito`): se pregunta.
+- **«¿A cuál cobro?»: solo eligen las respuestas afirmativas claras (auditoría 7, regla 3).** Número de opción, nombre
+  de pila de un deportista de la lista, mes de la lista, «todos». Una negación («no es de Sofía», «ese no», «el de Juan
+  no, el de Sofía») o una duda («no sé», «creo», «no me acuerdo», «no estoy segura», «tal vez», «puede ser») no se
+  interpreta: se repregunta con la lista completa. Un «no» puro («no», «no gracias», «no, espera») cancela sin aplicar.
+  «Ninguno de los dos» solo → a la bandeja como acción (`ninguno_de_los_cobros`); «ninguno, es de Juan» → se repregunta.
+  Descartar no es elegir: «julio y agosto ya están pagos» con tres opciones pregunta por la que queda. Siguen: «el de
+  este mes» / «el pendiente» (regla de la escuela 2026-09-15) con empate de vencimiento → se repregunta entre los
+  empatados. TODA repregunta suma `retries`; pasado el tope (2) va a la escuela.
+- **Por clasificar: la constancia del comprobante anterior va ANTES de estampar, y sin ella no se aplica (auditoría 7,
+  N6).** Al reemplazar el archivo de un cobro abonado, «comprobante anterior conservado (ruta): Por clasificar lo
+  reemplaza por …» se escribe en `payment_audit_logs` (con `changed_by` = quien aplica) ANTES del estampado; si no se
+  puede guardar (dos intentos) → 500 `historial_no_guardado` y NO se estampa: la evidencia nunca queda solo en un log.
+  Es idempotente (misma nota en el mismo cobro = ya está): un reintento tras 409/500, o el que reanuda tras un cierre
+  fallido, no la duplica. Sin archivo previo, la escritura es optimista (`archivo: null` → `receipt_url IS NULL`).
+- **Referencia normalizada = la del libro, en TODO el BFF (auditoría 7).** `normalizeReference` es
+  `upper(regexp_replace(ref, '[^0-9A-Za-z]', '', 'g'))` igual que `_libro_ref` (20261127130504), y con menos de 6
+  caracteres es «sin referencia» (null). Es lo que se escribe en `receipt_reference_norm` y con lo que corre
+  REFERENCIA_DUPLICADA. Lo YA guardado con la normalización vieja (mayúsculas sin espacios ni guiones, con puntos y
+  barras) no se reescribe: al buscar contra la columna se normalizan AMBOS lados (`formasGuardadasDeReferencia` →
+  `.in(…)`; en memoria, `normalizeReference` sobre lo leído). Dos referencias «sin referencia» nunca son «la misma»
+  (`mismaReferencia`). El frontend que todavía escriba `receipt_reference_norm` tiene que usar la misma regla.
+- **Archivo nuevo en un cobro → su lectura o NULL, nunca la del anterior (base v7, punto 4).** `columnasDeLectura` manda
+  `receipt_image_sha256`, `ocr_reference`, `receipt_reference_norm` y el resto de `ocr_*` del archivo NUEVO, con `null`
+  explícito cuando faltan (PostgREST omite las llaves `undefined` y dejaba la lectura del comprobante anterior). La
+  lectura del servidor antes de auto-aprobar escribe `ocr_reference` y su `receipt_reference_norm` juntas. Tras un
+  rechazo AUTOMÁTICO (`reject_payment_receipt`) el BFF no vuelve a escribir la referencia de ese cobro.
+- **Mapi y `revision_familia` (base v7, N6).** Si `aprobar_comprobante*` devuelve `revision_familia: true`, Mapi agrega el
+  aviso fijo `AVISO_REVISION_FAMILIA` («Revisar: este comprobante también se relaciona con otra cuenta o identidad de la
+  escuela…»). Nunca muestra `nota_revision` tal cual: trae el monto acreditado a la otra familia.
+- **Actor de los cambios de estado hechos por una persona vía service_role.** `fn_log_payment_status_change` toma el
+  actor de `auth.uid()` o del GUC `sportmaps.actor`, y el GUC no se puede fijar desde PostgREST en la misma transacción.
+  Las RPC con `p_actor`/`p_por` lo fijan ellas (aprobar_comprobante_por, mover comprobante, glosas, cierre de Por
+  clasificar con `p_por`). El estampado de Por clasificar es un `update` directo: el log de estado dice «sistema
+  (service_role)», y la persona queda en la constancia (`changed_by`) y en el cierre de la fila (`p_por`). Pendiente de
+  base: una RPC de estampado con `p_actor` si se quiere el actor en el propio log de estado. Fuera de este flujo, las
+  cancelaciones de `students.ts` tampoco llevan actor.
+- **Cursor del aviso de pago por (created_at, id) (D-A9).** Con solo `created_at`, las filas con el mismo instante que la
+  última de un lote lleno se saltaban para siempre.
+- **«Este pago ya estaba registrado» solo con la MISMA referencia (o la misma imagen).** Por monto y fecha puede ser el
+  adelanto del mes siguiente: va a la bandeja como acción, nunca cerrado como informativo.

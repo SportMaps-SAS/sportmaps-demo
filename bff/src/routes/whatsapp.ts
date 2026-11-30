@@ -56,6 +56,7 @@ import {
     identificarStaffPorTelefono, procesarMensajeStaff, esDisparadorDeLista, type StaffIdentificado,
 } from '../services/whatsapp-asistencia-staff.service';
 import { atenderRespuestaDeCampana, esPosibleRespuestaDeCampana } from '../services/whatsapp-campana-respuesta.service';
+import { alertarEnvioFallidoDeCuenta, esFalloDeCuenta } from '../services/whatsapp-alerta-envios.service';
 import { atribuirPorTexto } from '../services/whatsapp-atribucion-texto';
 import { pideBajaTotal } from '../services/whatsapp-baja-texto';
 import { motivoConCodigo } from '../services/whatsapp-errores-meta';
@@ -249,6 +250,12 @@ async function procesarEstados(req: Request, body: any): Promise<void> {
             const siguio = await seguirPorChatTrasFormularioFallido(e.phoneNumberId, e.waMessageId, e.errorCode)
                 .catch(() => false);
             if (siguio) req.log?.warn({ waMessageId: e.waMessageId, codigo: e.errorCode }, 'WhatsApp: el formulario no llegó; sigue por chat');
+            // (2026-11-27) Un rechazo por la CUENTA (#131042 medio de pago, bloqueo, permiso…) afecta todo lo que sale:
+            // alerta a soporte, una vez por integración, código y día.
+            if (esFalloDeCuenta(e.errorCode)) {
+                const alerta = await alertarEnvioFallidoDeCuenta({ phoneNumberId: e.phoneNumberId, codigo: e.errorCode, detalle: e.errorDetail });
+                req.log?.error({ waMessageId: e.waMessageId, codigo: e.errorCode, alerta }, 'WhatsApp: Meta rechaza los envíos de la cuenta');
+            }
         }
     }
 

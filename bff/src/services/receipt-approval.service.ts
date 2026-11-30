@@ -12,10 +12,24 @@ import crypto from 'crypto';
 import type { Logger } from 'pino';
 import { supabase } from '../config/supabase';
 import { extractReceiptWithFallback, listConfiguredProviders, type OcrProvider, type OcrResult } from './ocr.service';
-import { evaluateVerdict, evaluarEvidenciaAutoAprobacion, normalizeReference } from './receipt-verdict';
+import { evaluateVerdict, evaluarEvidenciaAutoAprobacion, normalizeReference, mismaReferencia } from './receipt-verdict';
 import type { VerdictReason } from './receipt-verdict';
 import { buildVerdictContext } from './receipt-context.service';
-import { autoCreateGlosaFromReasons, maybeAutoCreateGlosa } from './glosa.service';
+import { autoCreateGlosaFromReasons as crearGlosaPorMotivos, maybeAutoCreateGlosa as crearGlosaSiCorresponde } from './glosa.service';
+import { glosasHabilitadas } from './glosas-bandera';
+
+/**
+ * (2026-11-27) Glosas apagadas por defecto (`GLOSAS_HABILITADAS`): ni con `auto_glosa_enabled = true`
+ * se abre una glosa automática. Sin glosa el resultado es `none`: el comprobante queda en revisión manual.
+ */
+async function autoCreateGlosaFromReasons(...a: Parameters<typeof crearGlosaPorMotivos>): Promise<string | null> {
+    if (!glosasHabilitadas()) { a[3]?.info?.({ paymentId: a[0] }, '[auto-approve] glosas apagadas → revisión manual'); return null; }
+    return crearGlosaPorMotivos(...a);
+}
+async function maybeAutoCreateGlosa(...a: Parameters<typeof crearGlosaSiCorresponde>): Promise<string | null> {
+    if (!glosasHabilitadas()) { a[1]?.info?.({ paymentId: a[0] }, '[auto-approve] glosas apagadas → revisión manual'); return null; }
+    return crearGlosaSiCorresponde(...a);
+}
 import { emailClient } from '../utils/emailClient';
 import { BrandedEmailTemplates } from '../utils/emailTemplates';
 import { saldoPorCobrar } from '../utils/saldo-cobro';
@@ -75,6 +89,22 @@ export interface EvaluateResult {
     glosaId?: string | null;
     /** Motivo del rechazo automático, listo para mostrar. Solo con action='rejected'. */
     reason?: string;
+    /**
+     * (2026-11-27) Con action='approved': el estado del cobro RELEÍDO después de aprobar. 'partial' = quedó como
+     * abono (la aprobación acreditó lo que traía el comprobante, menor que el saldo): quien avisa dice «abono», nunca
+     * «pagado», y no se activa nada que dependa del pago completo (inscripción, agenda de la clase de prueba).
+     */
+    estadoFinal?: string | null;
+}
+
+/** (2026-11-27) El estado del cobro después de aprobar (una lectura). Nunca lanza: ante error, null. */
+async function estadoTrasAprobar(paymentId: string): Promise<string | null> {
+    try {
+        const { data } = await supabase.from('payments').select('status').eq('id', paymentId).maybeSingle();
+        return (data as { status?: string } | null)?.status ?? null;
+    } catch {
+        return null;
+    }
 }
 
 /** Forma mínima de una razón de veredicto tal como se persiste en jsonb. */
@@ -134,6 +164,12 @@ async function autoRejectRed(p: PaymentRow, reasons: ReasonLike[], log?: Logger)
     const message = redRejectionMessage(reasons);
     if (!message) return null;
 
+    // (2026-11-27, base v3) Actor del rechazo AUTOMÁTICO: excepción de sistema documentada. Lo hace el servidor
+    // (service_role), no una persona: no hay `auth.uid()`, `reject_payment_receipt` no recibe `p_actor`, y el GUC
+    // `sportmaps.actor` (que lee fn_log_payment_status_change) no se puede fijar desde PostgREST en la MISMA
+    // transacción de la RPC. Queda `payment_audit_logs.changed_by = NULL` con `p_reason_code = 'AUTOMATICO'` como
+    // rastro (ver docs/gotchas-tecnicos.md, «auditoría de pagos sin actor»). Si algún día la RPC acepta el actor,
+    // se le pasa el usuario de sistema.
     const { error } = await supabase.rpc('reject_payment_receipt', {
         p_payment_id: p.id,
         p_reason_code: 'AUTOMATICO',
@@ -265,6 +301,7 @@ export async function evaluatePaymentReceipt(
                     const { provider: providerA, result: ocrA } = attemptA;
                     const ctx = await buildVerdictContext(p.school_id, {
                         referenceNorm: normalizeReference(ocrA.reference),
+                        reference: ocrA.reference ?? null,
                         imageSha256: realHash,
                         expectedAmount: esperado,
                         paymentId, // excluir el propio pago del dedup (si no, se marca dup contra sí mismo)
@@ -293,7 +330,7 @@ export async function evaluatePaymentReceipt(
                         if (attemptB) {
                             const { provider: providerB, result: ocrB } = attemptB;
                             const sameAmount = ocrA.amount != null && ocrA.amount === ocrB.amount;
-                            const sameRef = normalizeReference(ocrA.reference) === normalizeReference(ocrB.reference);
+                            const sameRef = mismaReferencia(ocrA.reference, ocrB.reference);
                             // El veredicto lo calcula ESTE código desde los campos
                             // de las dos lecturas; ningún texto del modelo decide.
                             const evidencia = evaluarEvidenciaAutoAprobacion(ocrA, ocrB, ctx, horaBogota());
@@ -309,6 +346,13 @@ export async function evaluatePaymentReceipt(
                                 (log ?? console).info?.({ paymentId, faltas: evidencia.faltas }, '[auto-approve] evidencia insuficiente → manual');
                                 return { action: 'none' };
                             }
+                            // (2026-11-27, base v3) `auto_approve_payment` acredita el cobro COMPLETO: solo se llama si el
+                            // valor del comprobante (lectura A del servidor) cubre el saldo. Un comprobante menor, aunque
+                            // el veredicto saliera verde, queda para la escuela (nunca un abono aprobado solo).
+                            if (evidencia.ok && !(typeof ocrA.amount === 'number' && ocrA.amount >= esperado)) {
+                                (log ?? console).info?.({ paymentId, leido: ocrA.amount ?? null, esperado }, '[auto-approve] el comprobante no cubre el saldo → manual');
+                                return { action: 'none' };
+                            }
                             if (evidencia.ok) {
                                 // Paso 0 de docs/specs/seguridad-veredicto-comprobante-plan.md §3.5:
                                 // lo que leyó el SERVIDOR reemplaza lo que escribió el navegador
@@ -321,6 +365,8 @@ export async function evaluatePaymentReceipt(
                                     .update({
                                         ocr_amount: ocrA.amount ?? null,
                                         ocr_reference: ocrA.reference ?? null,
+                                        // (Base v7) La referencia normalizada acompaña SIEMPRE a la que se escribe.
+                                        receipt_reference_norm: normalizeReference(ocrA.reference),
                                         ocr_date: ocrA.date ?? null,
                                         ocr_destination: ocrA.destination ?? null,
                                         receipt_verdict: verdictA.verdict,
@@ -335,9 +381,14 @@ export async function evaluatePaymentReceipt(
                                 }
                                 const { data: approved } = await supabase.rpc('auto_approve_payment', { p_payment_id: paymentId });
                                 if (approved === true) {
-                                    await sendApprovalEmail(p, esperado, log);
-                                    (log ?? console).info?.({ paymentId, providerA, providerB }, '[auto-approve] aprobado');
-                                    return { action: 'approved' };
+                                    // (2026-11-27) Releer: sin el trigger global de abono, un comprobante menor puede
+                                    // quedar `partial`. Entonces el correo dice «abono» y lo abonado, no «pago».
+                                    const estadoFinal = await estadoTrasAprobar(paymentId);
+                                    const parcial = estadoFinal === 'partial';
+                                    await sendApprovalEmail(parcial ? { ...p, concept: `Abono a ${p.concept || 'tu cobro'}` } : p,
+                                        parcial && typeof ocrA.amount === 'number' && ocrA.amount > 0 ? Math.min(ocrA.amount, esperado) : esperado, log);
+                                    (log ?? console).info?.({ paymentId, providerA, providerB, estadoFinal }, '[auto-approve] aprobado');
+                                    return { action: 'approved', estadoFinal };
                                 }
                                 return { action: 'none' }; // RPC no-op (el admin ya actuó / carrera)
                             }

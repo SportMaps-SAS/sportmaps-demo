@@ -42,6 +42,16 @@ function makeChain(result: any, table?: string) {
         single: () => Promise.resolve(result),
         then: (resolve: any, reject: any) => Promise.resolve(result).then(resolve, reject),
     };
+    // (2026-11-27, H9) El estampado verifica que la escritura tocó el cobro: el `update … select('id')` de
+    // payments devuelve la fila estampada (en la base real, [] si el cobro ya no estaba pendiente).
+    if (table === 'payments') {
+        const upd = chain.update;
+        chain.update = (v: any) => {
+            upd(v);
+            if (!result?.error) chain.then = (res: any, rej: any) => Promise.resolve({ data: [{ id: 'estampado' }], error: null }).then(res, rej);
+            return chain;
+        };
+    }
     return chain;
 }
 
@@ -125,6 +135,8 @@ vi.mock('../services/receipt-context.service', () => ({
 vi.mock('../services/receipt-verdict', () => ({
     normalizeDestination: (d: any) => d,
     normalizeReference: (r: any) => r,
+    formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+    mismaReferencia: (a: any, b: any) => !!a && a === b,
     destinationMatchesRegistered: (d: any, a: any[]) => a.includes(d),
     evaluateVerdict: vi.fn(() => ({ verdict: 'YELLOW', reasons: [] })),
 }));
@@ -339,7 +351,10 @@ describe('R4 · el nombre del pie o de la nota manda sobre el hijo por defecto',
             { id: 'jul', nombre: JULIANA.full_name, tipo: 'child' }, { id: 'isa', nombre: ISABELLA.full_name, tipo: 'child' },
             { id: 'x1', nombre: 'Isabella Gómez Parra', tipo: 'child' },
         ]);
-        pendientesPorLlavesMock.mockResolvedValue([mensualidad('p-isa', 180000, 11, ISABELLA.full_name, 'isa')]);
+        // (2026-11-27, H2) Ahora también se leen los cobros de las identidades del teléfono (Juliana, sin cobros):
+        // el cobro de Isabella sale SOLO por su ficha.
+        pendientesPorLlavesMock.mockImplementation(async (_s: string, k: any) =>
+            (k?.childIds ?? []).includes('isa') ? [mensualidad('p-isa', 180000, 11, ISABELLA.full_name, 'isa')] : []);
         await runWhatsAppQueue();
         expect(pendientesPorLlavesMock).toHaveBeenCalledWith('school-1', { childIds: ['isa'], unregisteredIds: [] });
         expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('p-isa', undefined);
@@ -357,7 +372,9 @@ describe('R4 · el nombre del pie o de la nota manda sobre el hijo por defecto',
         fichasDeLaEscuelaMock.mockResolvedValue([
             { id: 'jul', nombre: JULIANA.full_name, tipo: 'child' }, { id: 'sara', nombre: 'Sara Valentina Daza Gómez', tipo: 'child' },
         ]);
-        pendientesPorLlavesMock.mockResolvedValue([mensualidad('p-sara', 180000, 11, 'Sara Valentina Daza Gómez', 'sara')]);
+        // (2026-11-27, H2) El cobro de Sara sale SOLO por su ficha, no por las identidades del teléfono (Juliana).
+        pendientesPorLlavesMock.mockImplementation(async (_s: string, k: any) =>
+            (k?.childIds ?? []).includes('sara') ? [mensualidad('p-sara', 180000, 11, 'Sara Valentina Daza Gómez', 'sara')] : []);
         await runWhatsAppQueue();
         expect(evaluatePaymentReceiptMock).not.toHaveBeenCalled();
         const c = cierre();
@@ -372,7 +389,8 @@ describe('R4 · el nombre del pie o de la nota manda sobre el hijo por defecto',
         state.enrollments = [inscripcion('ant', 180000), inscripcion('mat', 180000)];
         await runWhatsAppQueue();
         expect(sendInteractiveButtonsMock).not.toHaveBeenCalled();
-        expect(enviados()).toEqual(['Listo: comprobante de *$180.000* de *Antonella* para *noviembre*. La escuela lo confirma.']);
+        // (D8) Sin cobro todavía: nunca «lo dejé en revisión con…», que hace creer que ya quedó en un cobro.
+        expect(enviados()).toEqual(['Recibí tu comprobante de *$180.000* 📄 Le aviso a la escuela que es de *noviembre* de *Antonella* para que lo registre y te confirme por aquí. Si es de otro mes, concepto o persona, escríbemelo.']);
         const c = cierre();
         expect(c).toMatchObject({ status: 'ignored', result_type: 'escalated', matched_child_id: 'ant' });
         expect(c.error_message).toMatch(/^sin_pendientes: Antonella Pérez Gil no tiene cobro de noviembre 2026 · comprobante de \$180\.000/);

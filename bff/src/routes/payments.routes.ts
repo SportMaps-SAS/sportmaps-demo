@@ -597,6 +597,7 @@ router.post(
                 try {
                     const ctx = await buildVerdictContext(schoolId, {
                         referenceNorm,
+                        reference: result.reference ?? null,
                         imageSha256: hash,
                         expectedAmount,
                         paymentId,

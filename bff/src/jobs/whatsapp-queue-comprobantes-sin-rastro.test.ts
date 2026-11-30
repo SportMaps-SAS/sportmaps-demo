@@ -124,6 +124,8 @@ vi.mock('../services/receipt-context.service', () => ({
 vi.mock('../services/receipt-verdict', () => ({
     normalizeDestination: (d: any) => d,
     normalizeReference: (r: any) => r,
+    formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+    mismaReferencia: (a: any, b: any) => !!a && a === b,
     destinationMatchesRegistered: (d: any, a: any[]) => a.includes(d),
     evaluateVerdict: vi.fn(() => ({ verdict: 'YELLOW', reasons: [] })),
 }));
@@ -218,7 +220,9 @@ describe('I-1 · contacto que el bot no atiende con una captura de plata', () =>
         extractReceiptMock.mockResolvedValue(comprobante(250000, { destination: '3119998888' }));
         await runWhatsAppQueue();
         expect(cierre()).toMatchObject({ status: 'ignored', result_type: 'none', error_message: 'contacto_no_atendido' });
-        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(false);
+        // (2026-11-27, invertido) TODA imagen o documento entrante se guarda antes de decidir (Meta borra el medio a los
+        // ~10–14 días); sigue en silencio y sin bandeja.
+        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(true);
     });
 
     it('un afiche o una foto (no es comprobante, aunque el OCR lea un precio): sin ruido', async () => {
@@ -226,7 +230,9 @@ describe('I-1 · contacto que el bot no atiende con una captura de plata', () =>
         extractReceiptMock.mockResolvedValue({ isReceipt: false, isTransactionList: false, amount: 90000, destination: null, provider: 'gemini' });
         await runWhatsAppQueue();
         expect(cierre()).toMatchObject({ status: 'ignored', result_type: 'none', error_message: 'contacto_no_atendido' });
-        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(false);
+        // (2026-11-27, invertido) TODA imagen o documento entrante se guarda antes de decidir (Meta borra el medio a los
+        // ~10–14 días); sigue en silencio y sin bandeja.
+        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(true);
         expect(rpcs.some((x) => x.name === 'wa_crear_comprobante_por_clasificar')).toBe(false);
     });
 

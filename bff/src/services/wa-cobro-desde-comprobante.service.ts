@@ -30,6 +30,7 @@ import { esAfiliado } from './wa-afiliado.service';
 import { normalizarFrase } from './whatsapp-reglas-turno';
 import type { DatosDeRegistro } from './whatsapp-datos-de-registro';
 import { camposDeRegistro, hayRegistro, mismaPersona } from './wa-registro-de-venta.service';
+import { codigoDelLibro } from './libro-comprobantes-errores';
 
 // ─── Tipos ───────────────────────────────────────────────────────────────────
 
@@ -775,6 +776,9 @@ export async function crearCobroDesdeComprobante(i: CrearCobroDesdeComprobanteIn
         });
         if (error) {
             if (esMigracionPendiente(error)) return { ok: false, codigo: 'migracion_pendiente' };
+            // (Libro de comprobantes, 20261127130504) La base se negó a acreditar: no se reintenta, va a la bandeja.
+            const libro = codigoDelLibro(error);
+            if (libro) return { ok: false, codigo: libro };
             console.warn('[wa-cobro-comprobante] la RPC falló', { schoolId: i.schoolId, code: error.code, msg: error.message });
             return { ok: false, codigo: 'error' };
         }

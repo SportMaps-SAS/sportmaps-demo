@@ -223,7 +223,7 @@ router.post('/:schoolId/por-clasificar/:id/aplicar', requireAuth, async (req: Au
     if (fila.estado !== 'por_clasificar') return res.status(409).json({ error: 'ya_cerrada', estado: fila.estado });
 
     const { data: pago } = await supabase.from('payments')
-        .select('id, amount, concept, due_date, child_id, status, payment_category')
+        .select('id, amount, amount_paid, early_payment_discount_applied, concept, due_date, child_id, status, payment_category, receipt_url, receipt_storage_bucket')
         .eq('id', parsed.data.payment_id).eq('school_id', schoolId).maybeSingle();
     if (!pago) return res.status(404).json({ error: 'cobro_no_encontrado' });
     if (!['pending', 'overdue', 'partial'].includes((pago as any).status)) {
@@ -242,15 +242,50 @@ router.post('/:schoolId/por-clasificar/:id/aplicar', requireAuth, async (req: Au
     const vigente = await sigueAbierta(schoolId, id);
     if (!vigente.abierta) return res.status(409).json({ error: 'ya_cerrada', estado: vigente.estado ?? null });
 
+    // (H17, 2026-11-27) Lo que el comprobante DEBE decir es el saldo del cobro elegido (valor − abonado − pronto pago),
+    // no el monto del propio comprobante: con eso el veredicto salía siempre verde aunque el cobro valiera otra cosa.
+    const saldoDelCobro = Math.max(
+        Number((pago as any).amount) - Number((pago as any).amount_paid ?? 0) - Math.max(Number((pago as any).early_payment_discount_applied ?? 0) || 0, 0),
+        0,
+    ) || Number((pago as any).amount);
+    // (D8, auditoría 5) Cobro ABONADO que ya guarda el comprobante del primer abono: un cobro guarda UN archivo y el
+    // estampado lo reemplaza. La escritura es optimista: solo si el cobro SIGUE con ese archivo (si cambió en el medio,
+    // `actualizado: false` → 409 cobro_cambio). Sin archivo previo también (`archivo: null` → solo si sigue SIN
+    // comprobante): un comprobante que la familia sube por la app en ese instante no se pisa.
+    const archivoPrevio = ((pago as any).receipt_url as string | null) ?? null;
+    const nuevoArchivo = lectura.storagePath ?? fila.storage_path;
+    // (N6, auditoría 7) La constancia del comprobante ANTERIOR va al historial ANTES de estampar, y si no se puede
+    // guardar NO se aplica (500, sin estampar): la evidencia nunca queda solo en un log. Es idempotente (misma nota en
+    // el mismo cobro = ya está), así que un reintento —también el que reanuda tras un cierre fallido— no la duplica.
+    if (archivoPrevio && archivoPrevio !== nuevoArchivo) {
+        const guardada = await constanciaDelAnterior({
+            paymentId: (pago as any).id, schoolId, estado: (pago as any).status, por: req.user.id,
+            notas: (`comprobante anterior conservado (${(pago as any).receipt_storage_bucket ?? 'payment-receipts'}/${archivoPrevio}): `
+                + `Por clasificar lo reemplaza por ${nuevoArchivo ?? 'sin ruta'}`).slice(0, 1000),
+        });
+        if (!guardada) {
+            req.log?.error({ schoolId, id, paymentId: (pago as any).id, anterior: archivoPrevio }, '[wa-por-clasificar] no se pudo dejar el comprobante anterior en el historial: no se aplica');
+            return res.status(500).json({
+                error: 'historial_no_guardado',
+                detalle: 'No se pudo anotar en el historial del cobro el comprobante del abono anterior, así que no se aplicó. Intenta de nuevo.',
+            });
+        }
+    }
     const r = await estamparSeguro(() => estamparComprobante(
-        { schoolId, storagePath: lectura.storagePath ?? fila.storage_path, sha: lectura.sha, ocr: lecturaComoOcr(lectura.ocr), log: req.log as any, queueId: fila.queue_id },
-        pendiente, Number(fila.monto), { estados: ['pending', 'overdue', 'partial'] },
+        { schoolId, storagePath: nuevoArchivo, sha: lectura.sha, ocr: lecturaComoOcr(lectura.ocr), log: req.log as any, queueId: fila.queue_id },
+        pendiente, saldoDelCobro, { estados: ['pending', 'overdue', 'partial'], archivo: archivoPrevio },
     ));
     // Reintento tras un cierre fallido: el comprobante YA está en ESTE cobro → solo falta cerrar la fila.
     const reanuda = !r.ok && r.duplicado && r.yaAplicado?.id === (pago as any).id;
     if (!r.ok && !reanuda) {
         if (r.duplicado) return res.status(409).json({ error: 'referencia_ya_usada', pago: r.yaAplicado ?? null });
         return res.status(500).json({ error: r.error });
+    }
+    // (H9, 2026-11-27) La escritura no tocó el cobro (dejó de estar abierto entre la lectura y el estampado): no se
+    // cierra la fila como «aplicado»; sigue en Por clasificar y la pantalla lo dice.
+    if (r.ok && !r.actualizado) {
+        req.log?.warn({ schoolId, id, paymentId: (pago as any).id }, '[wa-por-clasificar] el cobro cambió: no se estampó');
+        return res.status(409).json({ error: 'cobro_cambio', detalle: 'El cobro cambió mientras se aplicaba (ya no está abierto). El comprobante sigue en Por clasificar.' });
     }
 
     const cierre = await cerrarPorClasificar({ id, paymentId: (pago as any).id, resolucion: 'aplicado_a_cobro_existente', por: req.user.id });
@@ -262,6 +297,27 @@ router.post('/:schoolId/por-clasificar/:id/aplicar', requireAuth, async (req: Au
     req.log?.info({ schoolId, id, paymentId: (pago as any).id, por: req.user.id, cierre }, '[wa-por-clasificar] aplicado a un cobro');
     return res.json({ ok: true, payment_id: (pago as any).id, veredicto: r.ok ? r.veredicto.verdict : null });
 });
+
+/**
+ * (N6, auditoría 7) Deja en `payment_audit_logs` la constancia del comprobante anterior de un cobro abonado, una sola
+ * vez: si ya hay una con la misma nota en ese cobro, no inserta otra. Un intento más ante un error. true = quedó
+ * (o ya estaba); false = no se pudo (quien llama NO aplica). Nunca lanza.
+ */
+async function constanciaDelAnterior(c: { paymentId: string; schoolId: string; estado: string; por: string; notas: string }): Promise<boolean> {
+    for (let intento = 0; intento < 2; intento++) {
+        try {
+            const { data: ya, error: errLeer } = await supabase.from('payment_audit_logs').select('id')
+                .eq('payment_id', c.paymentId).eq('notes', c.notas).limit(1);
+            if (!errLeer && Array.isArray(ya) && ya.length) return true;
+            const { error } = await supabase.from('payment_audit_logs').insert({
+                payment_id: c.paymentId, school_id: c.schoolId, old_status: c.estado, new_status: c.estado,
+                changed_by: c.por, notes: c.notas,
+            });
+            if (!error) return true;
+        } catch { /* otro intento */ }
+    }
+    return false;
+}
 
 // ── POST /:id/crear-servicio — cobro nuevo de un servicio del catálogo ──────
 const CrearServicioSchema = z.object({

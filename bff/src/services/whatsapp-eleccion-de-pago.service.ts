@@ -21,8 +21,14 @@
  * comprobante a septiembre. Ahora:
  *
  *   - Los meses se entienden: «el de septiembre», «octubre», y «agosto ya lo
- *     pagué» DESCARTA agosto (se vuelve a preguntar solo entre lo que queda;
- *     si queda uno, es ese).
+ *     pagué» DESCARTA agosto (se vuelve a preguntar solo entre lo que queda,
+ *     aunque quede uno: descartar no es elegir — auditoría 7, regla 3).
+ *
+ * REGLA 3 (auditoría 7, 2026-11-30): solo eligen las respuestas AFIRMATIVAS
+ * claras —número de opción, nombre de pila de un deportista de la lista, mes
+ * de la lista, «todos»—. Una negación («no», «ese no», «no es de Sofía») o una
+ * duda («no sé», «creo», «tal vez») no se interpreta: se vuelve a preguntar
+ * (con el tope de repreguntas, después a la escuela).
  *   - «El último» es el más nuevo; «el más viejo», el más antiguo.
  *   - Una cantidad («2 clases») no es una opción.
  *   - Si discute el VALOR, o dice que ya pagó todo lo que figura pendiente, no
@@ -33,6 +39,7 @@
  */
 
 import type { PagoPendiente } from './whatsapp-receipt-matching.service';
+import { nombresDePila, hayNegacionODuda } from './whatsapp-nombre-de-pila';
 
 export type Eleccion =
     /**
@@ -62,8 +69,11 @@ export type Eleccion =
         todoPagado: boolean;
         razon: string | null;
     }
-    /** Dijo que no, o que lo revise la escuela. */
-    | { tipo: 'cancelar' }
+    /**
+     * Dijo que no, o que lo revise la escuela. (D-A6, auditoría 6) `ninguno`: dijo que no es NINGUNO de los cobros
+     * ofrecidos («ninguno de los dos»): la plata llegó y no es de esos, así que va a la escuela.
+     */
+    | { tipo: 'cancelar'; ninguno?: boolean }
     /** No se entiende. NUNCA se resuelve al azar: se vuelve a preguntar. */
     | { tipo: 'no_entendi' };
 
@@ -93,6 +103,21 @@ function esPregunta(crudo: string, t: string): boolean {
 /** «no», «ninguno», «que lo vea la escuela», «espera». */
 const CANCELA_RE = /\b(no|ningun[oa]?|nada|cancelar?|cancela|espera|esperen|despues|luego|me equivoque|olvidalo)\b/;
 
+/** (Regla 3) Un «no» que SOLO cancela: «no», «no gracias», «no, espera», «no por ahora». Cualquier otra palabra → se repregunta. */
+const SOLO_CANCELA: ReadonlySet<string> = new Set([
+    'no', 'gracias', 'nada', 'espera', 'esperen', 'despues', 'luego', 'cancelar', 'cancela', 'olvidalo', 'me', 'equivoque',
+    'por', 'ahora', 'todavia', 'aun', 'mejor', 'mas', 'tarde', 'ok', 'profe',
+]);
+
+/** (D-A6, auditoría 6) «ninguno», «ninguno de los dos», «ni uno ni otro»: no es ninguna de las opciones. */
+const NINGUNO_RE = /\b(ningun[oa]?|ni uno ni (el )?otro|ni la una ni la otra)\b/;
+
+/** (D-A6) «todo bien», «todo ok», «todo listo»: cortesía, no «todos los cobros». */
+const TODO_CORTESIA_RE = /\btodo (bien|ok|okey|listo|claro|perfecto|en orden|chevere|super)\b/g;
+
+/** (D-A3) «el otro», «la otra»: señala por descarte, sin decir cuál. Nunca cancela ni elige solo. */
+const EL_OTRO_RE = /\b(el|la|al) otr[oa]\b/;
+
 /**
  * Los números que escribió, 1-based, mapeados a opciones válidas.
  *
@@ -102,11 +127,37 @@ const CANCELA_RE = /\b(no|ningun[oa]?|nada|cancelar?|cancela|espera|esperen|desp
  */
 function numerosElegidos(texto: string, cantidad: number): number[] {
     // «2 clases», «3 hijos», «15 días»: una cantidad, no una opción.
-    const crudos = texto.replace(UNIDADES_RE, ' ').match(/\b\d{1,2}\b/g) ?? [];
+    const sinUnidades = sinFechasNiHoras(texto.replace(UNIDADES_RE, ' '));
+    // (D3, auditoría 5) El número solo elige si es casi todo el mensaje («2», «la 2», «opción 2», «1 y 3»).
+    // «es el de noviembre, lo pagué el 1» trae un número que es una fecha, no una opción.
+    const resto = sinUnidades.split(' ').filter((w) => w && !/^\d{1,2}$/.test(w) && !RELLENO_NUMERO.has(w));
+    if (resto.length) return [];
+    const crudos = sinUnidades.match(/\b\d{1,2}\b/g) ?? [];
     const idx = crudos
         .map((n) => Number(n) - 1)
         .filter((i) => i >= 0 && i < cantidad);
     return [...new Set(idx)];
+}
+
+/** Palabras que acompañan un número de opción sin cambiarle el sentido («la 2 por favor», «opción 1»). */
+const RELLENO_NUMERO: ReadonlySet<string> = new Set([
+    'el', 'la', 'los', 'las', 'lo', 'es', 'y', 'e', 'o', 'a', 'al', 'opcion', 'opciones', 'numero', 'num', 'nro',
+    'por', 'favor', 'porfa', 'porfis', 'gracias', 'si', 'ok', 'okey', 'listo', 'dale', 'ese', 'esa', 'esta', 'este',
+    'mi', 'son', 'pues', 'bueno', 'hola', 'profe', 'buenas', 'buenos', 'dias', 'tardes', 'noches',
+]);
+
+/**
+ * (D3, auditoría 5) Fechas y horas que NO son una opción: «el 1 de noviembre», «1 de nov», «a las 2», «2:30», «3 pm»,
+ * «lo pagué el 1», «transferí el 2». Sobre el texto ya `plano` (sin «:»: «2:30» llega como «2 30»).
+ */
+function sinFechasNiHoras(t: string): string {
+    return ` ${t} `
+        .replace(new RegExp(`\\b\\d{1,2}\\s+(de\\s+)?(${MES_PALABRA})\\b`, 'g'), ' ')
+        .replace(/\b(a|desde|hasta) (las?|eso de las?) \d{1,2}( \d{2})?\b/g, ' ')
+        .replace(/\b\d{1,2}( \d{2})? ?(am|pm|a m|p m|de la manana|de la tarde|de la noche|hrs?|horas)\b/g, ' ')
+        .replace(/\b(pague|pagamos|pago|pagado|transferi|transferimos|consigne|consignamos|envie|enviamos|mande|mandamos|hice|hicimos|abone|abonamos)( (lo|la|los|las|le|hoy))?( el| los| las| el dia)? \d{1,2}\b/g, ' ')
+        .replace(/\b(el|del) dia \d{1,2}\b/g, ' ')
+        .replace(/\s+/g, ' ').trim();
 }
 
 /** Un número seguido de una unidad es una cantidad («2 clases»), no una opción. */
@@ -169,14 +220,15 @@ export function etiquetaDeCobro(p: PagoPendiente): string {
 }
 
 /** «ya lo pagué», «ya había pagado», «está pago», «quedó al día». */
-const YA_PAGADO_RE = /\b(ya (lo |la |los |las |le |se )?(habia |habiamos |he |hemos )?(pague|pagado|pagamos|cancele|cancelado|cancelamos|abone)|(esta|estan|quedo|quedaron) (pago|pagos|paga|pagado|pagados|al dia|cancelado)|(lo|la|los|las) pague)\b/;
+// (Sombra #237, 2026-11-27) «El pago de octubre fue en efectivo»: también es «ya pagado» (ese mes no es el del comprobante).
+const YA_PAGADO_RE = /\b(ya (lo |la |los |las |le |se )?(habia |habiamos |he |hemos )?(pague|pagado|pagamos|cancele|cancelado|cancelamos|abone)|(esta|estan|quedo|quedaron) (pago|pagos|paga|pagado|pagados|al dia|cancelado)|(lo|la|los|las) pague|en efectivo)\b/;
 
 /** «Ya pagué todo», «ya están todos pagos». */
 const TODO_PAGADO_RE = /\b(tod[oa]s?|ambos|l[oa]s dos|l[oa]s tres)\b/;
 
 /** Partes de la respuesta («agosto ya lo pagué, es el de septiembre»): cada una se lee aparte. */
 function clausulas(crudo: string, nombres: ReadonlySet<string>): string[] {
-    const partes = crudo.split(/(?<!\d)[,.](?!\d)|[;:!\n]|\bpero\b|\bsino\b/i).map(plano).filter(Boolean);
+    const partes = crudo.split(/(?<!\d)[,.](?!\d)|[;:!\n·|]|\bpero\b|\bsino\b/i).map(plano).filter(Boolean);
     // «julio, agosto y septiembre ya están pagos»: una parte que es solo una
     // enumeración de meses va con la siguiente, que trae el verbo.
     const out: string[] = [];
@@ -192,8 +244,31 @@ function clausulas(crudo: string, nombres: ReadonlySet<string>): string[] {
     return out;
 }
 
-/** «09/2026» → «septiembre»: la familia copia el concepto tal como lo vio. */
-function conMesesEscritos(texto: string): string {
+/**
+ * (Sombra #169 y #128, 2026-11-27) Errores comunes al escribir el mes: se leen como el mes. Sobre el texto en
+ * minúsculas y sin tildes.
+ */
+const MESES_MAL_ESCRITOS: [RegExp, string][] = [
+    [/\boct[iu]?bre\b|\boctubrr?e\b|\boctubr\b/gi, 'octubre'],
+    [/\bno[bv]i[ae]n?m?bre\b|\bnoviem?re\b|\bnovienbre\b|\bnobiembre\b|\bnoviemvre\b/gi, 'noviembre'],
+    [/\bsept?i[ae]n?bre\b|\bsetienbre\b|\bseptimbre\b/gi, 'septiembre'],
+    [/\bdici[ae]n?bre\b|\bdisiembre\b|\bdiciemre\b/gi, 'diciembre'],
+    [/\bagost\b|\bagoto\b/gi, 'agosto'],
+];
+const ABREVIATURA_MES = '(?:enero|ene|febrero|feb|abril|abr|junio|jun|julio|jul|agosto|ago|septiembre|setiembre|sept|sep|octubre|oct|noviembre|nov|diciembre|dic)';
+
+/**
+ * «09/2026» → «septiembre»: la familia copia el concepto tal como lo vio. (Sombra #169) Y lo pegado: «PagoNov 2026»,
+ * «pagonov», «nov2026», «Nov26_», «mensualidadoct» → «pago nov 2026», «nov 2026»…; y los errores comunes
+ * («octibre», «novienbre», «setiembre»).
+ */
+function conMesesEscritos(textoOriginal: string): string {
+    // Sin tocar mayúsculas ni tildes del resto: `interpretarEleccion` lee el texto tal cual.
+    let texto = String(textoOriginal ?? '').replace(/_/g, ' ');
+    texto = texto.replace(new RegExp(`\\b(pago|pag|mes|cuota|mensualidad|mensual)${ABREVIATURA_MES}(?=[^a-zA-Z]|$)`, 'gi'),
+        (x, pre: string) => `${pre} ${x.slice(pre.length)}`);
+    texto = texto.replace(new RegExp(`\\b(${ABREVIATURA_MES})(\\d{2,4})\\b`, 'gi'), '$1 $2');
+    for (const [re, bien] of MESES_MAL_ESCRITOS) texto = texto.replace(re, bien);
     return texto.replace(/\b(\d{1,2})\s*\/\s*(20\d{2})\b/g, (x, m) => {
         const n = Number(m);
         return n >= 1 && n <= 12 ? ` ${NOMBRE_MES[n - 1]} ` : x;
@@ -280,36 +355,19 @@ function razonEscrita(crudo: string): string | null {
     return r ? r.slice(0, 120) : null;
 }
 
-/** ¿Nombró a un atleta de la lista? Basta con un nombre o un apellido propio. */
+/**
+ * ¿Nombró a un atleta de la lista? (Auditoría 7) Por la regla única del nombre de pila (`nombresDePila`): el nombre de
+ * pila como palabra completa; nunca un apellido suelto ni una palabra común («bueno» no es Juan Bueno). Un nombre dudoso
+ * (palabra común, mes, o homónimo de pila sin la palabra que lo distingue) no señala a nadie. Se cuenta por PERSONA, no
+ * por pago: un hijo con dos cobros no hace que su nombre parezca compartido.
+ */
 function porAtleta(texto: string, opciones: PagoPendiente[]): PagoPendiente[] {
+    const clave = (p: PagoPendiente) => p.child_id ?? p.persona ?? `n:${plano(String(p.atleta ?? ''))}`;
     const conNombre = opciones.filter((p) => p.atleta);
     if (!conNombre.length) return [];
-
-    // Palabras que aparecen en VARIOS atletas no identifican a nadie: dos
-    // hermanos comparten apellido, y «Zambra» señalaría a los dos.
-    //
-    // Se cuenta por HIJO, no por pago. Contando pagos, un hijo con dos cobros
-    // hacía que su propio nombre pareciera compartido y «el de Sharik» dejaba
-    // de resolver — justo el caso que motivó todo esto.
-    const nombrePorHijo = new Map<string, string>();
-    for (const p of conNombre) nombrePorHijo.set(p.child_id ?? p.id, p.atleta!);
-
-    const frecuencia = new Map<string, number>();
-    for (const nombre of nombrePorHijo.values()) {
-        for (const parte of new Set(plano(nombre).split(' ').filter((w) => w.length >= 3))) {
-            frecuencia.set(parte, (frecuencia.get(parte) ?? 0) + 1);
-        }
-    }
-
-    const t = ` ${plano(texto)} `;
-    const señalados = conNombre.filter((p) =>
-        plano(p.atleta!).split(' ').some((w) =>
-            w.length >= 3 && frecuencia.get(w) === 1 && t.includes(` ${w} `),
-        ),
-    );
-
-    const ids = new Set(señalados.map((p) => p.child_id ?? p.id));
-    return opciones.filter((p) => ids.has(p.child_id ?? p.id));
+    const l = nombresDePila([texto], conNombre.map((p) => ({ clave: clave(p), nombre: p.atleta })));
+    if (l.dudoso || !l.nombradas.size) return [];
+    return opciones.filter((p) => p.atleta && l.nombradas.has(clave(p)));
 }
 
 /**
@@ -325,7 +383,8 @@ export function interpretarEleccion(textoOriginal: string, opciones: PagoPendien
     if (!t || !opciones.length) return { tipo: 'no_entendi' };
 
     const nombres = new Set(opciones.flatMap((p) => plano(String(p.atleta ?? '')).split(' ').filter(Boolean)));
-    const meses = leerMeses(texto, nombres);
+    // (D3) «pagué el 1 de noviembre»: «1 de noviembre» es una FECHA, no el cobro que elige.
+    const meses = leerMeses(texto.replace(new RegExp(`\\b\\d{1,2}\\s+de(l mes de)?\\s+(${MES_PALABRA})\\b`, 'gi'), ' '), nombres);
     const conMes = (ms: number[]) => opciones.filter((p) => {
         const m = mesDePago(p);
         return m !== null && ms.includes(m);
@@ -342,7 +401,9 @@ export function interpretarEleccion(textoOriginal: string, opciones: PagoPendien
         return { tipo: 'revision_escuela', valorDicho: monto, dicePagado, todoPagado: false, razon: razonEscrita(texto) };
     }
 
-    // 1. Un número explícito gana sobre todo lo demás: es lo que le pedimos.
+    // 1. Un número explícito es lo que le pedimos, pero (D3, auditoría 5) SOLO si es casi todo el mensaje
+    //    (`numerosElegidos`): una respuesta que nombra un mes nunca pasa por aquí, así que «es el de noviembre, lo
+    //    pagué el 1» la resuelve el paso 3 (manda el mes) y no la opción 1.
     const idx = numerosElegidos(t, opciones.length);
     if (idx.length) return { tipo: 'elegido', pagos: idx.map((i) => opciones[i]), motivo: 'numero' };
 
@@ -356,13 +417,28 @@ export function interpretarEleccion(textoOriginal: string, opciones: PagoPendien
         return { tipo: 'revision_escuela', valorDicho: null, dicePagado: [], todoPagado: true, razon: razonEscrita(texto) };
     }
 
+    // (Regla 3, auditoría 7) Solo eligen las respuestas AFIRMATIVAS claras (número, nombre de pila de un deportista de
+    // la lista, mes de la lista, «todos»). La negación y la incertidumbre no se interpretan: se vuelve a preguntar.
+    const nombrados = porAtleta(texto, opciones);
+    // «Ninguno», «ninguno de los dos» (D-A6): no es ninguna → a la escuela. Con un deportista o un mes al lado («ninguno,
+    // es de Juan») no es claro: se pregunta de nuevo.
+    if (NINGUNO_RE.test(t)) {
+        return nombrados.length || meses.positivos.length || meses.descartados.length ? { tipo: 'no_entendi' } : { tipo: 'cancelar', ninguno: true };
+    }
+    // La duda («no sé», «creo», «tal vez», «no me acuerdo»…) cae aquí también (`hayNegacionODuda`) y nunca es un «no» puro.
+    if (hayNegacionODuda(texto)) {
+        // «no», «no gracias», «no, espera»: un «no» suelto cancela (no aplica nada). Con un deportista o un mes al lado
+        // («ese no es de Sofía», «no es el de agosto») se vuelve a preguntar.
+        return t.split(' ').every((w) => SOLO_CANCELA.has(w)) ? { tipo: 'cancelar' } : { tipo: 'no_entendi' };
+    }
+
     // 3. Meses: «el de septiembre», «octubre», «agosto ya lo pagué».
     if (meses.positivos.length || meses.descartados.length) {
         const descartados = conMes(meses.descartados);
         const quedan = opciones.filter((p) => !descartados.includes(p));
         let señalados = conMes(meses.positivos).filter((p) => quedan.includes(p));
         // «El de Sharik de septiembre»: el nombre desempata el mes.
-        const delHijo = porAtleta(t, señalados);
+        const delHijo = porAtleta(texto, señalados);
         if (delHijo.length && delHijo.length < señalados.length) señalados = delHijo;
         const nota = dicePagado.length ? { dicePagado } : {};
 
@@ -378,32 +454,52 @@ export function interpretarEleccion(textoOriginal: string, opciones: PagoPendien
             if (!quedan.length) {
                 return { tipo: 'revision_escuela', valorDicho: null, dicePagado, todoPagado: true, razon: razonEscrita(texto) };
             }
-            // Queda uno: es ese (lo dijo él, no se infiere).
-            if (quedan.length === 1) return { tipo: 'elegido', pagos: quedan, motivo: 'descarte', ...nota };
+            // (Regla 3) Descartar no es elegir: aunque quede UNO, se le pregunta («¿Entonces a cuál…?» con ese).
             return { tipo: 'acotar', opciones: quedan, dicePagado, motivo: 'descarte' };
         }
         // Nombró un mes que no está entre las opciones: no se adivina.
         return { tipo: 'no_entendi' };
     }
 
-    // 4. «Los dos» / «todos». Va ANTES de la deuda porque «págalos todos, los
-    //    dos están pendientes» dice las dos cosas y manda la primera.
-    if (TODOS_RE.test(t)) return { tipo: 'elegido', pagos: [...opciones], motivo: 'todos' };
+    // 5. El deportista nombrado por su nombre de pila. Si ese hijo tiene varios cobros, se devuelven todos y el que
+    //    llama decide con el monto (acá no se sabe cuánta plata llegó).
+    // «Los dos» sin la cortesía («todo bien gracias»).
+    const diceTodos = TODOS_RE.test(t.replace(TODO_CORTESIA_RE, ' '));
+    // «Los dos, el de Juan y el de Sofía» nombra a TODOS: sigue siendo «todos». «Todo lo de Sofía» / «pagué completo el
+    // de Sofía» nombra a uno: es ese.
+    if (nombrados.length && !(diceTodos && new Set(nombrados).size === opciones.length)) {
+        return { tipo: 'elegido', pagos: nombrados, motivo: 'atleta' };
+    }
 
-    // 5. Nombró a un hijo. Si ese hijo tiene varios cobros, se devuelven todos y
-    //    el que llama decide con el monto — acá no se sabe cuánta plata llegó.
-    const porHijo = porAtleta(t, opciones);
-    if (porHijo.length) return { tipo: 'elegido', pagos: porHijo, motivo: 'atleta' };
+    // 6. «Los dos» / «todos». Va ANTES de la deuda porque «págalos todos, los dos están pendientes» dice las dos cosas
+    //    y manda la primera. (D-A6) Solo en lo que AFIRMA («los dos no, …» no es «los dos») y sin la cortesía
+    //    («todo bien gracias» no es «todos»).
+    if (diceTodos) return { tipo: 'elegido', pagos: [...opciones], motivo: 'todos' };
 
-    // 6. «El último», «el más reciente», «el de este mes» → el MÁS NUEVO. Va
+    // «El otro» sin haber negado a nadie: no se sabe cuál es «el otro». Se vuelve a preguntar (nunca cancela).
+    if (EL_OTRO_RE.test(t)) return { tipo: 'no_entendi' };
+
+    // 7. «El último», «el más reciente», «el de este mes» → el MÁS NUEVO. Va
     //    antes de la deuda: «el último pendiente» trae las dos palabras.
-    if (ULTIMO_RE.test(t)) return { tipo: 'elegido', pagos: [opciones[opciones.length - 1]], motivo: 'mas_reciente' };
+    //    (D2, auditoría 5) Por FECHA de vencimiento, no por la posición: las opciones pudieron guardarse en otro orden.
+    //    (D-A4, auditoría 6) Si el más nuevo (o el más viejo) EMPATA en fecha con otros (dos hermanos del mismo mes), no
+    //    lo decide el orden: se pregunta solo entre los empatados.
+    const porFecha = [...opciones].sort((a, b) => String(a.due_date ?? '9999').localeCompare(String(b.due_date ?? '9999')));
+    const empatadosCon = (x: PagoPendiente) => porFecha.filter((p) => String(p.due_date ?? '') === String(x.due_date ?? ''));
+    const unoOEmpate = (x: PagoPendiente, motivo: 'mas_reciente' | 'mas_antiguo'): Eleccion => {
+        const empate = empatadosCon(x);
+        if (empate.length <= 1) return { tipo: 'elegido', pagos: [x], motivo };
+        return empate.length < opciones.length
+            ? { tipo: 'acotar', opciones: empate, dicePagado: [], motivo: 'ambiguo' }
+            : { tipo: 'no_entendi' };
+    };
+    if (ULTIMO_RE.test(t)) return unoOEmpate(porFecha[porFecha.length - 1], 'mas_reciente');
 
-    // 7. «El pendiente», «la deuda», «lo atrasado», «el más viejo» → el MÁS
-    //    ANTIGUO. `opciones` viene del más viejo al más nuevo (due_date ascendente).
-    if (DEUDA_RE.test(t)) return { tipo: 'elegido', pagos: [opciones[0]], motivo: 'mas_antiguo' };
+    // 8. «El pendiente», «la deuda», «lo atrasado», «el más viejo» → el MÁS
+    //    ANTIGUO (el de vencimiento más viejo).
+    if (DEUDA_RE.test(t)) return unoOEmpate(porFecha[0], 'mas_antiguo');
 
-    // 8. Un «no» suelto solo cancela si no dijo nada más; si no, es ruido.
+    // 9. Un «no» suelto solo cancela si no dijo nada más; si no, es ruido.
     if (CANCELA_RE.test(t) && t.split(' ').length <= 4) return { tipo: 'cancelar' };
 
     return { tipo: 'no_entendi' };
@@ -439,7 +535,7 @@ export function resumenParaLaEscuela(
 /** Lo que se le dice a la familia al pasarle a la escuela la revisión del plan. */
 export const TEXTO_REVISION_ESCUELA =
     'Le paso esto a la escuela para que revise tu plan y tus pagos. Tu comprobante queda guardado ' +
-    'y no lo apliqué a ningún cobro todavía 🙏';
+    'y todavía no queda en ningún cobro 🙏';
 
 /**
  * Lo que queda debiendo después de aplicar el comprobante.

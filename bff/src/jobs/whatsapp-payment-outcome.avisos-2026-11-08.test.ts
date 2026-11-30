@@ -8,7 +8,7 @@
  *   (d) el rechazo dice el monto del COMPROBANTE, o ninguno;
  *   (e) sin opt-in, el pago o el abono se confirman por correo.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { baseVacia, supabaseFalso, lecturas, type BaseFalsa } from './base-falsa.test-helpers';
 
 const h = vi.hoisted(() => ({
@@ -59,12 +59,17 @@ import {
     runWhatsAppPaymentOutcome, desenlaceDelPago, montosDelAviso, textoDelDesenlace, fechaEnPalabras,
     plantillaDelDesenlace, separarAviso, conAviso, textoDelConcepto, datosCorreoRespaldo, claveCorreoRespaldo,
     debeRespaldarPorCorreo, permiteCorreoDeRespaldo, abonosAvisadosDelLote, VENTANA_ABONO_MS, datosDePlantilla,
+    avisoRetenidoVencido, HORAS_VENCE_AVISO_RETENIDO, MOTIVO_AVISO_RETENIDO_VENCIDO, conLecturaDeLaFila, reiniciarCursorDelLote, filtroDespuesDelCursor,
 } from './whatsapp-payment-outcome.job';
 
 const ESCUELA = 'eb3ebc77-4ea4-4992-96c8-3c8ec574578c';
 const TEL = '573001112233';
 const HORA = 3600_000;
-const ahora = Date.now();
+// (Auditoría 5 de pruebas: «bombas de tiempo» de 2027) Reloj FIJO para todo el archivo: con el reloj real, desde
+// 2027 `fechaEnPalabras` agrega el año («5 de noviembre de 2026») y la prueba (a) fallaba sin que nada cambiara.
+const ahora = Date.parse('2026-11-27T15:00:00Z');
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(ahora); });
+afterEach(() => { vi.useRealTimers(); });
 const hace = (ms: number) => new Date(ahora - ms).toISOString();
 const soloDigitos = (s: string) => s.replace(/[^\d]/g, '');
 
@@ -85,6 +90,8 @@ function escenario(pago: Record<string, any>, opts: { ventanaAbierta?: boolean; 
             receipt_amount_confirmed: null, receipt_amount_confirmed_at: null, ...pago,
         }],
         school_whatsapp_integrations: [{ id: 'int1', school_id: ESCUELA, status: 'active' }],
+        // (2026-11-27) Interruptor único: sin asistente encendido no se avisa nada.
+        whatsapp_settings: [{ integration_id: 'int1', ai_enabled: true, business_hours: null }],
         whatsapp_conversations: [{
             id: 'conv1', integration_id: 'int1', contact_wa_id: TEL, parent_id: null,
             last_inbound_at: opts.ventanaAbierta === false ? hace(72 * HORA) : hace(2 * HORA),
@@ -329,6 +336,22 @@ describe('(d) el rechazo dice el monto del comprobante', () => {
         await runWhatsAppPaymentOutcome();
         expect(soloDigitos(h.plantillas[0].datos.monto)).toBe('117750');
     });
+
+    it('(base v3) el cobro rechazado ya no guarda ocr_*: el monto sale de pregunta_ocr de la fila', async () => {
+        usar(escenario({ ...RECHAZO, ocr_amount: null, ocr_reference: null }, {
+            fila: { pregunta_ocr: { sha: 'abc', ocr: { amount: 117750, reference: 'M777' } } },
+        }));
+        await runWhatsAppPaymentOutcome();
+        expect(soloDigitos(h.textos[0].texto.match(/comprobante de \*([^*]+)\*/)![1])).toBe('117750');
+    });
+
+    it('conLecturaDeLaFila: solo en un rechazo y solo lo que falta', () => {
+        const fila = { ocr: { amount: 117750, reference: 'M777' } };
+        expect(conLecturaDeLaFila({ ocr_amount: null, ocr_reference: null }, 'rejected', fila)).toEqual({ ocr_amount: 117750, ocr_reference: 'M777' });
+        expect(conLecturaDeLaFila({ ocr_amount: 90000, ocr_reference: 'X' }, 'rejected', fila)).toEqual({ ocr_amount: 90000, ocr_reference: 'X' });
+        expect(conLecturaDeLaFila({ ocr_amount: null }, 'paid', fila)).toEqual({ ocr_amount: null });
+        expect(conLecturaDeLaFila({ ocr_amount: null, ocr_reference: null }, 'rejected', null)).toEqual({ ocr_amount: null, ocr_reference: null });
+    });
 });
 
 // ─── (e) Respaldo por correo ─────────────────────────────────────────────────
@@ -415,5 +438,295 @@ describe('utilidades', () => {
         await runWhatsAppPaymentOutcome();
         expect(lecturas(h.base, 'payments')).toBe(1);
         expect(h.textos).toHaveLength(0);
+    });
+});
+
+// ─── (f) Interruptor único y horario (2026-11-27) ───────────────────────────
+// B-1: el interruptor calla SOLO WhatsApp. El correo de respaldo (pago o abono aprobado a mano, con correo del
+// acudiente) sigue su lógica de siempre. Lo que no tiene correo posible queda retenido (sin marcar) y vence (I-5).
+
+describe('(f) con el asistente apagado no sale nada por WhatsApp; el correo de respaldo sí', () => {
+    it('ai_enabled=false, pago aprobado a mano: ni texto ni plantilla; SÍ el correo; la fila queda avisada por correo', async () => {
+        const base = escenario({ status: 'paid' });
+        base.tablas.whatsapp_settings[0].ai_enabled = false;
+        usar(base);
+
+        const r = await runWhatsAppPaymentOutcome();
+        expect(r.avisados).toBe(1);
+        expect(h.textos).toHaveLength(0);
+        expect(h.plantillas).toHaveLength(0);
+        expect(h.correos).toHaveLength(1);
+        expect(h.correos[0].destinos).toEqual(['carolina@ejemplo.co']);
+        expect(fila().outcome_notified_at).not.toBeNull();
+        expect(fila().error_message).toMatch(/^aviso_por_correo: /);
+
+        // Al prender el bot no se repite: ya quedó avisado por correo.
+        base.tablas.whatsapp_settings[0].ai_enabled = true;
+        const r2 = await runWhatsAppPaymentOutcome();
+        expect(r2.avisados).toBe(0);
+        expect(h.textos).toHaveLength(0);
+    });
+
+    it('pago aprobado por la regla automática (sin correo de respaldo): nada sale, la fila NO se marca; al prender, sale', async () => {
+        const base = escenario({ status: 'paid', approved_by: null });
+        base.tablas.whatsapp_settings[0].ai_enabled = false;
+        usar(base);
+        const r = await runWhatsAppPaymentOutcome();
+        expect(r.avisados).toBe(0);
+        expect(h.textos).toHaveLength(0);
+        expect(h.plantillas).toHaveLength(0);
+        expect(h.correos).toHaveLength(0);
+        expect(fila().outcome_notified_at).toBeNull();
+        expect(fila().error_message).toBeNull();
+
+        base.tablas.whatsapp_settings[0].ai_enabled = true;
+        const r2 = await runWhatsAppPaymentOutcome();
+        expect(r2.avisados).toBe(1);
+        expect(h.textos).toHaveLength(1);
+    });
+
+    it('sin fila de ajustes (asistente nunca configurado) = WhatsApp apagado, pero el correo sale', async () => {
+        const base = escenario({ status: 'paid' });
+        base.tablas.whatsapp_settings = [];
+        usar(base);
+        await runWhatsAppPaymentOutcome();
+        expect(h.textos).toHaveLength(0);
+        expect(h.plantillas).toHaveLength(0);
+        expect(h.correos).toHaveLength(1);
+    });
+
+    it('integración con status distinto de active: ni texto ni plantilla (ventana cerrada); el correo sí', async () => {
+        const base = escenario({ status: 'paid' }, { ventanaAbierta: false });
+        base.tablas.school_whatsapp_integrations[0].status = 'disconnected';
+        usar(base);
+        await runWhatsAppPaymentOutcome();
+        expect(h.textos).toHaveLength(0);
+        expect(h.plantillas).toHaveLength(0);
+        expect(h.correos).toHaveLength(1);
+    });
+
+    it('rechazo con el asistente apagado: no hay correo de respaldo del rechazo → retenido sin marcar', async () => {
+        const base = escenario({ status: 'pending', receipt_rejected_at: hace(1 * HORA), rejection_reason: 'ilegible' });
+        base.tablas.whatsapp_settings[0].ai_enabled = false;
+        usar(base);
+        await runWhatsAppPaymentOutcome();
+        expect(h.textos).toHaveLength(0);
+        expect(h.correos).toHaveLength(0);
+        expect(fila().outcome_notified_at).toBeNull();
+    });
+
+    it('abono aprobado a mano con el asistente apagado: sin texto; el abono se confirma por correo', async () => {
+        const base = escenario({ status: 'partial', amount_paid: 50000, ocr_amount: 50000 });
+        base.tablas.whatsapp_settings[0].ai_enabled = false;
+        usar(base);
+        await runWhatsAppPaymentOutcome();
+        expect(h.textos).toHaveLength(0);
+        expect(h.correos).toHaveLength(1);
+        expect(fila().error_message).toBe('aviso_abono:50000:correo (bot_apagado)');
+        // La fila del abono sigue abierta para el pago completo.
+        expect(fila().outcome_notified_at).toBeNull();
+    });
+});
+
+describe('(f·bis) I-5: lo retenido por el asistente apagado vence y no sale al prender', () => {
+    it('más de HORAS_VENCE_AVISO_RETENIDO desde la aprobación: se cierra «no entregado» y al prender no sale', async () => {
+        const base = escenario({ status: 'paid', approved_by: null, approved_at: hace((HORAS_VENCE_AVISO_RETENIDO + 1) * HORA) },
+            { fila: { created_at: hace((HORAS_VENCE_AVISO_RETENIDO + 5) * HORA) } });
+        base.tablas.whatsapp_settings[0].ai_enabled = false;
+        usar(base);
+        await runWhatsAppPaymentOutcome();
+        expect(h.textos).toHaveLength(0);
+        expect(h.correos).toHaveLength(0);
+        expect(fila().outcome_notified_at).not.toBeNull();
+        expect(fila().error_message).toBe(`aviso_no_entregado: ${MOTIVO_AVISO_RETENIDO_VENCIDO}`);
+
+        base.tablas.whatsapp_settings[0].ai_enabled = true;
+        const r = await runWhatsAppPaymentOutcome();
+        expect(r.avisados).toBe(0);
+        expect(h.textos).toHaveLength(0);
+        expect(h.plantillas).toHaveLength(0);
+    });
+
+    it('avisoRetenidoVencido: cuenta desde el desenlace (rechazo o aprobación), y si no, desde la fila', () => {
+        const t = Date.parse('2026-12-10T12:00:00Z');
+        const h73 = new Date(t - 73 * HORA).toISOString();
+        const h71 = new Date(t - 71 * HORA).toISOString();
+        expect(avisoRetenidoVencido({ approved_at: h73 }, 'paid', h71, t)).toBe(true);
+        expect(avisoRetenidoVencido({ approved_at: h71 }, 'paid', h73, t)).toBe(false);
+        expect(avisoRetenidoVencido({ receipt_rejected_at: h73, approved_at: h71 }, 'rejected', h71, t)).toBe(true);
+        expect(avisoRetenidoVencido({}, 'paid', h73, t)).toBe(true);
+        expect(avisoRetenidoVencido({}, 'paid', null, t)).toBe(false);
+    });
+
+    it('caché por corrida: tres filas de la misma integración leen interruptor e integración UNA vez', async () => {
+        const base = escenario({ status: 'paid', approved_by: null });
+        base.tablas.whatsapp_settings[0].ai_enabled = false;
+        base.tablas.whatsapp_inbound_queue.push(
+            { ...base.tablas.whatsapp_inbound_queue[0], id: 'q2', result_ref_id: 'pay2', created_at: hace(4 * HORA) },
+            { ...base.tablas.whatsapp_inbound_queue[0], id: 'q3', result_ref_id: 'pay3', created_at: hace(3 * HORA) },
+        );
+        base.tablas.payments.push({ ...base.tablas.payments[0], id: 'pay2' }, { ...base.tablas.payments[0], id: 'pay3' });
+        usar(base);
+        await runWhatsAppPaymentOutcome();
+        expect(lecturas(h.base, 'whatsapp_settings')).toBe(1);
+        expect(lecturas(h.base, 'school_whatsapp_integrations')).toBe(1);
+    });
+});
+
+describe('(g) R04: los avisos automáticos de pago salen solo en el horario de la escuela', () => {
+    // Reloj fijo (F1): con el reloj real el rango 00:00–23:59 fallaba entre las 23:59 y las 23:59:59 de Bogotá.
+    // 20:00 UTC = 15:00 en Bogotá, el mismo día (en Bogotá) que `ahora`.
+    beforeEach(() => {
+        const diaBogota = new Date(ahora - 5 * HORA).toISOString().slice(0, 10);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date(`${diaBogota}T20:00:00Z`));
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('fuera de business_hours: se encola (no sale ni se marca)', async () => {
+        const base = escenario({ status: 'paid' });
+        // Un horario que nunca está abierto: un día con apertura = cierre.
+        base.tablas.whatsapp_settings[0].business_hours = { tz: 'America/Bogota', dias: { '0': ['00:00', '00:00'] } };
+        usar(base);
+        await runWhatsAppPaymentOutcome();
+        expect(h.textos).toHaveLength(0);
+        expect(fila().outcome_notified_at).toBeNull();
+    });
+
+    it('dentro de business_hours (todo el día, todos los días): sale', async () => {
+        const base = escenario({ status: 'paid' });
+        const todoElDia = Object.fromEntries(Array.from({ length: 7 }, (_, d) => [String(d), ['00:00', '23:59']]));
+        base.tablas.whatsapp_settings[0].business_hours = { tz: 'America/Bogota', dias: todoElDia };
+        usar(base);
+        await runWhatsAppPaymentOutcome();
+        expect(h.textos).toHaveLength(1);
+    });
+
+    it('a las 23:59:30 de Bogotá el rango 00:00–23:59 ya cerró: el aviso espera (con el reloj real, la prueba fallaba aquí)', async () => {
+        vi.setSystemTime(new Date('2026-11-28T04:59:30Z'));
+        const base = escenario({ status: 'paid' });
+        const todoElDia = Object.fromEntries(Array.from({ length: 7 }, (_, d) => [String(d), ['00:00', '23:59']]));
+        base.tablas.whatsapp_settings[0].business_hours = { tz: 'America/Bogota', dias: todoElDia };
+        usar(base);
+        await runWhatsAppPaymentOutcome();
+        expect(h.textos).toHaveLength(0);
+        expect(fila().outcome_notified_at).toBeNull();
+    });
+});
+
+describe('(h) el aviso de un abono dice «abono», nunca «pagado»', () => {
+    it('partial → «abono» y el saldo; nunca «confirmó tu pago»', async () => {
+        usar(escenario({ status: 'partial', amount_paid: 50000, ocr_amount: 50000 }));
+        await runWhatsAppPaymentOutcome();
+        expect(h.textos[0].texto).toMatch(/abono/);
+        expect(h.textos[0].texto).not.toMatch(/confirm[oó] tu pago|pagado/i);
+    });
+});
+
+describe('(i) fila cerrada por la base como abono (20261127130504): el desenlace se avisa como ABONO', () => {
+    it('error_message «cerrado_escuela: resuelto_auto — …abono (partial: …)» y status ignored → texto de abono, nunca «confirmó tu pago»', async () => {
+        usar(escenario({ status: 'partial', amount_paid: 50000, ocr_amount: 50000 }, {
+            fila: {
+                status: 'ignored',
+                error_message: 'cerrado_escuela: resuelto_auto — el comprobante se aprobó como abono (partial: Mensualidad noviembre 2026; saldo $ 95.000) | ',
+            },
+        }));
+        const r = await runWhatsAppPaymentOutcome();
+        expect(r.avisados).toBe(1);
+        expect(h.textos[0].texto).toMatch(/abono/);
+        expect(h.textos[0].texto).not.toMatch(/confirm[oó] tu pago|pagado/i);
+        // La marca del cierre de la escuela se conserva; el abono queda anotado detrás.
+        expect(fila().error_message).toMatch(/^cerrado_escuela: resuelto_auto — .*\| aviso_abono:50000:texto$/);
+        expect(fila().outcome_notified_at).toBeNull();
+    });
+});
+
+describe('(j) filas que el job NO reprocesa', () => {
+    it('con outcome_notified_at ya puesto: ni se lee el pago ni sale nada', async () => {
+        usar(escenario({ status: 'paid' }, { fila: { outcome_notified_at: hace(1 * HORA) } }));
+        const r = await runWhatsAppPaymentOutcome();
+        expect(r.avisados).toBe(0);
+        expect(h.textos).toHaveLength(0);
+        expect(h.plantillas).toHaveLength(0);
+        expect(h.correos).toHaveLength(0);
+    });
+
+    it('cerrada a mano por la escuela (`cerrado_escuela:` que no es resuelto_auto): no se avisa; se marca una vez y no vuelve', async () => {
+        usar(escenario({ status: 'paid' }, {
+            fila: { status: 'ignored', error_message: 'cerrado_escuela: comprobante movido por la escuela a un cobro de otra familia' },
+        }));
+        const r = await runWhatsAppPaymentOutcome();
+        expect(r.avisados).toBe(0);
+        expect(h.textos).toHaveLength(0);
+        expect(h.correos).toHaveLength(0);
+        expect(fila().outcome_notified_at).not.toBeNull();
+        expect(fila().error_message).toBe('cerrado_escuela: comprobante movido por la escuela a un cobro de otra familia');
+        const r2 = await runWhatsAppPaymentOutcome();
+        expect(r2.avisados).toBe(0);
+        expect(h.textos).toHaveLength(0);
+    });
+});
+
+// ─── (D8, auditoría 5) El lote: cobros anulados y filas en revisión que tapaban las nuevas ──────────────────────
+
+describe('(D8) lote del aviso de pago', () => {
+    it('cobro ANULADO → la fila se marca una vez (sin mensaje) y deja de ocupar el lote', async () => {
+        reiniciarCursorDelLote();
+        usar(escenario({ status: 'cancelled' }));
+        await runWhatsAppPaymentOutcome();
+        expect(h.textos).toEqual([]);
+        expect(h.plantillas).toEqual([]);
+        expect(fila().outcome_notified_at).toBeTruthy();
+        expect(String(fila().error_message)).toContain('el cobro se anuló');
+    });
+
+    it('100+ filas EN REVISIÓN más viejas no tapan el aviso de un pago nuevo (la vuelta siguiente sigue después)', async () => {
+        reiniciarCursorDelLote();
+        const base = escenario({ status: 'paid' }, { fila: { id: 'q-nueva', result_ref_id: 'pay1', created_at: hace(1 * HORA) } });
+        for (let i = 0; i < 100; i++) {
+            base.tablas.whatsapp_inbound_queue.push({
+                id: `q-rev-${i}`, integration_id: 'int1', school_id: ESCUELA, wa_phone_number: TEL,
+                result_type: 'payment_receipt', result_ref_id: `rev-${i}`, message_type: 'image',
+                error_message: null, outcome_notified_at: null, created_at: hace((200 - i) * HORA),
+            });
+            base.tablas.payments.push({ ...base.tablas.payments[0], id: `rev-${i}`, status: 'awaiting_approval', approved_at: null });
+        }
+        usar(base);
+        await runWhatsAppPaymentOutcome();
+        // Primera vuelta: el lote (100) son solo las de revisión; nada que avisar.
+        expect(h.textos.length + h.plantillas.length).toBe(0);
+        await runWhatsAppPaymentOutcome();
+        // Segunda vuelta: sigue después de la última leída y avisa el pago nuevo.
+        expect(h.textos.length + h.plantillas.length).toBe(1);
+        expect(base.tablas.whatsapp_inbound_queue.find((f: any) => f.id === 'q-nueva').outcome_notified_at).toBeTruthy();
+        reiniciarCursorDelLote();
+    });
+
+    it('(D-A9, auditoría 6) lote lleno con filas del MISMO created_at que la última: las que no entraron no se saltan', async () => {
+        reiniciarCursorDelLote();
+        const mismo = hace(5 * HORA);
+        // 101 filas con el MISMO created_at (inserts de una misma transacción): 100 en revisión y la del pago aprobado,
+        // que por id queda DESPUÉS de la fila 100 del lote.
+        const base = escenario({ status: 'paid' }, { fila: { id: 'q-zz-nueva', result_ref_id: 'pay1', created_at: mismo } });
+        for (let i = 0; i < 100; i++) {
+            base.tablas.whatsapp_inbound_queue.push({
+                id: `q-rev-${String(i).padStart(3, '0')}`, integration_id: 'int1', school_id: ESCUELA, wa_phone_number: TEL,
+                result_type: 'payment_receipt', result_ref_id: `rev-${i}`, message_type: 'image',
+                error_message: null, outcome_notified_at: null, created_at: mismo,
+            });
+            base.tablas.payments.push({ ...base.tablas.payments[0], id: `rev-${i}`, status: 'awaiting_approval', approved_at: null });
+        }
+        usar(base);
+        await runWhatsAppPaymentOutcome();
+        expect(h.textos.length + h.plantillas.length).toBe(0);
+        await runWhatsAppPaymentOutcome();
+        expect(h.textos.length + h.plantillas.length).toBe(1);
+        expect(base.tablas.whatsapp_inbound_queue.find((f: any) => f.id === 'q-zz-nueva').outcome_notified_at).toBeTruthy();
+        reiniciarCursorDelLote();
+    });
+
+    it('(D-A9) filtroDespuesDelCursor: created_at mayor, o igual y id mayor (valores entre comillas)', () => {
+        expect(filtroDespuesDelCursor({ createdAt: '2026-11-27T10:00:00.5+00:00', id: 'abc' }))
+            .toBe('created_at.gt."2026-11-27T10:00:00.5+00:00",and(created_at.eq."2026-11-27T10:00:00.5+00:00",id.gt."abc")');
     });
 });

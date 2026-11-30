@@ -213,11 +213,10 @@ describe('decidirRecuperacion', () => {
         expect(d).toMatchObject({ decision: 'en_revision', pago: { id: 'b' } });
     });
 
-    it('mismo monto y MISMO deportista → el más antiguo (la regla del worker, bug 3 del 2026-10-13)', () => {
+    it('(2026-11-27) mismo monto y MISMO deportista → al buzón (nunca «el más antiguo» en silencio)', () => {
         const sep = { ...PEND('sep', 180000), due_date: '2026-09-05' };
         const d = decidirRecuperacion({ ...base, pendientes: [PEND('oct', 180000), sep] });
-        expect(d).toMatchObject({ decision: 'en_revision', pago: { id: 'sep' } });
-        expect(d.motivo).toContain('el cobro más antiguo');
+        expect(d.decision).toBe('varios_cobros');
     });
 
     it('mismo monto y deportistas DISTINTOS → al buzón, no se adivina', () => {
@@ -225,10 +224,18 @@ describe('decidirRecuperacion', () => {
         expect(d.decision).toBe('varios_cobros');
     });
 
-    it('ya registrado a mano por ese monto y sin pendiente igual → ya_registrado, sin cobro', () => {
+    // (D6, auditoría 5) Antes: ya_registrado. Mismo monto y fecha no prueba que sea el MISMO pago: al buzón (acción).
+    it('(D6) pagado a mano por ese monto, sin la misma referencia y sin pendiente igual → al buzón (varios_cobros), sin cobro', () => {
         const d = decidirRecuperacion({ ...base, pagadosQueCubren: [REG({})], pendientes: [PEND('nov', 90000)] });
-        expect(d.decision).toBe('ya_registrado');
+        expect(d.decision).toBe('varios_cobros');
+        expect(d.motivo).toContain('pago NUEVO');
         expect(d.pago).toBeUndefined();
+        expect(d.pagoRegistradoId).toBe('paid-1');
+    });
+
+    it('(D6) el pago registrado tiene la MISMA referencia → ya_registrado', () => {
+        const d = decidirRecuperacion({ ...base, pagadosQueCubren: [REG({ ocr_reference: OCR.reference })], pendientes: [PEND('nov', 90000)] });
+        expect(d.decision).toBe('ya_registrado');
         expect(d.pagoRegistradoId).toBe('paid-1');
     });
 
@@ -350,7 +357,9 @@ describe('recuperarFilaDeCola', () => {
         expect(r.decision).toBe('en_revision');
         expect(r.aviso).toBe('avisado');
         expect(enviar).toHaveBeenCalledTimes(1);
-        expect(String(enviar.mock.calls[0][2])).toMatch(/quedó aplicado a \*.*\*.*revisando/s);
+        // (H7, 2026-11-27) «en revisión con», nunca «quedó aplicado».
+        expect(String(enviar.mock.calls[0][2])).toMatch(/Quedó en revisión con \*.*\*.*revisando/s);
+        expect(String(enviar.mock.calls[0][2])).not.toMatch(/quedó aplicado|apliqu/i);
         expect(rpcs).toContain('wa_record_outbound_message');
         expect(evaluar).not.toHaveBeenCalled();
         expect(correo).not.toHaveBeenCalled();
@@ -380,11 +389,12 @@ describe('recuperarFilaDeCola', () => {
         expect(enviar).not.toHaveBeenCalled();
     });
 
-    it('ya registrado a mano: no toca ningún cobro y la fila queda con el pago que lo cubre', async () => {
+    it('(D6) pagado a mano por ese monto (sin la misma referencia): no toca ningún cobro, va al buzón con el pago que lo cubría', async () => {
         state.pendientes = [];
         state.registrados = [{ id: 'paid-1', amount: 180000, amount_paid: 180000, status: 'paid', payment_date: '2026-10-04', updated_at: null, concept: 'Oct' }];
         const r = await recuperarFilaDeCola({ ...FILA }, WA, { aplicar: true, ocrFn });
-        expect(r.decision).toBe('ya_registrado');
+        expect(r.decision).toBe('varios_cobros');
+        expect(updatesDe('whatsapp_inbound_queue').at(-1)!.values).toMatchObject({ result_type: 'escalated' });
         expect(updatesDe('payments')).toEqual([]);
         expect(updatesDe('whatsapp_inbound_queue').at(-1)!.values).toMatchObject({ status: 'ignored', result_ref_id: 'paid-1' });
     });
@@ -451,7 +461,8 @@ describe('importarAdjunto', () => {
         state.registrados = [{ id: 'paid-sep', amount: 180000, amount_paid: 180000, status: 'paid', payment_date: '2026-09-05', updated_at: null, concept: 'Sep' }];
         extraer.mockImplementation(() => Promise.resolve({ ...OCR, date: '2026-09-05' }));
         const r = await importarAdjunto(ADJ);
-        expect(r.decision).toBe('ya_registrado');
+        // (D6) Sin la misma referencia, no se da por registrado: lo decide una persona.
+        expect(r.decision).toBe('varios_cobros');
         expect(updatesDe('payments')).toEqual([]);
     });
 });
@@ -473,10 +484,18 @@ describe('monto: abono, menor de la cuenta y mayor', () => {
         expect(d.decision).toBe('monto_distinto');
         expect(d.pago).toBeUndefined();
     });
-    it('MAYOR → se toma el pago y lo de más queda como saldo a favor (decisión 2026-10-13)', () => {
+    // (H1/H7, 2026-11-27) INVERTIDO: ya no se promete «saldo a favor»; un sobrante pequeño queda en revisión y la
+    // escuela revisa la diferencia. Uno de la mitad del cobro o más (Monster: $205.000 sobre $85.000) va al buzón.
+    it('MAYOR por poco → en revisión, la escuela revisa la diferencia (sin prometer saldo a favor)', () => {
         const d = decidirPorMonto(p, 210000, [p], 'x');
         expect(d).toMatchObject({ decision: 'en_revision', pago: { id: 'oct' }, excedente: 30000 });
-        expect(d.motivo).toContain('saldo a favor');
+        expect(d.motivo).toContain('la escuela revisa la diferencia');
+        expect(d.motivo).not.toMatch(/quedan como saldo a favor/);
+    });
+    it('MAYOR por la mitad del cobro o más → al buzón, no se estampa', () => {
+        const d = decidirPorMonto(p, 360000, [p], 'x');
+        expect(d.decision).toBe('monto_distinto');
+        expect(d.pago).toBeUndefined();
     });
     it('MAYOR que suma justo todos los pendientes sin poder repartir → decide la escuela', () => {
         const otro = PEND('nov', 90000);
@@ -548,7 +567,8 @@ describe('familia sin cuenta: cobros por la ficha', () => {
         const familia = { tipo: 'sin_cuenta', childIds: ['child-9'] } as const;
         expect(decidirRecuperacion({ ...base, familia, pendientes: [PEND('a', 180000)] }).decision).toBe('en_revision');
         expect(decidirRecuperacion({ ...base, familia, pendientes: [PEND('a', 180000), { ...PEND('b', 180000), child_id: 'child-2' }] }).decision).toBe('varios_cobros');
-        expect(decidirRecuperacion({ ...base, familia, pagadosQueCubren: [REG({})], pendientes: [] }).decision).toBe('ya_registrado');
+        expect(decidirRecuperacion({ ...base, familia, pagadosQueCubren: [REG({ ocr_reference: OCR.reference })], pendientes: [] }).decision).toBe('ya_registrado');
+        expect(decidirRecuperacion({ ...base, familia, pagadosQueCubren: [REG({})], pendientes: [] }).decision).toBe('varios_cobros');
     });
     it('sin fichas → al buzón como antes', () => {
         expect(decidirRecuperacion({ ...base, familia: { tipo: 'sin_cuenta' }, pendientes: [PEND('a', 180000)] }).decision).toBe('familia_sin_cuenta');

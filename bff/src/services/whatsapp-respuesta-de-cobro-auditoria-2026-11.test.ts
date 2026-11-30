@@ -175,7 +175,7 @@ describe('R11 · reclamo o corrección del cliente tras el resultado', () => {
     };
 
     it('tras «Listo: comprobante… para octubre», «El 3 de octubre hicimos pago de octubre. Ahora estoy pagando noviembre» → la fila pasa a ACCIÓN con su texto; el cobro no se toca', async () => {
-        resultado('resultado_comprobante', 'Listo: comprobante de *$180.000* de *Martina* para *octubre*. La escuela lo confirma.', 3);
+        resultado('resultado_comprobante', 'Recibí tu comprobante de *$180.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *octubre* de *Martina*; si es de otro mes, concepto o persona, escríbemelo.', 3);
         h.state.cerradas = [{ id: 'q-9', status: 'done', result_type: 'payment_receipt', result_ref_id: 'p-oct', error_message: null }];
         expect(await contestar('El 3 de octubre hicimos pago de octubre. Ahora estoy pagando noviembre')).toBe(true);
 
@@ -191,7 +191,7 @@ describe('R11 · reclamo o corrección del cliente tras el resultado', () => {
     });
 
     it('«Este fue octubre» tras el mismo resultado → también queda en acción', async () => {
-        resultado('resultado_comprobante', 'Listo: comprobante de *$180.000* de *Martina* para *noviembre*. La escuela lo confirma.', 5);
+        resultado('resultado_comprobante', 'Recibí tu comprobante de *$180.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *noviembre* de *Martina*; si es de otro mes, concepto o persona, escríbemelo.', 5);
         h.state.cerradas = [{ id: 'q-9', status: 'done', result_type: 'payment_receipt', result_ref_id: 'p-nov', error_message: null }];
         expect(await contestar('Este fue octubre')).toBe(true);
         expect(h.state.cerradas[0].error_message).toMatch(/^reclamo_del_cliente: la familia corrige el mes o el concepto \(dice octubre\)/);
@@ -229,7 +229,7 @@ describe('R11 · reclamo o corrección del cliente tras el resultado', () => {
     });
 
     it('«Muchas gracias» o una pregunta de otra cosa NO es un reclamo: no lee la base ni consume el turno', async () => {
-        resultado('resultado_comprobante', 'Listo: comprobante de *$180.000* de *Martina* para *octubre*. La escuela lo confirma.', 3);
+        resultado('resultado_comprobante', 'Recibí tu comprobante de *$180.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *octubre* de *Martina*; si es de otro mes, concepto o persona, escríbemelo.', 3);
         h.state.cerradas = [{ id: 'q-9', status: 'done', result_type: 'payment_receipt', error_message: null }];
         expect(await contestar('Muchas gracias')).toBe(false);
         expect(await contestar('¿El sábado hay clase?')).toBe(false);
@@ -245,7 +245,7 @@ describe('R11 · reclamo o corrección del cliente tras el resultado', () => {
     });
 
     it('una fila que la escuela ya cerró no se reabre', async () => {
-        resultado('resultado_comprobante', 'Listo: comprobante de *$180.000* de *Martina* para *octubre*. La escuela lo confirma.', 3);
+        resultado('resultado_comprobante', 'Recibí tu comprobante de *$180.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *octubre* de *Martina*; si es de otro mes, concepto o persona, escríbemelo.', 3);
         h.state.cerradas = [{ id: 'q-9', status: 'ignored', result_type: 'escalated', error_message: 'cerrado_escuela: resuelto — ya está (por admin-a) | x' }];
         expect(await contestar('Ahora estoy pagando noviembre')).toBe(false);
         expect(h.state.updates).toHaveLength(0);

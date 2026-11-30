@@ -13,6 +13,10 @@ import {
     normalizeDestination,
     maskedDestinationSuffix,
     destinationMatchesRegistered,
+    normalizeReference,
+    formasGuardadasDeReferencia,
+    mismaReferencia,
+    evaluarEvidenciaAutoAprobacion,
 } from './receipt-verdict';
 
 const BESSER_DAVIVIENDA = normalizeDestination('478170006942')!;
@@ -229,5 +233,39 @@ describe('celular con indicativo (Monster 2026-10-30)', () => {
     it('12 dígitos seguidos que empiezan por 573 pueden ser una cuenta: no se tocan', () => {
         expect(normalizeDestination('573194505150')).toBe('573194505150');
         expect(normalizeDestination('+57 601 234 5678')).toBe('+576012345678');
+    });
+});
+
+describe('(auditoría 7 / base v7) referencia normalizada igual que el libro (_libro_ref)', () => {
+    it('solo letras y dígitos ASCII, en mayúsculas; menos de 6 = sin referencia', () => {
+        expect(normalizeReference('A71.REF/445-566')).toBe('A71REF445566');
+        expect(normalizeReference(' m09 743-655 ')).toBe('M09743655');
+        expect(normalizeReference('#12.345/6')).toBe('123456');
+        expect(normalizeReference('ñ1234é5')).toBeNull();          // las letras con tilde salen: quedan 5
+        expect(normalizeReference('ñ1234é56')).toBe('123456');
+        expect(normalizeReference('AB-12')).toBeNull();
+        expect(normalizeReference('ABC123')).toBe('ABC123');
+        expect(normalizeReference('')).toBeNull();
+        expect(normalizeReference(null)).toBeNull();
+    });
+
+    it('formasGuardadasDeReferencia: la del libro y la vieja (para comparar contra la norm YA guardada); vacía sin referencia', () => {
+        expect(formasGuardadasDeReferencia('A71.REF/445-566')).toEqual(['A71REF445566', 'A71.REF/445566']);
+        expect(formasGuardadasDeReferencia('M 0974-3655')).toEqual(['M09743655']);
+        expect(formasGuardadasDeReferencia('AB-1')).toEqual([]);
+        expect(formasGuardadasDeReferencia(null)).toEqual([]);
+    });
+
+    it('mismaReferencia: las dos presentes y normalizadas; sin referencia nunca es «la misma»', () => {
+        expect(mismaReferencia('A71.REF/445-566', 'a71 ref 445566')).toBe(true);
+        expect(mismaReferencia('12345', '54321')).toBe(false);
+        expect(mismaReferencia(null, null)).toBe(false);
+        expect(mismaReferencia('ABC123', 'ABC124')).toBe(false);
+    });
+
+    it('el segundo lector: dos referencias cortas (sin referencia) no cuentan como coincidentes', () => {
+        const o = (reference: string) => ({ amount: 100000, reference, isReceipt: true, isTransactionList: false, missingFields: [] } as any);
+        const ev = evaluarEvidenciaAutoAprobacion(o('12345'), o('99999'), { today: '2026-11-30', expectedAmount: 100000 } as any, '10:00');
+        expect(ev.faltas).toContain('referencia_no_coincide');
     });
 });

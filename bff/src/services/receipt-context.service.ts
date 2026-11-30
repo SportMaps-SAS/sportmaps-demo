@@ -8,7 +8,7 @@
  */
 
 import { supabase } from '../config/supabase';
-import { normalizeDestination, type VerdictContext } from './receipt-verdict';
+import { normalizeDestination, formasGuardadasDeReferencia, type VerdictContext } from './receipt-verdict';
 import { categoriaDeCobro, cuentaAplicaA, parseCuentasDePago, type CategoriaCobro } from './payment-accounts';
 
 /** Hoy en Bogotá como ISO yyyy-mm-dd (en-CA formatea así). */
@@ -23,6 +23,11 @@ function todayIsoBogota(): string {
 
 export interface BuildContextArgs {
     referenceNorm: string | null;
+    /**
+     * (Auditoría 7) La referencia CRUDA, si se tiene: con ella el dedup busca también la forma con que la guardó la
+     * normalización vieja (`formasGuardadasDeReferencia`). Sin ella, solo `referenceNorm`.
+     */
+    reference?: string | null;
     imageSha256: string | null;
     expectedAmount?: number | null;
     /** En el flujo de update: el pago que se está editando, para excluirlo del dedup. */
@@ -158,8 +163,10 @@ export async function buildVerdictContext(
     //    insertar, así que no perdemos cobertura de dedup.
     let referenceAlreadyUsed = false;
     if (args.referenceNorm) {
+        // Ambos lados normalizados: lo nuevo con la regla del libro y lo guardado en cualquiera de sus formas.
+        const formas = [...new Set([args.referenceNorm, ...formasGuardadasDeReferencia(args.reference ?? null)])];
         referenceAlreadyUsed = await existsPayment(schoolId, args.paymentId, (q) =>
-            q.eq('receipt_reference_norm', args.referenceNorm),
+            q.in('receipt_reference_norm', formas),
         );
     }
 

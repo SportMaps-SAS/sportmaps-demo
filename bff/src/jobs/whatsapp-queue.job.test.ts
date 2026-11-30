@@ -88,6 +88,8 @@ vi.mock('../services/receipt-context.service', () => ({
 vi.mock('../services/receipt-verdict', () => ({
     normalizeDestination: (d: any) => d,
     normalizeReference: (r: any) => r,
+    formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+    mismaReferencia: (a: any, b: any) => !!a && a === b,
     destinationMatchesRegistered: (d: any, a: any[]) => a.includes(d),
     evaluateVerdict: vi.fn(() => ({ verdict: 'YELLOW', reasons: [] })),
 }));
@@ -161,7 +163,9 @@ beforeEach(() => {
 });
 
 describe('whatsapp-queue.job — rama de staff-admin', () => {
-    it('admin que TAMBIÉN es acudiente: un comprobante sigue el camino de pagos de siempre', async () => {
+    // (C24, 2026-11-27, invertido) Antes «sigue el camino de pagos de siempre» (se aplicaba a SUS cobros). Puede ser el
+    // pago de otra familia que la dueña reenvía: va a la bandeja, nunca solo.
+    it('admin que TAMBIÉN es acudiente: el comprobante NO se aplica solo (a la bandeja)', async () => {
         extractReceiptMock.mockResolvedValue({
             isReceipt: true, isTransactionList: false, amount: 50000, destination: null,
             reference: 'REF1', bank: 'Nequi', date: '2026-09-17', provider: 'gemini',
@@ -172,9 +176,8 @@ describe('whatsapp-queue.job — rama de staff-admin', () => {
 
         expect(extractReceiptMock).toHaveBeenCalled();
         expect(extractEnrollmentFormMock).not.toHaveBeenCalled();
-        // Llegó a continuarComoComprobante con el parentId resuelto por
-        // wa_identify_by_phone — el mismo camino que un acudiente normal.
-        expect(pagosPendientesDeMock).toHaveBeenCalledWith('parent-1', 'school-1');
+        // Llegó a continuarComoComprobante, pero no busca cobros: a la bandeja.
+        expect(pagosPendientesDeMock).not.toHaveBeenCalled();
     });
 
     it('admin que NO es acudiente: el comprobante no se aplica ni se crea matrícula', async () => {

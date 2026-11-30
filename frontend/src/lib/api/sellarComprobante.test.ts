@@ -16,6 +16,8 @@ vi.mock('./bffClient', () => ({ bffClient: { post: (...a: unknown[]) => post(...
 import {
     avisoDelSellado,
     MENSAJE_COMPROBANTE_YA_RECIBIDO,
+    quedoComoAbono,
+    quedoPagado,
     sellarComprobante,
     sellarSinEsperar,
 } from './sellarComprobante';
@@ -85,4 +87,19 @@ describe('contrato: la familia no escribe la lectura del comprobante', () => {
             expect(fuente).not.toMatch(/autoEvaluate/);
         });
     }
+});
+
+describe('auto-aprobación que quedó como abono (estadoFinal, 2026-11-27)', () => {
+    it("'approved' con estadoFinal 'partial' NO es pagado: es abono", () => {
+        expect(quedoPagado({ verdict: 'amarillo', action: 'approved', estadoFinal: 'partial' })).toBe(false);
+        expect(quedoComoAbono({ verdict: 'amarillo', action: 'approved', estadoFinal: 'partial' })).toBe(true);
+    });
+    it("'approved' con estadoFinal 'paid' o sin él (BFF viejo) es pagado", () => {
+        expect(quedoPagado({ verdict: 'verde', action: 'approved', estadoFinal: 'paid' })).toBe(true);
+        expect(quedoPagado({ verdict: 'verde', action: 'approved' })).toBe(true);
+        expect(quedoPagado({ verdict: 'verde', action: 'glosa' })).toBe(false);
+    });
+    it('el aviso a la familia sigue sin decir «aprobado» ni «abono» (solo el duplicado)', () => {
+        expect(avisoDelSellado({ verdict: 'amarillo', action: 'approved', estadoFinal: 'partial' })).toBeNull();
+    });
 });

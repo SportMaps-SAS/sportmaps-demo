@@ -23,6 +23,14 @@ import { FileUpload } from '@/components/common/FileUpload';
 import type { ReceiptValidationResult } from '@/hooks/useReceiptValidator';
 import { buildReceiptOcrFields, isDuplicateReceiptError } from '@/lib/receiptOcrFields';
 import {
+  camposConfirmacionComprobante,
+  excesoSobreComprobante,
+  lecturaEnPesos,
+  mensajeErrorRegistroPago,
+  mostrarConfirmacionOtroMedio,
+  notaValida,
+} from '@/lib/payments/excesoComprobante';
+import {
   type PaymentPeriod,
   formatPeriodLabel,
   currentPeriodBogota,
@@ -564,6 +572,23 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
     ...Object.fromEntries(hermanas.map(h => [h.child_id, h.full_name])),
   };
   const avisoSaldo = avisoReparto(partesSaldo, nombresGrupo, excedenteGrupo);
+  // Libro de comprobantes (v5): si se registra MÁS de lo que dice el comprobante
+  // (dos transferencias y se adjuntó una, o el resto en efectivo), la escuela lo
+  // confirma con una nota; sin eso la base no lo acredita.
+  const lecturaComprobante = paymentMethod === 'transfer' && receiptUrl
+    ? lecturaEnPesos(ocrResult?.extractedAmount ?? null, ocrResult?.extractedCurrency ?? null)
+    : null;
+  const montoARegistrar = multiMode ? multiTotal : receivedAmount;
+  const excesoComprobante = excesoSobreComprobante(montoARegistrar, lecturaComprobante);
+  const [confirmaOtroMedio, setConfirmaOtroMedio] = useState(false);
+  const [notaOtroMedio, setNotaOtroMedio] = useState('');
+  // La base dijo «supera_comprobante» aunque el navegador no veía exceso (el
+  // comprobante ya acreditó una parte en este u otro cobro): la casilla se
+  // muestra para poder confirmar el resto (sexta auditoría, UX).
+  const [excesoForzado, setExcesoForzado] = useState(false);
+  const mostrarConfirmacion = mostrarConfirmacionOtroMedio(excesoComprobante, lecturaComprobante, excesoForzado);
+  const faltaConfirmarExceso = mostrarConfirmacion && !(confirmaOtroMedio && notaValida(notaOtroMedio));
+  useEffect(() => { setConfirmaOtroMedio(false); setExcesoForzado(false); }, [montoARegistrar, lecturaComprobante, receiptUrl, paymentMethod]);
   // Si cambia la selección o el total, el monto recibido vuelve a su sugerencia.
   useEffect(() => { setRecibidoManual(''); }, [multiTotal, paymentMethod, receiptUrl]);
   useEffect(() => { setConfirmAmountChange(false); }, [selectedPaymentId, amount]);
@@ -641,6 +666,8 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
         p_receipt_url: isTransfer ? receiptUrl : null,
         p_receipt_fields: isTransfer && receiptUrl ? buildReceiptOcrFields(ocrResult) : null,
         ...(usarFamilia ? { p_monto_recibido: recibido, p_ancla_child: anclaChild } : {}),
+        ...(mostrarConfirmacion && confirmaOtroMedio && notaValida(notaOtroMedio)
+          ? { p_nota_otro_medio: notaOtroMedio.trim() } : {}),
       });
       if (error) throw error;
 
@@ -708,12 +735,17 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
       resetForm();
     } catch (err: any) {
       console.error(err);
+      // Varios cobros: la RPC recibe la nota, la casilla se puede mostrar siempre.
+      const libro = mensajeErrorRegistroPago(err, { casillaVisible: mostrarConfirmacion, puedeConfirmar: true });
+      if (libro?.pideConfirmar && !mostrarConfirmacion) setExcesoForzado(true);
       if (isDuplicateReceiptError(err)) {
         toast({
           title: 'Comprobante ya registrado',
           description: 'Este soporte ya está vinculado a otro pago de la escuela. Revísalo en Validación de Cobros antes de volver a registrarlo.',
           variant: 'destructive',
         });
+      } else if (libro) {
+        toast({ title: libro.titulo, description: libro.descripcion, variant: 'destructive' });
       } else {
         const msg: string = err?.message || 'Ocurrió un error inesperado';
         toast({
@@ -756,7 +788,14 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
       // uq_payments_school_receipt_hash), asi que registrar dos veces el mismo
       // soporte de WhatsApp revienta con 23505 en vez de duplicar el ingreso.
       const receiptFields = paymentMethod === 'transfer' && receiptUrl
-        ? { receipt_url: receiptUrl, ...buildReceiptOcrFields(ocrResult) }
+        ? {
+            receipt_url: receiptUrl,
+            ...buildReceiptOcrFields(ocrResult),
+            // Libro v5: lo que pasa del comprobante entra como «otro medio» con la nota.
+            ...(mostrarConfirmacion && lecturaComprobante !== null && confirmaOtroMedio && notaValida(notaOtroMedio)
+              ? camposConfirmacionComprobante(lecturaComprobante, notaOtroMedio, user.id, new Date().toISOString())
+              : {}),
+          }
         : {};
 
       // Registrar el pago a mano CIERRA la revision de la pasarela: el rechazo
@@ -1019,6 +1058,11 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
           description: 'Este soporte ya está vinculado a otro pago de la escuela. Revísalo en Validación de Cobros antes de volver a registrarlo.',
           variant: 'destructive',
         });
+      } else if (mensajeErrorRegistroPago(err)) {
+        // Un cobro: confirmar el resto necesita la lectura del comprobante.
+        const libro = mensajeErrorRegistroPago(err, { casillaVisible: mostrarConfirmacion, puedeConfirmar: lecturaComprobante !== null })!;
+        if (libro.pideConfirmar && !mostrarConfirmacion) setExcesoForzado(true);
+        toast({ title: libro.titulo, description: libro.descripcion, variant: 'destructive' });
       } else {
         toast({ title: 'Error al reportar', description: err.message, variant: 'destructive' });
       }
@@ -1786,6 +1830,46 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
             </label>
           )}
 
+          {/* Libro de comprobantes: se registra más de lo que dice el comprobante. */}
+          {mostrarConfirmacion && (
+            <div className="space-y-2 rounded-lg border border-amber-400/40 bg-amber-500/10 p-3" data-testid="confirmar-otro-medio">
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4"
+                  checked={confirmaOtroMedio}
+                  onChange={(e) => setConfirmaOtroMedio(e.target.checked)}
+                />
+                <span className="text-[11px] text-amber-700 dark:text-amber-400">
+                  <span className="font-bold block">
+                    {excesoComprobante > 0 && lecturaComprobante !== null
+                      ? <>El comprobante dice {formatCurrency(lecturaComprobante)} y vas a registrar {formatCurrency(montoARegistrar)}</>
+                      : <>Ese comprobante ya acreditó una parte en este u otro cobro: lo que queda no alcanza para {formatCurrency(montoARegistrar)}</>}
+                  </span>
+                  {excesoComprobante > 0
+                    ? <>Confirmo que el resto ({formatCurrency(excesoComprobante)}) llegó por otro medio: otra transferencia o efectivo.</>
+                    : <>Confirmo que el resto llegó por otro medio: otra transferencia o efectivo.</>}
+                  El comprobante cuenta solo por lo que dice; el resto queda registrado como «otro medio» con tu nota.
+                </span>
+              </label>
+              {confirmaOtroMedio && (
+                <>
+                  <Input
+                    value={notaOtroMedio}
+                    onChange={(e) => setNotaOtroMedio(e.target.value)}
+                    maxLength={300}
+                    placeholder="¿Cómo llegó el resto? Ej.: dos transferencias, el resto en efectivo"
+                    className="h-10 text-sm"
+                    aria-label="Cómo llegó el resto"
+                  />
+                  {!notaValida(notaOtroMedio) && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">Escribe cómo llegó el resto (mínimo 5 caracteres).</p>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
           <Button
             className={cn(
               "w-full h-14 mt-4 font-black uppercase tracking-widest text-sm shadow-xl transition-all gap-3",
@@ -1793,7 +1877,7 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
                 ? "bg-emerald-500 hover:bg-emerald-600 shadow-emerald-500/20"
                 : "bg-blue-500 hover:bg-blue-600 shadow-blue-500/20"
             )}
-            disabled={loading || (multiMode && selectedMulti.length === 0) || (multiMode && recibidoMenor) || (amountDiffersFromCharge && !confirmAmountChange)}
+            disabled={loading || (multiMode && selectedMulti.length === 0) || (multiMode && recibidoMenor) || (amountDiffersFromCharge && !confirmAmountChange) || faltaConfirmarExceso}
             onClick={multiMode ? handleSaveMulti : handleSave}
           >
             {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <CheckCircle2 className="h-5 w-5" />}

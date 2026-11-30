@@ -1191,14 +1191,21 @@ async function responderAnuncioDeComprobante(
  * ve, y eso lo tiene que mirar una persona. Nunca «voy a revisar el
  * comprobante»: el bot no revisa, describe estados que existen.
  */
-/** ¿Hay un comprobante de este contacto en proceso en la cola (llegado hace < 3 min)? */
+/**
+ * (M-2, 2026-11-27) Minutos en los que un comprobante del contacto se considera «en curso» en la cola. Eran 3; con la
+ * espera de la ráfaga (90 s desde la última foto) + hasta 60 s del tick + 20–40 s de OCR son ~190 s, y un texto de
+ * la familia a los 170–190 s ya no se callaba y el bot contestaba aparte. 5 min deja margen.
+ */
+export const MINUTOS_COMPROBANTE_EN_CURSO = 5;
+
+/** ¿Hay un comprobante de este contacto en proceso en la cola (llegado hace < MINUTOS_COMPROBANTE_EN_CURSO)? */
 export function comprobanteEnCurso(
     cola: { status?: string | null; created_at?: string | null }[],
     ahora = Date.now(),
 ): boolean {
     return (Array.isArray(cola) ? cola : []).some((f) =>
         (f?.status === 'pending' || f?.status === 'processing')
-        && Date.parse(String(f?.created_at ?? '')) >= ahora - 3 * 60_000);
+        && Date.parse(String(f?.created_at ?? '')) >= ahora - MINUTOS_COMPROBANTE_EN_CURSO * 60_000);
 }
 
 /**
@@ -1212,7 +1219,7 @@ export function callarPorComprobanteEnCola(rafaga: string, equipo: ReadonlyMap<s
         || esCierreSuelto(l, equipo) || saludoSinContenido(l, equipo));
 }
 
-/** ¿Hay un archivo de este contacto pendiente o en proceso en la cola (< 3 min)? Nunca lanza. */
+/** ¿Hay un archivo de este contacto pendiente o en proceso en la cola (< MINUTOS_COMPROBANTE_EN_CURSO)? Nunca lanza. */
 async function comprobanteEnColaDe(integration: WhatsAppIntegration, contactWaId: string): Promise<boolean> {
     try {
         const { data } = await supabase.from('whatsapp_inbound_queue')
@@ -1220,7 +1227,7 @@ async function comprobanteEnColaDe(integration: WhatsAppIntegration, contactWaId
             .eq('integration_id', integration.id)
             .eq('wa_phone_number', contactWaId)
             .in('status', ['pending', 'processing'])
-            .gte('created_at', new Date(Date.now() - 3 * 60_000).toISOString())
+            .gte('created_at', new Date(Date.now() - MINUTOS_COMPROBANTE_EN_CURSO * 60_000).toISOString())
             .limit(5);
         return comprobanteEnCurso(Array.isArray(data) ? data as any[] : []);
     } catch {

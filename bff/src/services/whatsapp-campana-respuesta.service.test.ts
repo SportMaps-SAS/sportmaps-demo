@@ -130,6 +130,8 @@ beforeEach(() => {
             { conversation_id: 'conv-1', direction: 'inbound', text_body: 'Quiero una clase de prueba para mi hija' },
         ],
         notifications: [],
+        // (2026-11-27) Interruptor único: asistente encendido.
+        whatsapp_settings: [{ integration_id: INTEG.id, ai_enabled: true }],
     };
 });
 
@@ -159,6 +161,52 @@ describe('filtros puros', () => {
         expect(esPosibleRespuestaDeCampana({ type: 'text', textBody: 'Hola, buenas tardes', botonId: null })).toBe(false);
         expect(esPosibleRespuestaDeCampana({ type: 'text', textBody: 'No me interesa', botonId: null })).toBe(true);
         expect(esPosibleRespuestaDeCampana({ type: 'audio', textBody: 'No me interesa', botonId: null })).toBe(false);
+    });
+});
+
+describe('(2026-11-27) interruptor único: con el asistente apagado no se le contesta nada a nadie', () => {
+    it('«Sí» con el bot apagado → no_aplica: sin texto, sin lead, sin envío marcado', async () => {
+        db.t.whatsapp_settings[0].ai_enabled = false;
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('no_aplica');
+        expect(est.enviados).toHaveLength(0);
+        expect(est.leads).toHaveLength(0);
+        expect(db.t.whatsapp_campana_envios[0].estado).toBe('enviado');
+    });
+
+    it('«No recibir más» con el bot apagado → la baja se registra, pero SIN mensaje de confirmación', async () => {
+        db.t.whatsapp_settings[0].ai_enabled = false;
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('baja') })).toBe('baja');
+        expect(db.rpcLlamadas.some((l) => l.fn === 'wa_registrar_baja_promos')).toBe(true);
+        expect(db.t.whatsapp_audiencia[0].excluido).toBe('baja');
+        expect(db.t.whatsapp_campana_envios[0].estado).toBe('baja');
+        expect(est.enviados).toHaveLength(0);
+    });
+
+    it('«no me interesa» y «Más adelante» con el bot apagado → no_aplica, nada sale', async () => {
+        db.t.whatsapp_settings[0].ai_enabled = false;
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('luego') })).toBe('no_aplica');
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: texto('No me interesa') })).toBe('no_aplica');
+        expect(est.enviados).toHaveLength(0);
+    });
+
+    it('sin fila de ajustes = apagado', async () => {
+        db.t.whatsapp_settings = [];
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('no_aplica');
+        expect(est.enviados).toHaveLength(0);
+    });
+});
+
+describe('(2026-11-27, R05) campaña sin vencimiento: su oferta no se responde pasados los días', () => {
+    it('aprobada hace 45 días y sin vence_at → no sale su respuesta_si (línea neutra)', async () => {
+        db.t.whatsapp_campanas[0].aprobada_at = new Date(Date.now() - 45 * 86_400_000).toISOString();
+        await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') });
+        expect(est.enviados.map((e) => e.texto).join(' ')).not.toContain('noviembre gratis');
+    });
+
+    it('aprobada hace 5 días y sin vence_at → sí sale', async () => {
+        db.t.whatsapp_campanas[0].aprobada_at = new Date(Date.now() - 5 * 86_400_000).toISOString();
+        await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') });
+        expect(est.enviados.map((e) => e.texto).join(' ')).toContain('noviembre gratis');
     });
 });
 

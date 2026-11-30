@@ -42,6 +42,16 @@ function makeChain(result: any, table?: string) {
         single: () => Promise.resolve(result),
         then: (resolve: any, reject: any) => Promise.resolve(result).then(resolve, reject),
     };
+    // (2026-11-27, H9) El estampado verifica que la escritura tocó el cobro: el `update … select('id')` de
+    // payments devuelve la fila estampada (en la base real, [] si el cobro ya no estaba pendiente).
+    if (table === 'payments') {
+        const upd = chain.update;
+        chain.update = (v: any) => {
+            upd(v);
+            if (!result?.error) chain.then = (res: any, rej: any) => Promise.resolve({ data: [{ id: 'estampado' }], error: null }).then(res, rej);
+            return chain;
+        };
+    }
     return chain;
 }
 
@@ -83,11 +93,12 @@ vi.mock('../config/supabase', () => ({
         storage: {
             from: () => ({
                 download: vi.fn(() => Promise.resolve({ data: new Blob(['fake']), error: null })),
-                upload: vi.fn(() => Promise.resolve({ data: {}, error: null })),
+                upload: (...a: any[]) => uploadMock(...a),
             }),
         },
     },
 }));
+const uploadMock = vi.fn((..._a: any[]) => Promise.resolve({ data: {}, error: null }));
 
 const sendTextMessageMock = vi.fn((..._a: any[]) => Promise.resolve({ ok: true, waMessageId: 'wamid.out' }));
 const sendInteractiveButtonsMock = vi.fn((..._a: any[]) => Promise.resolve({ ok: true, waMessageId: 'wamid.btn' }));
@@ -124,6 +135,8 @@ vi.mock('../services/receipt-context.service', () => ({
 vi.mock('../services/receipt-verdict', () => ({
     normalizeDestination: (d: any) => d,
     normalizeReference: (r: any) => r,
+    formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+    mismaReferencia: (a: any, b: any) => !!a && a === b,
     destinationMatchesRegistered: (d: any, a: any[]) => a.includes(d),
     evaluateVerdict: vi.fn(() => ({ verdict: 'YELLOW', reasons: [] })),
 }));
@@ -224,12 +237,45 @@ describe('C. contacto que el bot no atiende con un comprobante a la cuenta de la
         expect(cierre().error_message).toContain('contacto_no_atendido (desconocido)');
     });
 
-    it('lo que NO es un comprobante sigue en silencio (sin guardar)', async () => {
+    it('(I-7, Ley 1581) contacto PERSONAL: lo que NO es un comprobante sigue en silencio y el archivo NO se guarda', async () => {
         state.atencion = { atender: false, tipo: 'personal', botEncendido: true };
         extractReceiptMock.mockResolvedValue({ isReceipt: false, isTransactionList: false, amount: null, provider: 'gemini' });
         await runWhatsAppQueue();
         expect(cierre()).toMatchObject({ status: 'ignored', result_type: 'none', error_message: 'contacto_no_atendido' });
+        // Su vida privada no va al bucket: ni storage_path en la fila ni subida.
         expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(false);
+        expect(uploadMock).not.toHaveBeenCalled();
+    });
+
+    it('(I-7) contacto PERSONAL y el lector dice que ES un comprobante (a una cuenta ajena): el archivo sí se guarda', async () => {
+        state.atencion = { atender: false, tipo: 'personal', botEncendido: true };
+        extractReceiptMock.mockResolvedValue(comprobante(1249334, { destination: '3119998888' }));
+        await runWhatsAppQueue();
+        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(true);
+    });
+
+    it('(I-7) un contacto que NO es personal (negocio): lo que no es comprobante se guarda como siempre', async () => {
+        state.atencion = { atender: false, tipo: 'negocio', botEncendido: true };
+        extractReceiptMock.mockResolvedValue({ isReceipt: false, isTransactionList: false, amount: null, provider: 'gemini' });
+        await runWhatsAppQueue();
+        expect(cierre()).toMatchObject({ status: 'ignored', result_type: 'none', error_message: 'contacto_no_atendido' });
+        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(true);
+    });
+
+    it('(I-7) bot APAGADO y contacto PERSONAL sin texto de pago: ni se baja ni se guarda', async () => {
+        state.atencion = { atender: false, tipo: 'personal', botEncendido: false };
+        await runWhatsAppQueue();
+        expect(cierre()).toMatchObject({ status: 'ignored', result_type: 'none', error_message: 'bot_apagado' });
+        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(false);
+        expect(extractReceiptMock).not.toHaveBeenCalled();
+    });
+
+    it('(I-7) bot APAGADO y contacto PERSONAL que escribe «te mando el pago»: se guarda y va a la bandeja', async () => {
+        state.atencion = { atender: false, tipo: 'personal', botEncendido: false };
+        state.textos = [{ text_body: 'te mando el pago de la mensualidad' }];
+        await runWhatsAppQueue();
+        expect(updatesCola.some((u) => typeof u.storage_path === 'string')).toBe(true);
+        expect(cierre()).toMatchObject({ status: 'ignored', result_type: 'escalated' });
     });
 
     it('un contacto personal que manda plata a una cuenta que NO es de la escuela: silencio (son sus cosas)', async () => {
@@ -289,7 +335,7 @@ describe('A. monto menor a la cuota → abono en revisión (el plan NO se cambia
         expect(updatesPagos[0]).toMatchObject({ status: 'awaiting_approval', ocr_amount: 150000, ocr_origin_name: 'Pedro Gómez' });
         expect(evaluatePaymentReceiptMock).not.toHaveBeenCalled();
         expect(enviados()).toHaveLength(1);
-        expect(enviados()[0]).toContain('Listo: abono de *$150.000* de *Laura* para *octubre*. La escuela lo confirma.');
+        expect(enviados()[0]).toContain('Recibí tu abono de *$150.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *octubre* de *Laura*; si es de otro mes, concepto o persona, escríbemelo.');
         expect(enviados()[0]).toMatch(/Quedan \*\$\s?30\.000\*/);
         const c = cierre();
         // (R9, auditoría 1–16 nov 2026) Antes la fila quedaba `done` con el motivo empezando por «abono_en_revision:»:
@@ -314,7 +360,7 @@ describe('A. monto menor a la cuota → abono en revisión (el plan NO se cambia
         await runWhatsAppQueue();
         expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('p-oct', undefined);
         expect(updatesPagos[0]).toMatchObject({ ocr_origin_name: 'Pedro Gómez' });
-        expect(enviados()[0]).toBe('Listo: comprobante de *$180.000* de *Laura* para *octubre*. La escuela lo confirma.');
+        expect(enviados()[0]).toBe('Recibí tu comprobante de *$180.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *octubre* de *Laura*; si es de otro mes, concepto o persona, escríbemelo.');
     });
 
     it('menos del 20 % de la cuota: no es abono; se pregunta el concepto [Mensualidad][Inscripción][Otro]', async () => {
@@ -440,6 +486,6 @@ describe('D. torneos: quién pagó visible', () => {
         await runWhatsAppQueue();
         expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('p-torneo', undefined);
         expect(updatesPagos[0]).toMatchObject({ ocr_origin_name: 'Carolina Gómez', status: 'awaiting_approval' });
-        expect(enviados()[0]).toContain('para *torneo*');
+        expect(enviados()[0]).toContain('en revisión con *torneo*');
     });
 });

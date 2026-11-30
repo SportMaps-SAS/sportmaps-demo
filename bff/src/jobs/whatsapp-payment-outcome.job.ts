@@ -67,6 +67,8 @@ import { emitirTokenCobro } from '../services/cobro-enlace-publico.service';
 import { conceptoDelCobro } from '../services/whatsapp-otro-concepto.service';
 import { esPagoUnico, type CobroClasificable } from '../services/tipo-de-cobro';
 import { enviarConReserva } from '../services/avisos-correo.service';
+import { puedeEscribirleAFamilias } from '../services/whatsapp-interruptor';
+import { estadoDeHorario } from '../services/whatsapp-horario.service';
 import { saldoPorCobrar } from '../utils/saldo-cobro';
 import type { Logger } from 'pino';
 
@@ -84,6 +86,48 @@ const DIAS_BARRIDO = 7;
  * seguían abiertas porque `partial` no era desenlace).
  */
 export const VENTANA_ABONO_MS = 72 * 3600_000;
+
+/**
+ * (2026-11-27, I-5) Un aviso de pago retenido porque el asistente está APAGADO (y sin correo de respaldo posible)
+ * espera a lo sumo esto desde el desenlace (aprobación o rechazo). Pasado el tope se marca
+ * `aviso_no_entregado: asistente apagado (vencido)` y ya no sale al volver a prender el bot: 40 «La escuela confirmó
+ * tu pago» de hace semanas, casi todos por plantilla pagada, confunden más de lo que informan.
+ */
+export const HORAS_VENCE_AVISO_RETENIDO = 72;
+export const MOTIVO_AVISO_RETENIDO_VENCIDO = `asistente apagado: aviso vencido (más de ${HORAS_VENCE_AVISO_RETENIDO} h)`;
+
+/**
+ * (2026-11-27) El cobro rechazado ya no guarda la lectura del comprobante: se completa con la de la fila
+ * (`pregunta_ocr.ocr.amount` / `.reference`). Solo en un rechazo y solo lo que falta. Pura.
+ */
+export function conLecturaDeLaFila<T extends { ocr_amount?: number | string | null; ocr_reference?: string | null }>(
+    pago: T, desenlace: Desenlace, preguntaOcr: unknown,
+): T {
+    if (desenlace !== 'rejected') return pago;
+    const ocr = (preguntaOcr && typeof preguntaOcr === 'object' ? (preguntaOcr as any).ocr : null) ?? null;
+    const monto = Number(ocr?.amount);
+    return {
+        ...pago,
+        ocr_amount: Number(pago.ocr_amount) > 0 ? pago.ocr_amount : (Number.isFinite(monto) && monto > 0 ? monto : null),
+        ocr_reference: pago.ocr_reference || (typeof ocr?.reference === 'string' ? ocr.reference : null),
+    };
+}
+
+/**
+ * ¿El aviso retenido por el asistente apagado ya venció? Cuenta desde el desenlace (`receipt_rejected_at` en un
+ * rechazo, `approved_at` en lo demás) y, si no hay fecha, desde la llegada de la fila. Pura.
+ */
+export function avisoRetenidoVencido(
+    pago: { receipt_rejected_at?: string | null; approved_at?: string | null },
+    desenlace: Desenlace,
+    filaCreadaEn: string | null | undefined,
+    ahora: number = Date.now(),
+): boolean {
+    const desde = Date.parse(String((desenlace === 'rejected' ? pago.receipt_rejected_at : pago.approved_at) ?? ''))
+        || Date.parse(String(filaCreadaEn ?? ''));
+    if (!Number.isFinite(desde)) return false;
+    return ahora - desde > HORAS_VENCE_AVISO_RETENIDO * 3600_000;
+}
 
 const cop = (n: number) =>
     new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(n);
@@ -683,6 +727,23 @@ async function leerPagos(ids: string[]): Promise<Map<string, PagoDesenlace> | nu
  */
 const BARRIDO_VENTANA_CADA_MS = 10 * 60_000;
 let ultimoBarridoVentana = 0;
+/**
+ * (D8) Dónde sigue la próxima vuelta cuando el lote vino lleno. (D-A9, auditoría 6) Compuesto (created_at, id): con
+ * solo created_at, las filas con el MISMO created_at que la última del lote (inserts de una misma transacción) que no
+ * entraron se saltaban en cada ciclo, para siempre.
+ */
+let cursorDelLote: { createdAt: string; id: string } | null = null;
+/** Para pruebas: la próxima vuelta empieza por la fila más vieja. */
+export function reiniciarCursorDelLote(): void { cursorDelLote = null; }
+
+/**
+ * (D-A9) Filtro PostgREST «después de (created_at, id)»: `created_at > c` o (`created_at = c` y `id > i`). Los valores
+ * van entre comillas (el created_at trae «:», «.» y «+»). Pura.
+ */
+export function filtroDespuesDelCursor(c: { createdAt: string; id: string }): string {
+    const q = (v: string) => `"${v.replace(/"/g, '')}"`;
+    return `created_at.gt.${q(c.createdAt)},and(created_at.eq.${q(c.createdAt)},id.gt.${q(c.id)})`;
+}
 
 interface NombresDelAviso {
     atleta: string | null;
@@ -758,9 +819,11 @@ export function datosDePlantilla(
 
 async function respaldoPorCorreo(
     pago: PagoDesenlace, desenlace: Desenlace, montos: MontosDelAviso, nombres: NombresDelAviso, motivo: string,
+    /** Por qué no salió por WhatsApp; por defecto, la ventana cerrada y el motivo de la plantilla. */
+    contexto = `ventana cerrada; plantilla: ${motivo}`,
 ): Promise<EstadoAviso> {
     if (!nombres.correo || !nombres.correo.includes('@')) {
-        return { tipo: 'no_entregado', motivo: `ventana cerrada; plantilla: ${motivo}; sin correo del acudiente` };
+        return { tipo: 'no_entregado', motivo: `${contexto}; sin correo del acudiente` };
     }
     const data = datosCorreoRespaldo({
         desenlace, acudiente: nombres.acudiente, escuela: nombres.escuela, concepto: pago.concept, montos,
@@ -783,7 +846,7 @@ async function respaldoPorCorreo(
             ],
         },
     });
-    if (r === 'fallo') return { tipo: 'no_entregado', motivo: `ventana cerrada; plantilla: ${motivo}; el correo falló` };
+    if (r === 'fallo') return { tipo: 'no_entregado', motivo: `${contexto}; el correo falló` };
     return { tipo: 'por_correo', detalle: r === 'duplicado' ? `${motivo}, ya enviado` : motivo };
 }
 
@@ -912,18 +975,29 @@ export async function runWhatsAppPaymentOutcome(log?: Logger): Promise<{ avisado
     // vuelta era seq scan (caída por Disk IO 2026-10-14). Las filas de link
     // guardadas con result_type 'none' no existen: el CHECK vivo admite
     // 'payment_link' y en la base hay 0 (verificado 2026-10-14).
-    const { data: filas, error } = await supabase
+    let consulta = supabase
         .from('whatsapp_inbound_queue')
-        .select('id, integration_id, school_id, wa_phone_number, result_ref_id, error_message, message_type, created_at')
+        .select('id, integration_id, school_id, wa_phone_number, result_ref_id, error_message, message_type, created_at, pregunta_ocr')
         .in('result_type', ['payment_receipt', MESSAGE_TYPE_LINK])
         .is('outcome_notified_at', null)
-        .not('result_ref_id', 'is', null)
+        .not('result_ref_id', 'is', null);
+    // (D8, auditoría 5) Las filas cuyo cobro sigue EN REVISIÓN no salen del lote (no hay nada que contar todavía) y,
+    // con 100+ así, los avisos nuevos no llegaban nunca. Si el lote vino lleno, la vuelta siguiente sigue DESPUÉS de la
+    // última fila leída; cuando vuelve uno incompleto, se empieza otra vez desde la más vieja.
+    if (cursorDelLote) consulta = consulta.or(filtroDespuesDelCursor(cursorDelLote));
+    const { data: filas, error } = await consulta
+        // (2026-11-27, I-5) Orden estable: lo más viejo primero. Lo retenido por el asistente apagado vence a las
+        // HORAS_VENCE_AVISO_RETENIDO y deja de ocupar el lote. (D-A9) Y el id desempata el mismo created_at.
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
         .limit(LOTE);
 
     if (error) {
         log?.error?.({ err: error.message }, '[wa-outcome] no se pudo listar');
         return { avisados: 0 };
     }
+    const ultima = filas?.length === LOTE ? (filas[filas.length - 1] as any) : null;
+    cursorDelLote = ultima?.created_at && ultima?.id ? { createdAt: String(ultima.created_at), id: String(ultima.id) } : null;
     if (!filas || filas.length === 0) return { avisados: 0 };
 
     let avisados = 0;
@@ -937,14 +1011,44 @@ export async function runWhatsAppPaymentOutcome(log?: Logger): Promise<{ avisado
     // mismas filas. Un abono que ya se avisó se salta sin tocar la base.
     const abonosAvisados = abonosAvisadosDelLote(filas as any[]);
     const abonosDeEstaVuelta = new Set<string>();
+    // (2026-11-27, I-5) Caché por corrida y por integración: la integración, el interruptor y el horario se leen UNA
+    // vez por vuelta (antes, 3 lecturas por fila retenida, cada minuto, ×3 BFF).
+    const integracionesDeLaVuelta = new Map<string, any>();
+    const canalesDeLaVuelta = new Map<string, Awaited<ReturnType<typeof puedeEscribirleAFamilias>>>();
+    const horariosDeLaVuelta = new Map<string, boolean>();
 
     for (const fila of filas) {
+        // (2026-11-27) Una fila que la escuela cerró a mano (`cerrado_escuela:` — Por clasificar, comprobante movido a
+        // otro cobro…) no se reprocesa: su desenlace no es el de este cobro. Se marca una vez para que no ocupe el lote.
+        // La excepción es el cierre automático de la base cuando el cobro se DECIDIÓ (`cerrado_escuela: resuelto_auto —`,
+        // p. ej. «el comprobante se aprobó como abono»): ese desenlace sí se le cuenta a la familia (como abono).
+        const emCrudo = String(fila.error_message ?? '');
+        if (emCrudo.startsWith('cerrado_escuela:') && !emCrudo.startsWith('cerrado_escuela: resuelto_auto')) {
+            await supabase.from('whatsapp_inbound_queue')
+                .update({ outcome_notified_at: new Date().toISOString() })
+                .eq('id', fila.id)
+                .is('outcome_notified_at', null);
+            continue;
+        }
         const previo = separarAviso(fila.error_message as string | null);
         // Esperando el backoff de un fallo anterior.
         if (previo.aviso.tipo === 'reintento' && previo.aviso.proximo > ahora) continue;
         const intentosPrevios = previo.aviso.tipo === 'reintento' ? previo.aviso.intentos : 0;
 
         const pago = pagos.get(fila.result_ref_id as string) ?? null;
+
+        // (D8, auditoría 5) Cobro ANULADO (o borrado): no hay desenlace que contar y la fila ocupaba el lote para
+        // siempre. Se marca una vez, sin mensaje.
+        if (!pago || pago.status === 'cancelled') {
+            await supabase.from('whatsapp_inbound_queue')
+                .update({
+                    outcome_notified_at: new Date().toISOString(),
+                    error_message: conAviso(previo.base, { tipo: 'no_entregado', motivo: pago ? 'el cobro se anuló' : 'el cobro ya no existe' }),
+                })
+                .eq('id', fila.id)
+                .is('outcome_notified_at', null);
+            continue;
+        }
 
         const porLink = (fila as any).message_type === MESSAGE_TYPE_LINK;
         // Link de pago: solo el pago confirmado es desenlace (un intento
@@ -976,11 +1080,16 @@ export async function runWhatsAppPaymentOutcome(log?: Logger): Promise<{ avisado
             abonosDeEstaVuelta.add(pago.id);
         }
 
-        const { data: integration } = await supabase
-            .from('school_whatsapp_integrations')
-            .select('*')
-            .eq('id', fila.integration_id as string)
-            .maybeSingle();
+        const integId = fila.integration_id as string;
+        if (!integracionesDeLaVuelta.has(integId)) {
+            const { data } = await supabase
+                .from('school_whatsapp_integrations')
+                .select('*')
+                .eq('id', integId)
+                .maybeSingle();
+            integracionesDeLaVuelta.set(integId, data ?? null);
+        }
+        const integration = integracionesDeLaVuelta.get(integId) ?? null;
 
         if (!integration) {
             // Sin integración no hay por dónde avisar. Se marca para no volver a
@@ -994,7 +1103,80 @@ export async function runWhatsAppPaymentOutcome(log?: Logger): Promise<{ avisado
             continue;
         }
 
-        const montos = montosDelAviso(pago, { abonoAvisado, esComprobante: !porLink });
+        // (2026-11-27, base v3) Tras un rechazo (o una glosa RATIFICADA / el cron) el cobro queda SIN `ocr_*` ni
+        // `receipt_amount_confirmed`: el monto y la referencia del comprobante rechazado salen de la lectura guardada en
+        // la fila (`pregunta_ocr.ocr`), no del cobro.
+        const montos = montosDelAviso(conLecturaDeLaFila(pago, desenlace, (fila as any).pregunta_ocr), { abonoAvisado, esComprobante: !porLink });
+        const correo = permiteCorreoDeRespaldo(pago, desenlace, porLink);
+
+        // Reserva ANTES de enviar. Los tres BFF (dev/stg/prod) comparten la base
+        // y corren este job al mismo tiempo: sin esto, cada uno leía la fila
+        // pendiente y enviaba («La escuela confirmó tu pago» ×3 en el mismo
+        // segundo, 2026-10-06). Se reservan todas las filas del MISMO pago (dos
+        // comprobantes de un pago salían ×6); solo quien las toma avisa.
+        // El abono reserva sin cerrar (ver reservarAbono).
+        let reservaAbono = null as ReservaAbono | null;
+        let idsReservados: string[] = [];
+        let reservadaEn = '';
+        const reservar = async (): Promise<boolean> => {
+            if (desenlace === 'partial') {
+                reservaAbono = await reservarAbono(pago.id, montos.pagadoTotal);
+                return !!reservaAbono;
+            }
+            reservadaEn = new Date().toISOString();
+            const { data: reservadas } = await supabase.from('whatsapp_inbound_queue')
+                .update({ outcome_notified_at: reservadaEn })
+                .or(FILTRO_FILAS_CON_DESENLACE)
+                .eq('result_ref_id', fila.result_ref_id as string)
+                .is('outcome_notified_at', null)
+                .select('id');
+            if (!reservadas?.length) return false;
+            idsReservados = (reservadas as any[]).map((r) => r.id);
+            return true;
+        };
+        const registrar = (final: EstadoAviso): Promise<void> => (reservaAbono
+            ? cerrarAbono(reservaAbono, detalleDeAbono(final))
+            : guardarAviso(idsReservados, previo.base, final));
+
+        // (2026-11-27, F1 / B-1) Interruptor único: con el asistente apagado o la integración inactiva NO sale nada por
+        // WhatsApp (ni texto ni plantilla). El interruptor calla SOLO WhatsApp: el correo de respaldo sigue su lógica
+        // de siempre (pago o abono aprobado a mano, con correo del acudiente → «¡Pago aprobado!» por correo).
+        // Sin correo posible, la fila NO se marca y el aviso sale cuando lo vuelvan a prender, salvo que haya vencido
+        // (HORAS_VENCE_AVISO_RETENIDO): entonces se cierra como no entregado.
+        if (!canalesDeLaVuelta.has(integId)) {
+            canalesDeLaVuelta.set(integId, await puedeEscribirleAFamilias(integration as { id: string; status?: string | null }));
+        }
+        const canal = canalesDeLaVuelta.get(integId)!;
+        if (!canal.ok) {
+            const contexto = `asistente de WhatsApp apagado (${canal.motivo})`;
+            if (correo && debeRespaldarPorCorreo(desenlace, 'sin_optin')) {
+                if (!(await reservar())) continue;
+                const final = await respaldoPorCorreo(pago, desenlace, montos, await nombresDelAviso(pago), canal.motivo, contexto);
+                await registrar(final);
+                if (cuentaComoAvisado(final)) avisados++;
+                log?.info?.({ queueId: fila.id, paymentId: pago.id, aviso: final }, '[wa-outcome] asistente apagado: solo el correo');
+                continue;
+            }
+            if (avisoRetenidoVencido(pago, desenlace, (fila as any).created_at, ahora)) {
+                if (!(await reservar())) continue;
+                await registrar({ tipo: 'no_entregado', motivo: MOTIVO_AVISO_RETENIDO_VENCIDO });
+                log?.info?.({ queueId: fila.id, paymentId: pago.id }, '[wa-outcome] asistente apagado: el aviso venció');
+                continue;
+            }
+            log?.info?.({ queueId: fila.id, paymentId: pago.id, motivo: canal.motivo }, '[wa-outcome] asistente apagado: el aviso espera');
+            continue;
+        }
+        // (2026-11-27, R04) Fuera del horario de atención configurado (`whatsapp_settings.business_hours`) el aviso
+        // queda encolado (sin marcar) y sale en la primera vuelta dentro del horario. Sin horario configurado, sale.
+        if (!horariosDeLaVuelta.has(integId)) {
+            const horario = await estadoDeHorario(integId).catch(() => ({ fueraDeHorario: false }));
+            horariosDeLaVuelta.set(integId, horario.fueraDeHorario);
+        }
+        if (horariosDeLaVuelta.get(integId)) {
+            log?.info?.({ queueId: fila.id, paymentId: pago.id }, '[wa-outcome] fuera del horario de la escuela: el aviso espera');
+            continue;
+        }
+
         const texto = textoDelDesenlace(desenlace, pago, montos, {
             enLinea: porLink && pagadoEnLinea(pago),
             cierre: desenlace === 'paid' ? cierreDelAvisoDePago(await otrosPendientesDeLaFamilia(pago)) : '',
@@ -1015,32 +1197,7 @@ export async function runWhatsAppPaymentOutcome(log?: Logger): Promise<{ avisado
             continue;
         }
 
-        // Reserva ANTES de enviar. Los tres BFF (dev/stg/prod) comparten la base
-        // y corren este job al mismo tiempo: sin esto, cada uno leía la fila
-        // pendiente y enviaba («La escuela confirmó tu pago» ×3 en el mismo
-        // segundo, 2026-10-06). Se reservan todas las filas del MISMO pago (dos
-        // comprobantes de un pago salían ×6); solo quien las toma avisa.
-        // El abono reserva sin cerrar (ver reservarAbono).
-        let reservaAbono: ReservaAbono | null = null;
-        let idsReservados: string[] = [];
-        let reservadaEn = '';
-        if (desenlace === 'partial') {
-            reservaAbono = await reservarAbono(pago.id, montos.pagadoTotal);
-            if (!reservaAbono) continue;
-        } else {
-            reservadaEn = new Date().toISOString();
-            const { data: reservadas } = await supabase.from('whatsapp_inbound_queue')
-                .update({ outcome_notified_at: reservadaEn })
-                .or(FILTRO_FILAS_CON_DESENLACE)
-                .eq('result_ref_id', fila.result_ref_id as string)
-                .is('outcome_notified_at', null)
-                .select('id');
-            if (!reservadas?.length) continue;
-            idsReservados = (reservadas as any[]).map((r) => r.id);
-        }
-        const registrar = (final: EstadoAviso): Promise<void> => (reservaAbono
-            ? cerrarAbono(reservaAbono, detalleDeAbono(final))
-            : guardarAviso(idsReservados, previo.base, final));
+        if (!(await reservar())) continue;
 
         // Modo discreto (2026-10-29): si una persona de la escuela escribió en este
         // chat en las últimas 12 h, ella le confirma a su modo; el aviso queda
@@ -1052,8 +1209,6 @@ export async function runWhatsAppPaymentOutcome(log?: Logger): Promise<{ avisado
             log?.info?.({ queueId: fila.id, paymentId: pago.id }, '[wa-outcome] la escuela está en el chat: no se avisa');
             continue;
         }
-
-        const correo = permiteCorreoDeRespaldo(pago, desenlace, porLink);
 
         // Fuera de la ventana de 24 h el texto libre no llega (131047): directo
         // a la plantilla, sin gastar un intento que Meta va a rechazar.
@@ -1183,11 +1338,21 @@ export async function reintentarAvisosFueraDeVentana(log?: Logger, ahora = Date.
     if (porPago.size === 0) return 0;
 
     let mandados = 0;
+    // (2026-11-27, I-5) El interruptor, una vez por integración y corrida.
+    const interruptor = new Map<string, boolean>();
     for (const [paymentId, queueId] of porPago) {
         const { data: fila } = await supabase.from('whatsapp_inbound_queue')
-            .select('id, wa_phone_number, error_message, created_at, message_type')
+            .select('id, integration_id, wa_phone_number, error_message, created_at, message_type')
             .eq('id', queueId).maybeSingle();
         if (!fila) continue;
+        // (2026-11-27) Interruptor único: con el asistente apagado tampoco se reintenta por plantilla (ni se marca).
+        const integId = String((fila as any).integration_id ?? '');
+        if (!interruptor.has(integId)) {
+            const { data: integ } = await supabase.from('school_whatsapp_integrations')
+                .select('id, status').eq('id', integId).maybeSingle();
+            interruptor.set(integId, (await puedeEscribirleAFamilias(integ as { id: string; status?: string | null } | null)).ok);
+        }
+        if (!interruptor.get(integId)) continue;
         const previo = separarAviso((fila as any).error_message);
         // Un abono avisado por texto se reintenta igual que un pago; cualquier
         // otro estado ya se intentó (o se está intentando).

@@ -43,6 +43,7 @@ import { buildVerdictContext } from '../../receipt-context.service';
 import { categoriaDeCobro, describirCategorias, parseCuentasDePago } from '../../payment-accounts';
 import { findDuplicatePaymentIds } from '../../duplicatePayerGuard.service';
 import { createGlosa, sendGlosaCreatedEmail, GlosaRpcError, type GlosaReason } from '../../glosa.service';
+import { glosasHabilitadas, MENSAJE_GLOSAS_APAGADAS } from '../../glosas-bandera';
 import { listConfiguredProviders } from '../../ocr.service';
 import {
     DIAS_MAXIMO, DIAS_POR_DEFECTO, ALERTA_ESPERA_MIN, etiquetaAutor, filtrarSeguimiento, leerRangoSeguimiento,
@@ -909,7 +910,8 @@ export const pedirAclaracion: HerramientaAccion<ArgsAclaracion> = {
         additionalProperties: false,
     },
     roles: ['admin'],
-    habilitada: accionesDePagosPrendidas,
+    // (2026-11-27) Glosas apagadas por defecto (GLOSAS_HABILITADAS): Mapi ni la ofrece.
+    habilitada: (a) => accionesDePagosPrendidas(a) && glosasHabilitadas(),
     validar(args) {
         const r = z.object({ pago: z.string().trim().min(8).max(60), motivo: z.enum(MOTIVOS_GLOSA) }).safeParse(args ?? {});
         if (!r.success) throw new RechazoHerramienta('Faltan datos: el id del pago y el motivo de la aclaración.');
@@ -917,6 +919,7 @@ export const pedirAclaracion: HerramientaAccion<ArgsAclaracion> = {
     },
     async preparar(a, args) {
         soloAdmin(a);
+        if (!glosasHabilitadas()) return { ok: false, motivo: MENSAJE_GLOSAS_APAGADAS };
         const f = await leerCobro(a, args.pago);
         if (f.status === 'glosado') return { ok: false, motivo: 'Ese pago ya tiene una aclaración en curso.' };
         if (!estaEnLaCola(f)) {
@@ -948,6 +951,8 @@ export const pedirAclaracion: HerramientaAccion<ArgsAclaracion> = {
     },
     async ejecutar(a, args) {
         soloAdmin(a);
+        // Una tarjeta preparada antes de apagar las glosas tampoco la abre.
+        if (!glosasHabilitadas()) return { estado: 'failed', resultado: { motivo: MENSAJE_GLOSAS_APAGADAS } };
         const f = await leerCobro(a, args.pago);
         if (f.status === 'glosado') return { estado: 'failed', resultado: { motivo: 'Ese pago ya tenía una aclaración en curso.' } };
         if (!estaEnLaCola(f)) return { estado: 'failed', resultado: { motivo: 'El pago ya no está por validar.' } };
@@ -1053,13 +1058,29 @@ export function faltaNivel2(p: PagoPorValidar, motivos: MotivoGuardado[], abono:
 }
 
 /** Errores de las _por de plata en palabras (los del gate los traduce rpc-por). */
-function motivoDePlata(error: { code?: string; message?: string } | null, nombre: 'aprobar_comprobante' | 'register_manual_payments'): string {
+function motivoDePlata(error: { code?: string; message?: string; details?: string } | null, nombre: 'aprobar_comprobante' | 'register_manual_payments'): string {
     const propio = motivoDeLaPor(error, nombre);
     if (propio) return propio;
     const m = String(error?.message ?? '');
+    // (Base v5) El trigger del libro manda el código en `details` y un mensaje legible.
+    if (/^supera_comprobante/.test(String(error?.details ?? ''))) {
+        return 'No lo registré: el comprobante trae menos de lo que se iba a registrar. Si el resto llegó por otro medio, confírmalo con una nota desde la pantalla.';
+    }
+    if (/^nota_obligatoria/.test(m)) return 'No lo registré: falta la nota de cómo llegó el resto (otra transferencia, efectivo). Hazlo desde la pantalla.';
+    // (2026-11-27, base v3) Errores nuevos del núcleo de aprobación. Ninguno es un éxito: no se aprobó nada.
+    if (/^nivel_3: el comprobante no cubre el cobro y la escuela no recibe abonos/.test(m)) {
+        return 'No lo aprobé: el comprobante no alcanza para el cobro y la escuela no recibe abonos. Revísalo en la pantalla Aprobar (rechazar o pedir el resto).';
+    }
     if (/^nivel_3/.test(m)) return 'El comprobante ya no es de los que se aprueban desde el chat. Apruébalo en la pantalla Aprobar, con la foto al lado.';
+    // (Base 20261127130504) `comprobante_ya_aplicado` pasó a llamarse `comprobante_ya_acreditado` y cubre «en este u
+    // otros cobros». Se leen los dos: el BFF funciona con y sin la migración.
+    if (/^comprobante_ya_aplicado/.test(m)) return 'No lo aprobé: ese comprobante ya se acreditó en otros cobros. Si la familia mandó más plata, regístralo como abono con su valor desde la pantalla.';
+    if (/^comprobante_ya_acreditado/.test(m)) return 'No lo aprobé: ese comprobante ya se acreditó (en este u otros cobros) por lo que trae. Si la familia mandó más plata, regístrala con su comprobante desde la pantalla.';
+    if (/^comprobante_otra_familia/.test(m)) return 'No lo registré: ese comprobante ya pagó un cobro de OTRA familia. Si es de este cobro, muévelo desde el cobro donde quedó («Este comprobante es de otro cobro»).';
+    if (/^supera_comprobante/.test(m) || /^El comprobante trae /.test(m)) return 'No lo registré: el comprobante trae menos de lo que se iba a registrar. Si el resto llegó por otro medio, confírmalo con una nota desde la pantalla.';
+    if (/^sin_comprobante/.test(m)) return 'No lo aprobé: el cobro ya no tiene un comprobante en revisión (pudo moverse, rechazarse o ratificarse mientras tanto).';
     if (/^supera_tope/.test(m)) return 'Pasa el tope de Mapi de la escuela. Hazlo en la pantalla.';
-    if (/^cobro_cambio/.test(m)) return 'El cobro cambió mientras tanto (otro abono o un ajuste). Pídemelo otra vez para ver el saldo nuevo.';
+    if (/^cobro_cambio/.test(m)) return 'No lo aprobé: el cobro o su comprobante cambió mientras tanto (otro abono, un ajuste o lo movieron). Pídemelo otra vez para ver cómo quedó.';
     if (/^cobro_no_abierto/.test(m)) return 'Ya no está por validar: alguien lo aprobó o lo rechazó mientras tanto.';
     if (/^monto_mayor_que_saldo/.test(m)) return 'El monto pasa el saldo del cobro. La plata de más se registra en la pantalla (saldo a favor).';
     if (/^escuela_no_operativa/.test(m)) return 'La cuenta de la escuela está bloqueada para registrar pagos.';
@@ -1073,6 +1094,16 @@ export interface ArgsAprobarPago { pago: string; monto: number | null }
 
 interface Aprobacion { f: any; p: PagoPorValidar; restante: number; abono: number; esAbono: boolean; nombre: string }
 
+/** ¿La escuela recibe abonos? Ante error o sin fila: no. */
+async function escuelaAceptaAbonos(schoolId: string): Promise<boolean> {
+    try {
+        const { data } = await supabase.from('school_settings').select('allow_installments').eq('school_id', schoolId).maybeSingle();
+        return (data as { allow_installments?: boolean } | null)?.allow_installments === true;
+    } catch {
+        return false;
+    }
+}
+
 /** Lee el cobro y revisa todo lo que la base va a revisar (sin escribir). */
 async function armarAprobacion(a: Alcance, args: ArgsAprobarPago): Promise<{ ok: true; x: Aprobacion } | { ok: false; motivo: string }> {
     soloAdmin(a);
@@ -1084,6 +1115,17 @@ async function armarAprobacion(a: Alcance, args: ArgsAprobarPago): Promise<{ ok:
     const restante = saldo(p);
     const abono = args.monto ?? restante;
     if (abono > restante) return { ok: false, motivo: `El monto pasa el saldo del cobro (${cop(restante)}). Si pagaron de más, apruébalo en la pantalla: la diferencia queda como saldo a favor.` };
+    // (2026-11-27) Un abono (lo pedido o lo que dice el comprobante es menos que el saldo) solo si la escuela recibe
+    // abonos (`school_settings.allow_installments`). Sin p_abono, la base acredita lo que trae el comprobante.
+    const comprobanteDice = Number(p.ocr_amount) || 0;
+    if ((abono < restante || (comprobanteDice > 0 && comprobanteDice < restante)) && !(await escuelaAceptaAbonos(a.schoolId))) {
+        // (M-7, 2026-11-27) El mensaje dice qué no cuadró, sin afirmar que la familia pagó de menos: un pronto pago o
+        // una lectura baja del comprobante también dan un monto menor que el saldo.
+        const motivo = abono < restante
+            ? `Pediste aprobar ${cop(abono)} y el saldo del cobro es ${cop(restante)}. Esta escuela no recibe abonos, así que no lo apruebo como parcial desde aquí: revísalo en la pantalla Aprobar.`
+            : `El comprobante se leyó por ${cop(comprobanteDice)} y el saldo del cobro es ${cop(restante)}. Puede ser un pronto pago, una lectura equivocada o un pago incompleto; como la escuela no recibe abonos, no lo apruebo desde aquí: revísalo en la pantalla Aprobar (ahí ves la imagen).`;
+        return { ok: false, motivo };
+    }
     const [{ data: mismos }, periodos] = await Promise.all([
         supabase.from('payments').select('id').eq('school_id', a.schoolId).eq('receipt_url', f.receipt_url ?? NINGUNO)
             .in('status', ['awaiting_approval', 'partial', 'pending']).limit(5),
@@ -1161,8 +1203,9 @@ export const aprobarPago: HerramientaAccion<ArgsAprobarPago> = {
             estado: 'executed',
             resultado: {
                 nombre, concepto: textoSeguro(f.concept || 'Cobro', 80),
-                es_abono: data?.es_abono === true, abono: Number(data?.abono ?? abono), saldo: Number(data?.saldo_pendiente ?? 0),
+                es_abono: data?.es_abono === true || data?.estado === 'partial', abono: Number(data?.abono ?? abono), saldo: Number(data?.saldo_pendiente ?? 0),
                 ya_aplicada: data?.ya_aplicada === true,
+                revision_familia: data?.revision_familia === true,
             },
         };
     },
@@ -1170,11 +1213,20 @@ export const aprobarPago: HerramientaAccion<ArgsAprobarPago> = {
         const x = r.resultado as any;
         if (r.estado !== 'executed') return `No se aprobó${x.nombre ? ` el pago de ${x.nombre}` : ''}. ${x.motivo || ''}`.trim();
         if (x.ya_aplicada) return `El pago de ${x.nombre} ya estaba aprobado (misma operación): no se repitió.`;
-        return x.es_abono
+        const base = x.es_abono
             ? `Quedó aprobado el abono de ${cop(x.abono)} de ${x.nombre} (${x.concepto}). Saldo pendiente: ${cop(x.saldo)}. A la familia le llegó el aviso.`
             : `Quedó aprobado el pago de ${x.nombre} (${x.concepto}) por ${cop(x.abono)}. A la familia le llegó el aviso.`;
+        return x.revision_familia ? `${base} ${AVISO_REVISION_FAMILIA}` : base;
     },
 };
+
+/**
+ * (Base v7, N6) `aprobar_comprobante*` devuelve `revision_familia: true` cuando el libro marcó el cobro para revisar
+ * (el comprobante también acreditó algo en otra identidad de la escuela). Mapi lo dice con este texto FIJO: nunca
+ * `nota_revision` tal cual, que trae el monto de la otra familia.
+ */
+export const AVISO_REVISION_FAMILIA =
+    'Revisar: este comprobante también se relaciona con otra cuenta o identidad de la escuela; confirma que es la misma familia (el cobro quedó marcado para revisión).';
 
 // ─── aprobar_verdes ─────────────────────────────────────────────────────────
 
@@ -1256,6 +1308,7 @@ export const aprobarVerdes: HerramientaAccion<ArgsAprobarVerdes> = {
         const r = await armarVerdes(a, args);
         if (!r.ok) return { estado: 'failed', resultado: { motivo: r.motivo } };
         const aprobados: string[] = [];
+        const enRevision: string[] = [];
         const fallidos: { nombre: string; motivo: string }[] = [];
         // Uno por uno, cada uno con su llave: la base revisa nivel 2, tope y candado en cada pago.
         for (const v of r.x.verdes) {
@@ -1265,11 +1318,14 @@ export const aprobarVerdes: HerramientaAccion<ArgsAprobarVerdes> = {
                 p_canal: canalDe(a), p_tope: null,
             });
             if (error || !data) fallidos.push({ nombre: v.nombre, motivo: motivoDePlata(error, 'aprobar_comprobante') });
-            else aprobados.push(v.nombre);
+            else {
+                aprobados.push(v.nombre);
+                if (data?.revision_familia === true) enRevision.push(v.nombre);
+            }
         }
         return {
             estado: !aprobados.length ? 'failed' : fallidos.length ? 'partial' : 'executed',
-            resultado: { aprobados: aprobados.length, fallidos, suman: r.x.verdes.filter((v) => aprobados.includes(v.nombre)).reduce((s, v) => s + v.monto, 0) },
+            resultado: { aprobados: aprobados.length, fallidos, en_revision: enRevision, suman: r.x.verdes.filter((v) => aprobados.includes(v.nombre)).reduce((s, v) => s + v.monto, 0) },
         };
     },
     mensajeResultado(r) {
@@ -1279,6 +1335,7 @@ export const aprobarVerdes: HerramientaAccion<ArgsAprobarVerdes> = {
         if (!x.aprobados) return `No se aprobó ninguno. ${fallas.slice(0, 3).join(' · ')}`.trim();
         return [
             `Quedaron aprobados ${plural(x.aprobados, 'pago', 'pagos')} por ${cop(x.suman)}. A cada familia le llegó el aviso.`,
+            (x.en_revision ?? []).length ? `${(x.en_revision as string[]).slice(0, 3).join(', ')}: ${AVISO_REVISION_FAMILIA}` : '',
             fallas.length ? `No se aprobaron ${fallas.length}: ${fallas.slice(0, 3).join(' · ')}.` : '',
         ].filter(Boolean).join(' ');
     },

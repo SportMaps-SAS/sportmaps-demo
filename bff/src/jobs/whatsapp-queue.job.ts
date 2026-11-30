@@ -24,6 +24,7 @@ import {
 } from '../services/wa-comprobante-por-clasificar.service';
 import crypto from 'node:crypto';
 import { supabase } from '../config/supabase';
+import { ESPERAR_RAFAGA_COMPROBANTE_MS } from '../services/whatsapp-cola-espera';
 import {
     downloadMedia, sendTextMessage, sendInteractiveButtons, aFormatoWhatsApp, type WhatsAppIntegration,
 } from '../services/whatsapp.service';
@@ -34,7 +35,7 @@ import { extractReceipt } from '../services/ocr.service';
 import { conContextoLlm } from '../services/llm-usage.service';
 import { extractEnrollmentForm, type EnrollmentFormResult } from '../services/enrollment-ocr.service';
 import { buildVerdictContext } from '../services/receipt-context.service';
-import { normalizeDestination, normalizeReference, evaluateVerdict, destinationMatchesRegistered } from '../services/receipt-verdict';
+import { normalizeDestination, normalizeReference, formasGuardadasDeReferencia, evaluateVerdict, destinationMatchesRegistered } from '../services/receipt-verdict';
 import { evaluatePaymentReceipt, redRejectionMessage } from '../services/receipt-approval.service';
 import { frenarSiExcedeLimite } from '../services/wa-limite-comprobantes.service';
 import { revinculacionPendiente } from '../services/wa-revinculacion.service';
@@ -46,7 +47,7 @@ import {
     anunciaComprobante, normalizarFrase, PASOS_SIN_CUENTA, humanoReciente, type ComprobanteAnunciado, type FilaReciente,
 } from '../services/whatsapp-reglas-turno';
 import {
-    pagosPendientesDe, resolverPago, describirPago, mensajeElegirPago,
+    pagosPendientesDe, resolverPago, describirPago, mensajeElegirPago, montoCubreElCobro,
     type PagoPendiente,
 } from '../services/whatsapp-receipt-matching.service';
 import { identificarStaffPorTelefono, recibirPlanillaDeStaff } from '../services/whatsapp-asistencia-staff.service';
@@ -66,8 +67,12 @@ import {
     PREGUNTA_DEPORTISTA, PASO_PREGUNTA_DEPORTISTA, TEXTO_YA_REGISTRADO, type LlavesDeFicha,
     PASO_PREGUNTA_ASISTENTE, TEXTO_VENTA_REPETIDO, paraElServicio, nombreDeAsistenteEnTextos,
     PASO_CONFIRMAR_ASISTENTE, PASO_VENTA_INCOMPLETO, BOTONES_MISMO_ASISTENTE, preguntaMismoAsistente, preguntaDeDatosDeServicio,
-    textoCapturaIncompleta,
+    textoCapturaIncompleta, identidadesDelTelefono,
 } from '../services/whatsapp-comprobante-de-ficha.service';
+import {
+    revisarDestino, textoRecibidoALaEscuela, conceptosDichos, type PersonaDeLaFamilia, type DestinoDudoso,
+    cobroCreadoContradiceLoEscrito, sumarIdentidadesDeLaRpc, type IdentidadesRpc,
+} from '../services/whatsapp-destino-seguro.service';
 import type { DatosDeRegistro } from '../services/whatsapp-datos-de-registro';
 import {
     SIN_REGISTRO, registroDeFicha, registroDeNota, registroDeChatPrevio, registroGuardado, textosDeLaVenta, faltantesDe,
@@ -76,8 +81,9 @@ import {
 import { unirDatosDeRegistro } from '../services/whatsapp-datos-de-registro';
 import type { BotonInteractivo } from '../services/whatsapp.service';
 import {
-    leerTextosDelComprobante, decidirCobroPorTexto, type CobroParcial,
+    leerTextosDelComprobante, decidirCobroPorTexto, nombraDeportista, textoCuentaParaElPago, type CobroParcial, type CobroRecordado,
 } from '../services/whatsapp-cobro-por-texto.service';
+import { mesesDelTexto } from '../services/whatsapp-eleccion-de-pago.service';
 import {
     cargarRecargos, montoEsperado, textoExcedente, huellasDelComprobante, referenciasDelComprobante,
     ordenarDelMasAntiguo, cubrirCobrosConComprobante,
@@ -99,7 +105,7 @@ import { modoDiscreto, escuelaActiva } from '../services/whatsapp-modo-discreto'
 import { modoDiscretoEfectivo } from '../services/whatsapp-ajustes-escuela.service';
 import type { Verdict } from '../services/receipt-verdict';
 import type { Motivo } from '../services/motivos-de-cobro';
-import { MOTIVO_DE_OTRO_CONCEPTO } from '../services/whatsapp-otro-concepto.service';
+import { MOTIVO_DE_OTRO_CONCEPTO, conceptoNombrado, MINUTOS_TEXTO_ANTES_DE_LA_FOTO } from '../services/whatsapp-otro-concepto.service';
 import {
     cobroDesdeComprobanteActivo, preciosDeMotivos, motivoPorMonto, decidirConEsperado, opcionesDeMotivo, sePuedeCrearSoloPorMonto,
     crearCobroDesdeComprobante, anularCobroCreado, pendientesDelLead, leadPorTelefono, destinoExactoDelComprobante,
@@ -113,6 +119,7 @@ import {
     cobroAbiertoDelAtleta, reconocerAtletaDelClub, corregirServicioPorMonto, duenoDelCobro, type CobroAbierto,
 } from '../services/wa-cobro-abierto.service';
 import { esAliasDeUsuario } from '../services/whatsapp-usuario-meta';
+import { TEXTO_DEL_LIBRO, type CodigoDelLibro } from '../services/libro-comprobantes-errores';
 import {
     conceptosEsperadosDe, elegirEsperado, consumirEsperado, type ConceptoEsperado,
 } from '../services/wa-concepto-esperado.service';
@@ -137,7 +144,7 @@ import {
     difiereDelCobro, motivoMontoDistintoAplicado, textoMinimosEnFecha, sumaDeAbonosDeServicio, propuestaSumaDeAbonos,
     textoSumaDeAbonos, propuestaDeCobroPrevio, type PagoPrevioDeServicio,
     imagenConPlataSinRastro, textoDeCaptura, CODIGO_CAPTURA_SIN_CONTEXTO, PASOS_CON_DATOS_DE_PAGO, DIAS_DATOS_DE_PAGO,
-    type DestinoDeCuenta,
+    type DestinoDeCuenta, esCorreccionDeResultado, motivoReclamo, TEXTO_RECLAMO_RECIBIDO,
 } from '../services/wa-cola-reglas';
 import { nombresDeAsistentesEn, textoVariosAsistentes } from '../services/whatsapp-datos-de-registro';
 
@@ -210,7 +217,7 @@ export function pistaDesdeTextos(textos: (string | null | undefined)[]): PistaDe
 // captura del correo de estado de cuenta y siguió con «llevo varios meses sin
 // asistir» y «no entiendo porque me estan cobrando?». El camino de familia sin
 // cuenta no leía la imagen ni el texto: respondió «Recibí tu comprobante 📄 …
-// se lo paso a la escuela para que lo aplique» y dejó la fila en el buzón de
+// se lo paso a la escuela para que lo registre» y dejó la fila en el buzón de
 // comprobantes (`escalated`) como si fuera un pago. Era un reclamo.
 
 /**
@@ -264,7 +271,7 @@ async function textosCercanos(fila: FilaCola): Promise<(string | null | undefine
                 .select('text_body, created_at')
                 .eq('conversation_id', (conv as any).id)
                 .eq('direction', 'inbound')
-                .gte('created_at', new Date(base - 15 * 60_000).toISOString())
+                .gte('created_at', new Date(base - MINUTOS_TEXTO_ANTES_DE_LA_FOTO * 60_000).toISOString())
                 .lte('created_at', new Date(base + 5 * 60_000).toISOString())
                 .limit(30);
             for (const m of (Array.isArray(data) ? data : []) as any[]) textos.push(m?.text_body);
@@ -273,6 +280,49 @@ async function textosCercanos(fila: FilaCola): Promise<(string | null | undefine
         // Sin textos se decide solo con el pie y la lectura.
     }
     return textos;
+}
+
+/** Días hacia atrás en los que un recordatorio de cobro cuenta como «el que está respondiendo». */
+export const DIAS_RECORDATORIO_RESPONDIDO = 10;
+
+/**
+ * (2026-11-27, decisión del usuario) Los cobros que se le RECORDARON a este número en los últimos días: plantillas de
+ * cobro (recordatorio, vencido, cobro creado, estado de cuenta; `payload.step = 'cobro_*'` con `payload.payment_id`),
+ * del más reciente al más viejo. UNA lectura por fila (la conversación + sus salientes), solo cuando hay 2+ cobros
+ * posibles. Nunca lanza: ante un error, [].
+ */
+export async function cobrosRecordadosAlContacto(fila: FilaCola): Promise<CobroRecordado[]> {
+    try {
+        const { data: conv } = await supabase.from('whatsapp_conversations')
+            .select('id').eq('integration_id', fila.integration_id).eq('contact_wa_id', fila.wa_phone_number)
+            .maybeSingle();
+        if (!(conv as any)?.id) return [];
+        const base = fila.created_at ? new Date(fila.created_at).getTime() : Date.now();
+        const { data } = await supabase.from('whatsapp_messages')
+            .select('payload, created_at')
+            .eq('conversation_id', (conv as any).id)
+            .eq('direction', 'outbound')
+            .gte('created_at', new Date(base - DIAS_RECORDATORIO_RESPONDIDO * 86_400_000).toISOString())
+            .lte('created_at', new Date(base).toISOString())
+            .order('created_at', { ascending: false })
+            .limit(40);
+        const out: CobroRecordado[] = [];
+        for (const m of (Array.isArray(data) ? data : []) as any[]) {
+            const paso = String(m?.payload?.step ?? '');
+            const id = m?.payload?.payment_id;
+            if (!paso.startsWith('cobro_') || typeof id !== 'string' || !id || out.some((r) => r.id === id)) continue;
+            // (D1, auditoría 5) Qué cobros cubría el mensaje y cuánto cobraba. Un saliente sin `payment_ids` (de antes
+            // de este cambio) no dice si era de uno o de varios: queda con la lista vacía y no cuenta.
+            const ids = Array.isArray(m?.payload?.payment_ids)
+                ? (m.payload.payment_ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x)
+                : [];
+            const monto = Number(m?.payload?.monto_cobrado);
+            out.push({ id, cobros: ids, monto: m?.payload?.monto_cobrado != null && Number.isFinite(monto) ? monto : null });
+        }
+        return out;
+    } catch {
+        return [];
+    }
 }
 
 /** ¿Escribió una persona de la escuela en este chat en los últimos 15 min? Nunca lanza; ante el error, false. */
@@ -321,6 +371,49 @@ async function pistaDeCobro(fila: FilaCola): Promise<PistaDeCobro | null> {
         return pistaDesdeTextos(await textosCercanos(fila));
     } catch {
         return null;
+    }
+}
+
+/**
+ * (H2, Monster 2026-11-18) Los cobros pendientes de TODAS las identidades del teléfono: los del perfil
+ * identificado (`pagosPendientesDe`) y los de los otros perfiles con ese celular, sus hijos (aunque el cobro tenga
+ * `parent_id` NULL) y las fichas por teléfono (la hija sin cuenta en `unregistered_athletes`). Antes solo se veían
+ * los del perfil que eligió `wa_identify_by_phone` y el comprobante de la hija cayó en el torneo de la mamá.
+ * `personasExtra`: las personas del teléfono con nombre (para leerlas en lo que escribe la familia).
+ * Nunca lanza: ante un error, los del perfil.
+ */
+/** Las identidades que trajo la RPC, por fila (se sueltan al terminar la fila). */
+const identidadesRpcDeFilas = new Map<string, IdentidadesRpc>();
+
+async function pendientesDeTodoElTelefono(fila: FilaCola, parentId: string): Promise<{
+    pendientes: PagoPendiente[]; personasExtra: PersonaDeLaFamilia[];
+}> {
+    const propios = (await pagosPendientesDe(parentId, fila.school_id))
+        .map((p) => (p.persona || p.child_id ? p : { ...p, persona: `p:${parentId}` }));
+    try {
+        const fichas = await fichasPorTelefono(fila.school_id, fila.wa_phone_number)
+            .catch(() => ({ childIds: [] as string[], unregisteredIds: [] as string[] }));
+        const rpc = identidadesRpcDeFilas.get(fila.id);
+        const ids = await identidadesDelTelefono(fila.school_id, fila.wa_phone_number, parentId, fichas ?? undefined,
+            { rpcTraeLlaves: Array.isArray(rpc?.llaves?.parent_ids) });
+        sumarIdentidadesDeLaRpc(ids, rpc, parentId);
+        const personasExtra = [...ids.nombres.entries()].map(([clave, nombre]) => ({ clave, nombre }));
+        const nombrar = (p: PagoPendiente): PagoPendiente =>
+            (!p.atleta && p.persona && ids.nombres.has(p.persona) ? { ...p, atleta: ids.nombres.get(p.persona)! } : p);
+        if (!ids.otrosPerfiles.length && !ids.childIds.length && !ids.unregisteredIds.length) {
+            return { pendientes: propios.map(nombrar), personasExtra };
+        }
+        const sinRegistrar = new Map([...ids.nombres.entries()].filter(([k]) => k.startsWith('u:')).map(([k, v]) => [k.slice(2), v]));
+        const otros = await pendientesPorLlaves(fila.school_id, {
+            parentId: null, parentIds: ids.otrosPerfiles, childIds: ids.childIds, unregisteredIds: ids.unregisteredIds,
+        }, sinRegistrar);
+        const vistos = new Set(propios.map((p) => p.id));
+        const todos = [...propios, ...(Array.isArray(otros) ? otros : []).filter((p) => !vistos.has(p.id))]
+            .map(nombrar)
+            .sort((a, b) => String(a.due_date ?? '9999').localeCompare(String(b.due_date ?? '9999')));
+        return { pendientes: todos, personasExtra };
+    } catch {
+        return { pendientes: propios, personasExtra: [] };
     }
 }
 
@@ -376,12 +469,12 @@ const M = {
 
     numeroAmbiguo:
         'Recibí tu comprobante 📄 Tu número está en más de una cuenta de la escuela, ' +
-        'así que se lo paso a la escuela para que lo aplique a la que corresponde.',
+        'así que se lo paso a la escuela para que lo registre a la que corresponde.',
 
     // Familia reconocida (por OTP) cuya conversación ya no tiene acudiente: no
     // debería pasar, pero si pasa no se le pide nada — lo resuelve un humano.
     escaladoSinAcudiente:
-        'Recibí tu comprobante 📄 Se lo paso a la escuela para que lo aplique.',
+        'Recibí tu comprobante 📄 Se lo paso a la escuela para que lo registre.',
 
     sinPendientes:
         'Recibí tu comprobante, pero ahora mismo no tienes cobros pendientes ✅ ' +
@@ -678,18 +771,20 @@ export function columnasDeLectura(
     veredicto: ReturnType<typeof evaluateVerdict>,
     sha: string,
 ): Record<string, unknown> {
+    // (Base v7, punto 4) Archivo nuevo → huella, referencia y su normalizada DEL ARCHIVO NUEVO, o NULL. Nunca
+    // `undefined`: PostgREST omite esas llaves y dejaba la lectura del comprobante ANTERIOR en el cobro.
     return {
-        receipt_image_sha256: sha,
-        receipt_image_sha256_source: 'server_verified',
-        ocr_amount: ocr.amount, ocr_currency: ocr.currency ?? null,
-        ocr_date: ocr.date, ocr_time: ocr.time ?? null, ocr_bank: ocr.bank,
-        ocr_reference: ocr.reference, ocr_destination: ocr.destination,
+        receipt_image_sha256: sha || null,
+        receipt_image_sha256_source: sha ? 'server_verified' : null,
+        ocr_amount: ocr.amount ?? null, ocr_currency: ocr.currency ?? null,
+        ocr_date: ocr.date ?? null, ocr_time: ocr.time ?? null, ocr_bank: ocr.bank ?? null,
+        ocr_reference: ocr.reference ?? null, ocr_destination: ocr.destination ?? null,
         ocr_destination_name: ocr.destinationName ?? null,
-        ocr_provider: ocr.provider,
+        ocr_provider: ocr.provider ?? null,
         // Quién hizo la transferencia (reporte «Torneos: quién pagó qué», 2026-10-24).
         ocr_origin_name: ocr.originName ?? null,
         ocr_raw_response: respuestaCruda(ocr.rawResponse),
-        receipt_reference_norm: veredicto.referenceNorm ?? normalizeReference(ocr.reference),
+        receipt_reference_norm: normalizeReference(ocr.reference),
         receipt_verdict: veredicto.verdict,
         receipt_verdict_reasons: veredicto.reasons,
         receipt_verdict_at: new Date().toISOString(),
@@ -708,6 +803,22 @@ export function columnasDeLectura(
  * solo) y sin escribirle al acudiente. Un solo estampado para los tres caminos
  * evita que diverjan en qué columnas llenan.
  */
+/**
+ * (N5, auditoría 7) Método y canal del cobro: cuáles están VACÍOS (NULL) y se pueden llenar con 'transfer' al estampar.
+ * Un valor que ya está (efectivo, saldo a favor, pasarela, 'manual' por defecto de la tabla…) NUNCA se cambia. Ante la
+ * duda (no se pudo leer), ninguno. Nunca lanza.
+ */
+export async function mediosVacios(paymentId: string): Promise<{ metodo: boolean; canal: boolean }> {
+    try {
+        const { data, error } = await supabase.from('payments')
+            .select('payment_method, payment_channel').eq('id', paymentId).maybeSingle();
+        if (error || !data || Array.isArray(data)) return { metodo: false, canal: false };
+        return { metodo: (data as any).payment_method == null, canal: (data as any).payment_channel == null };
+    } catch {
+        return { metodo: false, canal: false };
+    }
+}
+
 export async function estamparComprobante(
     ctx: Pick<ContextoAplicacion, 'schoolId' | 'storagePath' | 'sha' | 'ocr' | 'log' | 'queueId'>,
     pago: PagoPendiente,
@@ -732,7 +843,12 @@ export async function estamparComprobante(
      */
     opciones: {
         estados?: string[];
-        archivo?: string;
+        /**
+         * (D-A8, auditoría 6) `null`: escritura optimista igual, pero «sin archivo»: solo si el cobro SIGUE sin
+         * comprobante (`receipt_url IS NULL`), también con `estados` propios. Así un comprobante que la familia sube por
+         * la app en ese instante no se pisa sin historial.
+         */
+        archivo?: string | null;
         categoria?: { paymentCategory: string | null; concept: string | null };
     } = {},
 ): Promise<ResultadoEstampado> {
@@ -755,6 +871,7 @@ export async function estamparComprobante(
      */
     const ctxPago = await buildVerdictContext(ctx.schoolId, {
         referenceNorm: normalizeReference(ctx.ocr.reference),
+        reference: ctx.ocr.reference ?? null,
         imageSha256: ctx.sha,
         expectedAmount: esperado ?? pago.amount,
         paymentId: pago.id,
@@ -766,13 +883,30 @@ export async function estamparComprobante(
         '[wa-queue] veredicto',
     );
 
+    // (N5, auditoría 7) Un comprobante que llega por WhatsApp es una TRANSFERENCIA, pero método y canal solo se llenan
+    // con 'transfer' donde están VACÍOS (NULL); un valor que ya tienen —el efectivo de un abono anterior, saldo a favor,
+    // la pasarela, el 'manual' por defecto— NUNCA se cambia (el libro y `auto_approve_payment` leen el canal de la
+    // FILA, base 20261127130504: cambiarlo movía un abono de caja al libro de transferencias). La escritura exige que
+    // sigan vacíos (`.is(…, null)`): si alguien los llenó entre la lectura y el update, no se estampa (actualizado:
+    // false → bandeja) en vez de pisarlo. Nunca 'pse'/'card' (eso lo escribe solo la pasarela real).
+    const vacios = await mediosVacios(pago.id);
     let estampar = supabase.from('payments').update({
         receipt_url: ctx.storagePath,
         receipt_storage_bucket: BUCKET,
         ...columnasDeLectura(ctx.ocr, veredicto, ctx.sha),
+        ...(vacios.metodo ? { payment_method: 'transfer' } : {}),
+        ...(vacios.canal ? { payment_channel: 'transfer' } : {}),
         status: 'awaiting_approval',
     }).eq('id', pago.id).in('status', opciones.estados ?? ['pending', 'overdue']);
+    if (vacios.metodo) estampar = estampar.is('payment_method', null);
+    if (vacios.canal) estampar = estampar.is('payment_channel', null);
     if (opciones.archivo) estampar = estampar.eq('receipt_url', opciones.archivo);
+    // (2026-11-27, auditoría de 391 comprobantes) Un cobro guarda UN archivo: el segundo comprobante pisaba al
+    // primero (receipt_url y ocr_amount; Inés Mariana: 5 comprobantes al mismo cobro). En el camino del bot
+    // (pending/overdue) nunca se estampa sobre un cobro que ya tiene comprobante: `actualizado: false` y la fila
+    // va a la bandeja. Los caminos con `estados` propios (saldo de un abono, enlace público) siguen como estaban,
+    // salvo que pidan `archivo: null` (D-A8: Por clasificar sin archivo previo).
+    else if (opciones.archivo === null || !opciones.estados) estampar = estampar.is('receipt_url', null);
     const { data: estampados, error: stampErr } = await estampar.select('id');
 
     if (stampErr) {
@@ -854,6 +988,27 @@ export async function aplicarComprobante(
 ): Promise<ResultadoAplicacion> {
     const estampado = await estamparComprobante(ctx, pago, extra.esperado, extra.estados ? { estados: extra.estados } : {});
 
+    // (H9, 2026-11-27) La escritura no tocó ninguna fila: el cobro dejó de estar pendiente (la escuela lo registró,
+    // la familia lo subió por la app, ya tenía comprobante) entre la búsqueda y el estampado. Nada de «recibido en
+    // tal cobro»: la fila queda en la bandeja con el motivo y las huellas, y a la familia solo «recibido».
+    if (estampado.ok && !estampado.actualizado) {
+        await ctx.responder(
+            `Recibí tu comprobante${ctx.ocr?.amount ? ` de *${pesos(Number(ctx.ocr.amount))}*` : ''} 📄 ` +
+            'Se lo paso a la escuela para que lo revise y te confirme por aquí.',
+            'comprobante_a_la_escuela',
+        );
+        await cerrar(ctx.queueId, 'ignored', {
+            result_type: 'escalated',
+            matched_parent_id: ctx.parentId,
+            matched_child_id: pago.child_id,
+            error_message: (`cobro_cambio: ${describirPago(pago)} ya no estaba pendiente o ya tenía un comprobante cuando se iba a estampar; `
+                + 'el comprobante NO quedó en ningún cobro: aplíquenlo a mano').slice(0, 500),
+            pregunta_ocr: huellasConLectura({ sha: ctx.sha, ocr: ctx.ocr, storagePath: ctx.storagePath, parentId: ctx.parentId }),
+        });
+        ctx.log?.warn?.({ queueId: ctx.queueId, paymentId: pago.id }, '[wa-queue] el estampado no tocó el cobro: a la bandeja');
+        return { ok: false, duplicado: false };
+    }
+
     if (!estampado.ok) {
         // 23505 sobre `uq_payments_school_ocr_reference` NO es un fallo: ver
         // el comentario en `estamparComprobante`.
@@ -863,7 +1018,7 @@ export async function aplicarComprobante(
                 ? ` Ya está aplicado a *${yaAplicado.concept}* por ${cop(Number(yaAplicado.amount))}.`
                 : '';
             await ctx.responder(
-                `Ese comprobante ya lo había recibido, así que no lo apliqué de nuevo.${donde}\n\n` +
+                `Ese comprobante ya lo había recibido, así que no se registra de nuevo.${donde}\n\n` +
                 'Si hiciste otra transferencia, mándame el comprobante de esa — el número de ' +
                 'aprobación tiene que ser distinto.',
                 'comprobante_repetido',
@@ -883,27 +1038,46 @@ export async function aplicarComprobante(
         return { ok: false, duplicado: false };
     }
 
-    const cubre = extra.cubre ?? [];
+    let cubre = extra.cubre ?? [];
+    /** (D8, auditoría 5) El reparto falló: el principal quedó con el comprobante entero y los otros, sin él. */
+    let repartoFallido = false;
     if (cubre.length) {
         const r = await cubrirCobrosConComprobante(ctx.schoolId, pago.id, cubre.map((c) => c.id));
-        // Si falla, el principal queda con el comprobante entero: al aprobarlo,
-        // lo de más se vuelve saldo a favor y se descuenta de esos mismos
-        // cobros pendientes. No se pierde plata; queda en el log.
-        if (!r.ok) ctx.log?.warn?.({ queueId: ctx.queueId, paymentId: pago.id, err: r.error }, '[wa-queue] no se pudieron cubrir los otros cobros');
+        // Si falla, el principal queda con el comprobante entero (en revisión): la escuela lo reparte. No se pierde
+        // plata; queda en el log y en la fila. A la familia se le nombra SOLO lo que de verdad quedó con el comprobante.
+        if (!r.ok) {
+            ctx.log?.warn?.({ queueId: ctx.queueId, paymentId: pago.id, err: r.error }, '[wa-queue] no se pudieron cubrir los otros cobros');
+            repartoFallido = true;
+            cubre = [];
+            const otros = (extra.cubre ?? []).map((c) => describirPago(c)).join(' + ');
+            extra = {
+                ...extra,
+                motivo: `reparto_fallido: el comprobante cubría también ${otros}, pero no se pudo repartir (quedó entero en ${describirPago(pago)}): `
+                    + `repártanlo a mano. ${extra.motivo ?? ''}`.trim(),
+            };
+        }
     }
 
-    const resultado: { action: string; reason?: string | null } = extra.soloRevision
+    const evaluado: { action: string; reason?: string | null; estadoFinal?: string | null } = extra.soloRevision || repartoFallido
         ? { action: 'manual_review' }
         : await evaluatePaymentReceipt(pago.id, ctx.log);
+    // (2026-11-27) Aprobado pero el cobro quedó `partial` (abono): para la familia y para lo que sigue (agenda de la
+    // clase de prueba, venta) NO es un pago aprobado. Se dice «abono» y no se activa nada.
+    const resultado: { action: string; reason?: string | null } = evaluado.action === 'approved' && evaluado.estadoFinal === 'partial'
+        ? { ...evaluado, action: 'approved_partial' }
+        : evaluado;
 
     // 8. Contarle al acudiente qué pasó, nombrando el pago para que pueda corregir.
     let respuesta: string;
     const destino = cubre.length
         ? [pago, ...cubre].map((c) => `*${describirPago(c)}*`).join(' y ')
         : `*${describirPago(pago)}*`;
-    if (resultado.action === 'approved') {
-        respuesta = `¡Listo! ✅ Apliqué tu pago a ${destino}.`
-            + (restantes.length ? '' : ' Queda al día.');
+    if (resultado.action === 'approved_partial') {
+        respuesta = TEXTOS_AUTO_APROBACION.abono(ctx.ocr?.amount ? ` de *${pesos(Number(ctx.ocr.amount))}*` : '', destino);
+    } else if (resultado.action === 'approved') {
+        // (H13, 2026-11-27) Lo aprobó la regla de auto-aprobación de la escuela: se puede decir que quedó
+        // registrado, pero sin «Queda al día» (se calculaba con los pendientes de UN perfil del teléfono).
+        respuesta = TEXTOS_AUTO_APROBACION.cobro(ctx.ocr?.amount ? ` de *${pesos(Number(ctx.ocr.amount))}*` : '', destino);
     } else if (resultado.action === 'rejected') {
         respuesta =
             `Revisé tu comprobante para ${destino} y no lo pude validar.\n\n` +
@@ -913,7 +1087,7 @@ export async function aplicarComprobante(
         // para octubre. La escuela lo confirma.» El cobro se nombra por su mes
         // (mensualidad) o por su tipo (inscripción, seguro, torneo…).
         respuesta = cubre.length
-            ? `Recibí tu comprobante y lo apliqué a ${destino} 📄\n\nLa escuela lo está revisando y te confirma en poco tiempo.`
+            ? `Recibí tu comprobante 📄 Lo dejé en revisión con ${destino}.\n\nLa escuela lo revisa y te confirma por aquí.`
             : textoCierreEnRevision({
                 monto: ctx.ocr?.amount ?? null,
                 atleta: pago.atleta,
@@ -953,7 +1127,7 @@ export async function aplicarComprobante(
     const salida = await ctx.responder(respuesta, paso, botones, extra.linea, payloadExtra) as { ok?: boolean; error?: string } | undefined;
     // En revisión y Meta rechazó el texto por ventana cerrada (cola atrasada
     // más de 24 h): `comprobante_en_revision` si está aprobada; si no, como antes.
-    if (resultado.action !== 'approved' && resultado.action !== 'rejected'
+    if (resultado.action !== 'approved' && resultado.action !== 'approved_partial' && resultado.action !== 'rejected'
         && salida?.ok === false && esErrorDeVentana(salida.error)) {
         await avisarRevisionTrasVentana(ctx, pago).catch(() => undefined);
     }
@@ -965,7 +1139,8 @@ export async function aplicarComprobante(
     // siguen tomando igual), para que la bandeja la muestre en ACCIÓN con los dos valores hasta que la escuela
     // decida el pago. El cobro NO cambia de estado. No aplica a un cobro que el asistente acaba de crear por ese
     // monto (abono de un servicio), ni a un comprobante rechazado.
-    const valorEsperado = extra.esperado ?? Number(pago.amount);
+    // (D8) Reparto fallido: el cobro tiene un comprobante por MÁS de su valor y la escuela lo tiene que ver (acción).
+    const valorEsperado = repartoFallido ? Number(pago.amount) : (extra.esperado ?? Number(pago.amount));
     const montoDistinto = resultado.action !== 'rejected' && extra.linea?.nuevo !== true
         && difiereDelCobro(ctx.ocr?.amount ?? null, valorEsperado);
     await cerrar(ctx.queueId, montoDistinto ? 'ignored' : 'done', {
@@ -1164,6 +1339,8 @@ async function preguntarMesOQuien(a: {
     responder: Responder;
     /** (R4) El pie, la nota del comprobante y los textos de la ráfaga: de ahí salen el hijo y el mes que nombró. */
     textos?: (string | null | undefined)[];
+    /** (Auditoría 7) La ventana completa: veto de `hijoNombrado` si nombra a otro hijo. */
+    ventana?: (string | null | undefined)[];
     alFallar?: (motivo: string) => Promise<void>; log?: Logger;
 }): Promise<boolean> {
     try {
@@ -1177,7 +1354,7 @@ async function preguntarMesOQuien(a: {
         // noviembre de mi hija Antonella» recibió «¿De cuál deportista es?»; «Mensualidad Isabella Rodríguez
         // Amórtegui» recibió «¿de qué mes?» de Juliana, la hermana que sí está en la ficha de ese número.
         const textos = a.textos ?? [a.fila.media_caption, a.ocr.description];
-        const nombrado = todos.length > 1 ? hijoNombrado(textos, todos) : null;
+        const nombrado = todos.length > 1 ? hijoNombrado(textos, todos, a.ventana) : null;
         if (!nombrado && await deportistaNombradoFueraDeLaFicha(a, todos, textos)) return true;
         const ds = nombrado ? [nombrado] : todos;
         if (ds.length === 1) {
@@ -1188,7 +1365,7 @@ async function preguntarMesOQuien(a: {
                 // nada: a la bandeja con la propuesta, y a la familia el cierre de una línea.
                 const sujeto = d.nombre ?? 'deportista sin identificar';
                 const delMes = `${nombreDelMes(mes.mes).toLowerCase()} ${mes.anio}`;
-                await a.responder(textoCierreEnRevision({ monto, atleta: d.nombre, para: nombreDelMes(mes.mes).toLowerCase() }), 'resultado_comprobante_guiado');
+                await a.responder(textoCierreEnRevision({ monto, atleta: d.nombre, para: nombreDelMes(mes.mes).toLowerCase(), sinCobro: true }), 'resultado_comprobante_guiado');
                 await cerrar(a.fila.id, 'ignored', {
                     result_type: 'escalated', matched_parent_id: a.parentId, ...(d.tipo === 'child' ? { matched_child_id: d.id } : {}),
                     error_message: motivoConPropuesta(
@@ -1299,6 +1476,13 @@ export async function obtenerArchivoDeFila(
 ): Promise<ArchivoObtenido> {
     let mime = fila.media_mime_type ?? 'image/jpeg';
 
+    // (2026-11-27) Todo archivo se guarda antes de decidir; las ramas que después lo vuelven a pedir lo toman de la
+    // memoria de este procesamiento en vez de releerlo del bucket.
+    const enMemoria = fila.storage_path ? archivosGuardados.get(fila.id) : undefined;
+    if (enMemoria && enMemoria.storagePath === fila.storage_path) {
+        return { ok: true, base64: enMemoria.base64, mime: enMemoria.mime, storagePath: enMemoria.storagePath };
+    }
+
     if (fila.storage_path) {
         const { data: blob, error } = await supabase.storage.from(BUCKET).download(fila.storage_path);
         if (error || !blob) return { ok: false, error: `no se pudo releer del bucket: ${error?.message}`, transitorio: true };
@@ -1316,7 +1500,15 @@ export async function obtenerArchivoDeFila(
     const base64 = bajada.base64;
     mime = bajada.mimeType ?? mime;
     if (!opciones.guardar) return { ok: true, base64, mime, storagePath: null };
+    return subirArchivoDeFila(fila, base64, mime);
+}
 
+/**
+ * Sube al bucket un archivo YA bajado (en memoria) y estampa `storage_path`. Lo usa `obtenerArchivoDeFila` y, desde
+ * 2026-11-27 (I-7), los contactos personales de la dueña: el archivo se baja en memoria, se lee, y solo se guarda si
+ * es un comprobante.
+ */
+async function subirArchivoDeFila(fila: FilaCola, base64: string, mime: string): Promise<ArchivoObtenido> {
     const ext = mime === 'application/pdf' ? 'pdf' : (mime.split('/')[1] ?? 'jpg');
     const storagePath = `${fila.school_id}/whatsapp/${fila.id}.${ext}`;
     const { error: upErr } = await supabase.storage.from(BUCKET)
@@ -1338,8 +1530,31 @@ export async function obtenerArchivoDeFila(
     // ya ven el valor estampado.
     fila.storage_path = storagePath;
     fila.media_mime_type = mime;
+    archivosGuardados.set(fila.id, { base64, mime, storagePath });
 
     return { ok: true, base64, mime, storagePath };
+}
+
+/** Lo que este procesamiento ya bajó y guardó, por fila (se suelta al terminar la fila, en `procesarFila`). */
+const archivosGuardados = new Map<string, { base64: string; mime: string; storagePath: string }>();
+
+/**
+ * (M-8, 2026-11-27) Suelta lo que `obtenerArchivoDeFila` dejó en memoria para esta fila. `procesarFila` lo hace al
+ * terminar; quien llama `obtenerArchivoDeFila` por fuera del worker (la recuperación en lote) lo llama al terminar
+ * con la fila, o el base64 queda en el Map mientras viva el proceso.
+ */
+export function soltarArchivoDeFila(filaId: string): void {
+    archivosGuardados.delete(filaId);
+}
+
+/**
+ * (I-7, 2026-11-27, Ley 1581) Contacto `personal` del WhatsApp de la dueña (Coexistence): sus fotos son su vida
+ * privada. Solo se guarda lo que es un comprobante: lo dice el pie o los textos cercanos (hablan de pago) o, con el
+ * asistente encendido, el lector. Para los demás contactos el archivo se guarda como siempre. Pura.
+ */
+export function guardarArchivoDeContacto(a: { tipo: string | null | undefined; hablaDePago: boolean; lectorDiceComprobante?: boolean }): boolean {
+    if (a.tipo !== 'personal') return true;
+    return a.hablaDePago || a.lectorDiceComprobante === true;
 }
 
 /**
@@ -1521,6 +1736,14 @@ async function referenciaYaUsada(schoolId: string, ocr: { reference?: string | n
     }
 }
 
+/**
+ * (Auditoría 7, regla 1) TODO lo escrito en la ventana del comprobante (pie y textos de la ráfaga SIN filtrar) más la
+ * nota: el veto de `hijoNombrado` (si ahí aparece otro hijo, el nombre no decide).
+ */
+async function ventanaDelComprobante(fila: FilaCola, ocr: { description?: string | null }): Promise<(string | null | undefined)[]> {
+    return [...await textosCercanos(fila), ocr.description];
+}
+
 /** (R4) El pie, la nota del comprobante y lo que la familia escribió alrededor: de ahí sale el hijo que nombró. */
 async function loEscritoConElPago(fila: FilaCola, ocr: { description?: string | null }): Promise<(string | null | undefined)[]> {
     return soloLoDelPago(fila.media_caption, ocr.description, await textosCercanos(fila));
@@ -1535,9 +1758,23 @@ const HABLA_DEL_PAGO_RE = /\b(pago|pagos|pague|pagar|pagando|mensualidad|mensual
  */
 function soloLoDelPago(
     pie: string | null | undefined, nota: string | null | undefined, cercanos: (string | null | undefined)[],
+    pendientes: PagoPendiente[] = [],
 ): (string | null | undefined)[] {
-    const delChat = cercanos.filter((t) => !!t && String(t).trim() !== String(pie ?? '').trim() && HABLA_DEL_PAGO_RE.test(normalizarFrase(t)));
+    // (Sombra #229/#151, 2026-11-27) El pie del comprobante manda: si ya dice el mes (o el concepto) Y de quién es, los
+    // textos de la ráfaga no lo contaminan («el pago de los dos torneos» o «Remito pagos de noviembre» eran de OTRO
+    // comprobante de la misma ráfaga).
+    if (pieClaro(pie, pendientes)) return [pie, nota];
+    const delChat = cercanos.filter((t) => !!t && String(t).trim() !== String(pie ?? '').trim()
+        && (HABLA_DEL_PAGO_RE.test(normalizarFrase(t)) || textoCuentaParaElPago(String(t), pendientes)));
     return [pie, nota, ...delChat];
+}
+
+/** ¿El pie dice el mes o el concepto Y a quién? Entonces manda solo. Pura. */
+export function pieClaro(pie: string | null | undefined, pendientes: PagoPendiente[]): boolean {
+    const t = String(pie ?? '').trim();
+    if (!t || !pendientes.length) return false;
+    const dice = mesesDelTexto(t, pendientes).length > 0 || conceptosDichos([t]).size > 0;
+    return dice && nombraDeportista(t, pendientes);
 }
 
 /** De quién es el cobro en una familia: uno (se crea), 2–3 (se pregunta) o no se sabe. */
@@ -1558,6 +1795,8 @@ async function duenoDeLaFamilia(
      * es de él y no se pregunta «¿De cuál deportista es?». Solo se leen cuando hay más de un deportista.
      */
     escrito?: () => Promise<(string | null | undefined)[]>,
+    /** (Auditoría 7) La ventana completa para el veto de `hijoNombrado`. */
+    ventana?: () => Promise<(string | null | undefined)[]>,
 ): Promise<DuenoFamilia> {
     try {
         const conLlaves = !!llaves && (llaves.childIds.length + llaves.unregisteredIds.length) > 0;
@@ -1570,7 +1809,7 @@ async function duenoDeLaFamilia(
             return { tipo: 'uno', dueno: d.tipo === 'child' ? { childId: d.id } : { unregisteredId: d.id }, nombre: d.nombre, cuotas };
         }
         if (ds.length >= 2 && escrito) {
-            const d = hijoNombrado(await escrito().catch(() => []), ds);
+            const d = hijoNombrado(await escrito().catch(() => []), ds, ventana ? await ventana().catch(() => undefined) : undefined);
             if (d) return { tipo: 'uno', dueno: d.tipo === 'child' ? { childId: d.id } : { unregisteredId: d.id }, nombre: d.nombre, cuotas };
         }
         if (ds.length >= 2 && ds.length <= 3) return { tipo: 'varios', fichas: fichasDesdeDeportistas(ds), cuotas };
@@ -1612,6 +1851,13 @@ async function crearYAplicar(
     o: { esperadoId?: string | null; alAplicar?: AlAplicar } = {},
 ): Promise<boolean> {
     if (!precios.length || await referenciaYaUsada(a.fila.school_id, a.ocr)) return false;
+    // (2026-11-27, punto 13) Un cobro se CREA desde un comprobante solo si nada de lo escrito lo contradice (La
+    // Rotta: una clínica de $250.000 creada a quien nadie se la pidió). Sin esperado vivo, lo que nombra la familia
+    // tiene que ser justo lo que se va a crear; si nombra otro concepto (o además otro), a la escuela.
+    if (!o.esperadoId && cobroCreadoContradiceLoEscrito(precios, await loEscritoConElPago(a.fila, a.ocr))) {
+        a.log?.info?.({ queueId: a.fila.id, motivos: precios.map((p) => p.motivo) }, '[wa-queue] B4: lo escrito no es lo que se iba a crear; no se crea');
+        return false;
+    }
     const creados: PagoPendiente[] = [];
     let abono = false;
     for (const p of precios) {
@@ -1647,7 +1893,11 @@ async function crearYAplicar(
         ...(cubre.length ? {} : { para: precios[0].etiqueta.toLowerCase() }),
         alAplicar: o.alAplicar,
     });
-    if (!r.ok && r.duplicado) for (const c of creados) await anularCobroCreado(c.id);
+    // (M-9, 2026-11-27) Crear y estampar van juntos: si el estampado no quedó (referencia repetida, o `actualizado:
+    // false` porque el cobro cambió entre la creación y el estampado), los cobros recién creados se anulan. Antes solo
+    // con `duplicado`, y en la carrera quedaba un cobro huérfano sin comprobante. `anularCobroCreado` solo toca los
+    // que creó el asistente y siguen `pending` (nunca uno ya estampado por otro proceso).
+    if (!r.ok) for (const c of creados) await anularCobroCreado(c.id);
     if (r.ok && o.esperadoId) await consumirEsperado(o.esperadoId, principal.id, a.fila.id);
     a.log?.info?.({ queueId: a.fila.id, cobros: creados.map((c) => c.id), abono }, '[wa-queue] B4: cobro creado desde el comprobante');
     return true;
@@ -1682,7 +1932,7 @@ async function preguntarDeQuienEs(a: ArgsB4, fichas: FichaConNombre[], motivo: M
 /** El motivo forzado no se pudo cobrar: a la escuela con lo que se sabe (la familia ya contestó). */
 async function motivoForzadoALaEscuela(a: ArgsB4, f: MotivoForzado, por: string): Promise<void> {
     const monto = montoDelOcr(a.ocr);
-    await a.responder('Gracias 🙏 Le paso tu comprobante a la escuela para que lo aplique y te confirme.', 'guiado_a_la_escuela');
+    await a.responder('Gracias 🙏 Le paso tu comprobante a la escuela para que lo registre y te confirme.', 'guiado_a_la_escuela');
     await cerrar(a.fila.id, 'ignored', {
         result_type: 'escalated', matched_parent_id: a.parentId,
         error_message: motivoConPropuesta(
@@ -1712,7 +1962,7 @@ async function atenderMotivoDeFamilia(a: ArgsB4, b4: ContextoB4, forzado: Motivo
             await motivoForzadoALaEscuela(a, forzado, `el comprobante (${monto ? pesos(monto) : 'sin monto'}) no es el precio`);
             return true;
         }
-        const dueno = await duenoDeLaFamilia(schoolId, a.parentId, a.llaves, () => loEscritoConElPago(a.fila, a.ocr));
+        const dueno = await duenoDeLaFamilia(schoolId, a.parentId, a.llaves, () => loEscritoConElPago(a.fila, a.ocr), () => ventanaDelComprobante(a.fila, a.ocr));
         if (dueno.tipo === 'varios') {
             if (await preguntarDeQuienEs(a, dueno.fichas, forzado)) return true;
             await motivoForzadoALaEscuela(a, forzado, 'no se sabe de qué deportista es');
@@ -1742,7 +1992,7 @@ async function atenderMotivoDeFamilia(a: ArgsB4, b4: ContextoB4, forzado: Motivo
 
     const dueno: DuenoFamilia = esperado.childId
         ? await duenoDeLaFamilia(schoolId, null, { childIds: [esperado.childId], unregisteredIds: [] })
-        : await duenoDeLaFamilia(schoolId, a.parentId, a.llaves, () => loEscritoConElPago(a.fila, a.ocr));
+        : await duenoDeLaFamilia(schoolId, a.parentId, a.llaves, () => loEscritoConElPago(a.fila, a.ocr), () => ventanaDelComprobante(a.fila, a.ocr));
     if (dueno.tipo === 'ninguno') return false;
     const precios = await preciosDeMotivos(schoolId, dueno.tipo === 'uno' ? dueno.dueno : {}, {
         motivos: [esperado.motivo], telefono: a.fila.wa_phone_number,
@@ -1792,7 +2042,7 @@ async function conCantidadALaEscuela(a: ArgsB4, m: MotivoConCantidad): Promise<v
  */
 async function motivoPorMontoDeFamilia(a: ArgsB4, o: { motivos?: Motivo[] } = {}): Promise<MotivoDeFamilia> {
     const monto = montoDelOcr(a.ocr);
-    const dueno = await duenoDeLaFamilia(a.fila.school_id, a.parentId, a.llaves, () => loEscritoConElPago(a.fila, a.ocr));
+    const dueno = await duenoDeLaFamilia(a.fila.school_id, a.parentId, a.llaves, () => loEscritoConElPago(a.fila, a.ocr), () => ventanaDelComprobante(a.fila, a.ocr));
     if (dueno.tipo === 'ninguno' || monto === null) return { atendida: false, precios: [], tipo: 'ninguno' };
     const precios = await preciosDeMotivos(a.fila.school_id, dueno.tipo === 'uno' ? dueno.dueno : {}, {
         motivos: o.motivos, telefono: a.fila.wa_phone_number,
@@ -2239,7 +2489,7 @@ async function comprobanteYaRecibido(
                 ? supabase.from('payments').select('id').eq('school_id', fila.school_id).eq('ocr_reference', refSegura).limit(1)
                 : Promise.resolve({ data: [] as any[] }),
             refNorm
-                ? supabase.from('payments').select('id').eq('school_id', fila.school_id).eq('receipt_reference_norm', refNorm)
+                ? supabase.from('payments').select('id').eq('school_id', fila.school_id).in('receipt_reference_norm', formasGuardadasDeReferencia(refSegura))
                     .not('status', 'in', '(rejected,cancelled,failed)').limit(1)
                 : Promise.resolve({ data: [] as any[] }),
         ]);
@@ -2269,6 +2519,33 @@ async function comprobanteYaRecibido(
     return null;
 }
 
+/**
+ * (I-8, 2026-11-27) TODOS los textos que recibe la familia cuando el comprobante lo aprobó la REGLA de
+ * auto-aprobación de la escuela (no una persona). Juntos a propósito: la regla del proyecto es «recibido, nunca
+ * aprobado» y producto puede decidir cambiarlos (p. ej. quitar «✅ (la escuela lo validó)»). Cambiarlos aquí los
+ * cambia en los cuatro caminos: cobro, abono, venta de un servicio (y su saldo) y comprobante ligado por el nombre.
+ */
+export const TEXTOS_AUTO_APROBACION = {
+    /** La marca de validado. */
+    validado: '✅ (la escuela lo validó)',
+    /** Solo cuando lo vendido es un cupo (clínica, vacacional, torneo…): nunca en una mensualidad ni un artículo. */
+    cupoConfirmado: 'Tu cupo está confirmado.',
+    cobro: (valor: string, destino: string) => `Recibí tu comprobante${valor} y quedó registrado en ${destino} ✅ (la escuela lo validó).`,
+    abono: (valor: string, destino: string) =>
+        `Recibí tu comprobante${valor} y quedó registrado como *abono* a ${destino} (la escuela lo validó). Todavía queda saldo de ese cobro.`,
+    venta: (valor: string, paraQuien: string, deCupo: boolean) =>
+        `Recibí tu comprobante${valor} ${paraQuien} y quedó registrado ✅ (la escuela lo validó).${deCupo ? ' Tu cupo está confirmado.' : ''}`,
+    saldoDeVenta: (valor: string, paraQuien: string, total: string, deCupo: boolean) =>
+        `Recibí el saldo${valor} ${paraQuien} y quedó registrado ✅ (la escuela lo validó): completaste *${total}*.${deCupo ? ' Tu cupo está confirmado.' : ''}`,
+    porNombre: (valor: string) => `Recibí tu comprobante${valor} y quedó registrado ✅ (la escuela lo validó). Gracias.`,
+} as const;
+
+/** ¿Lo vendido es un cupo? Un artículo (uniforme, camiseta) o una rifa no lo son. Pura. */
+export function esVentaDeCupo(servicio: string): boolean {
+    const c = conceptoNombrado(servicio);
+    return c !== 'uniforme' && c !== 'rifa';
+}
+
 /** «de la *Clínica…*» / «del *Torneo…*» / «de *Copa X*». Pura. */
 const delServicio = (servicio: string) => paraElServicio(servicio).replace(/^para el /, 'del ').replace(/^para /, 'de ');
 
@@ -2284,14 +2561,16 @@ export function textoVentaRecibida(e: {
     const valor = e.monto ? ` de *${pesos(e.monto)}*` : '';
     const para = paraElServicio(e.servicio);
     const aNombre = e.nombre ? ` a nombre de *${e.nombre}*` : '';
+    // (I-8) «Tu cupo está confirmado» solo si lo vendido es un cupo (clínica, vacacional, torneo…), no un artículo.
+    const deCupo = esVentaDeCupo(e.servicio);
     if (e.aprobado && e.saldo) {
         // El saldo completa un abono que ya recibió el link: no se repite.
-        return `¡Listo! ✅ Quedó registrado el saldo${valor} ${para}${aNombre}: completaste *${pesos(e.saldo.total)}*. Tu cupo está confirmado.`;
+        return TEXTOS_AUTO_APROBACION.saldoDeVenta(valor, `${para}${aNombre}`, pesos(e.saldo.total), deCupo);
     }
     if (e.aprobado) {
         // Pago completo o abono aprobado por la escuela: la invitación al grupo del servicio, si lo tiene.
         const grupo = grupoDelServicio(e.servicio);
-        return `¡Listo! ✅ Quedó registrado tu pago${valor} ${para}${aNombre}. Tu cupo está confirmado.${grupo ? `\n\n${textoGrupo(grupo)}` : ''}`;
+        return TEXTOS_AUTO_APROBACION.venta(valor, `${para}${aNombre}`, deCupo) + (grupo ? `\n\n${textoGrupo(grupo)}` : '');
     }
     const cierre = 'La escuela lo valida y te confirma el cupo por aquí.';
     if (e.abono) {
@@ -2570,7 +2849,8 @@ async function crearCobroDeVenta(plan: PlanDeVenta, precio: PrecioDeMotivo): Pro
         }
         await ventaALaEscuela(v, {
             codigo: r.codigo === 'sin_cupos' ? 'venta_sin_cupos' : 'venta_cobro_no_creado',
-            detalle: `${item.name} · ${pesos(monto)} · la base respondió ${r.codigo}`,
+            // (Libro de comprobantes) La base se negó a acreditar el comprobante: el texto claro para la escuela.
+            detalle: `${item.name} · ${pesos(monto)} · ${r.codigo in TEXTO_DEL_LIBRO ? TEXTO_DEL_LIBRO[r.codigo as CodigoDelLibro] : `la base respondió ${r.codigo}`}`,
             propuesta: propuestaDeVenta(v, nombre, 'crear el cobro del servicio y aplicar este comprobante'),
             texto: r.codigo === 'sin_cupos'
                 ? `Recibí tu comprobante de *${pesos(monto)}* ${paraElServicio(item.name)} 📄 Los cupos ya se llenaron, así que la escuela lo revisa y te confirma por aquí.`
@@ -2874,7 +3154,7 @@ async function atenderComprobanteDeVenta(v: ArgsVenta): Promise<boolean> {
     let duenoFam: DuenoFamilia | null = null;
     if (fam) {
         if (monto === null || fam.pendientes.some((p) => mismoMonto(Number(p.amount), monto))) return false;
-        duenoFam = await duenoDeLaFamilia(schoolId, fam.parentId, fam.llaves, () => loEscritoConElPago(fila, ocr));
+        duenoFam = await duenoDeLaFamilia(schoolId, fam.parentId, fam.llaves, () => loEscritoConElPago(fila, ocr), () => ventanaDelComprobante(fila, ocr));
         if (duenoFam.tipo === 'ninguno' || duenoFam.cuotas.some((c) => mismoMonto(c, monto))) return false;
     }
 
@@ -3237,7 +3517,17 @@ async function continuarComoComprobante(
      * `motivo` (plan B4): el motivo ya decidido (la familia lo eligió en la
      * pregunta de concepto o de hermanos).
      */
-    opts: { llaves?: LlavesDeFicha; alFallar?: (motivo: string) => Promise<void>; motivo?: MotivoForzado | null } = {},
+    opts: {
+        llaves?: LlavesDeFicha; alFallar?: (motivo: string) => Promise<void>; motivo?: MotivoForzado | null;
+        /**
+         * (C23/C24, 2026-11-27) Quien manda NO es solo la familia: la dueña/admin que también es acudiente (puede estar
+         * reenviando el pago de OTRA familia) o un contacto marcado «también es familia». Nunca se aplica en silencio:
+         * el comprobante queda en la bandeja con este motivo y la propuesta.
+         */
+        aLaBandeja?: string;
+        /** (M-4) Quien manda administra la escuela: a ella no se le dice «se lo paso a la escuela». */
+        remitenteAdministra?: boolean;
+    } = {},
 ): Promise<void> {
     const alFallar = opts.alFallar ?? ((motivo: string) => reintentar(fila, motivo, log));
     // El pie y lo que escribió alrededor del archivo: UNA lectura para todas las reglas que lo miran.
@@ -3283,7 +3573,7 @@ async function continuarComoComprobante(
         // falsos en un lote del análisis 2026-10-29). Lo revisa la escuela. El modo
         // de ESA escuela (B6), no solo la variable global.
         if (await modoDiscretoEfectivo(fila.school_id, modoDiscreto())) {
-            await responder(M.escaladoSinAcudiente.replace('para que lo aplique', 'para que lo revise contigo'), 'destino_ajeno');
+            await responder(M.escaladoSinAcudiente.replace('para que lo registre', 'para que lo revise contigo'), 'destino_ajeno');
             await cerrar(fila.id, 'ignored', {
                 result_type: 'escalated', matched_parent_id: parentId, error_message: 'destino no es de la escuela',
             });
@@ -3300,10 +3590,53 @@ async function continuarComoComprobante(
         return;
     }
 
-    // ¿A qué pago va? Sin cuenta: por la ficha (child_id / unregistered_athlete_id).
-    const pendientes = opts.llaves
-        ? await pendientesPorLlaves(fila.school_id, { parentId, ...opts.llaves })
-        : await pagosPendientesDe(parentId as string, fila.school_id);
+    if (opts.aLaBandeja) {
+        const huellasRemitente = huellasConLectura({ sha: shaArchivo, ocr, storagePath, parentId });
+        await responder(opts.remitenteAdministra
+            ? TEXTO_COMPROBANTE_DE_QUIEN_ADMINISTRA
+            : textoRecibidoALaEscuela(typeof ocr.amount === 'number' && ocr.amount > 0 ? ocr.amount : null), 'comprobante_a_la_escuela');
+        await cerrar(fila.id, 'ignored', {
+            result_type: 'escalated', matched_parent_id: parentId,
+            error_message: `destino_dudoso: remitente: ${opts.aLaBandeja}. No se aplicó solo: revisen de qué familia es y aplíquenlo.`.slice(0, 500),
+            ...(huellasRemitente ? { pregunta_ocr: huellasRemitente } : {}),
+        });
+        log?.info?.({ queueId: fila.id }, '[wa-queue] remitente que no es solo familia: a la bandeja');
+        return;
+    }
+
+    // ¿A qué pago va? Sin cuenta: por la ficha (child_id / unregistered_athlete_id). Con cuenta (H2): los de
+    // TODAS las identidades del teléfono, no solo los del perfil que se identificó.
+    let personasExtra: PersonaDeLaFamilia[] = [];
+    let pendientes: PagoPendiente[];
+    if (opts.llaves) {
+        pendientes = await pendientesPorLlaves(fila.school_id, { parentId, ...opts.llaves });
+    } else {
+        const r = await pendientesDeTodoElTelefono(fila, parentId as string);
+        pendientes = r.pendientes;
+        personasExtra = r.personasExtra;
+    }
+    const montoDelComprobante = typeof ocr.amount === 'number' && ocr.amount > 0 ? ocr.amount : null;
+    // Lo que la familia escribió con el pago (pie, nota del comprobante, textos de la ráfaga que hablan del pago).
+    const escrito = async () => soloLoDelPago(fila.media_caption, ocr.description, await cercanos(), pendientes);
+    /**
+     * (H1/H2/R4, 2026-11-27) El último control antes de estampar sin preguntar: si lo escrito nombra a otra
+     * persona, otro concepto u otro mes, no se aplica en silencio. A la escuela con el resumen; a la familia,
+     * solo «recibido».
+     */
+    const dudosoALaEscuela = async (d: DestinoDudoso, destinos: PagoPendiente[]): Promise<void> => {
+        await responder(textoRecibidoALaEscuela(montoDelComprobante), 'comprobante_a_la_escuela');
+        const huellasDudoso = huellasConLectura({ sha: shaArchivo, ocr, storagePath, parentId });
+        await cerrar(fila.id, 'ignored', {
+            result_type: 'escalated', matched_parent_id: parentId, matched_child_id: destinos[0]?.child_id ?? null,
+            error_message: `destino_dudoso: ${d.codigo}: ${d.resumen}`.slice(0, 500),
+            ...(huellasDudoso ? { pregunta_ocr: huellasDudoso } : {}),
+        });
+        log?.info?.({ queueId: fila.id, codigo: d.codigo, cobros: destinos.map((x) => x.id) }, '[wa-queue] lo escrito contradice el cobro: a la escuela');
+    };
+    const revisar = async (destinos: PagoPendiente[], o: { montoNoCuadra?: boolean } = {}) => revisarDestino({
+        destinos, pendientes, textos: await escrito(), monto: montoDelComprobante, personasExtra, excedente: o.montoNoCuadra,
+        pagador: parentId ? `p:${parentId}` : null, nota: ocr.description ?? null,
+    });
 
     // ¿Hay una venta por WhatsApp esperando el pago (servicio, carril B)? La
     // foto es de ESE cobro suelto, nunca de la mensualidad
@@ -3317,12 +3650,25 @@ async function continuarComoComprobante(
     if (venta.tipo !== 'seguir') {
         const servicio = [(ventaAbierta as { nombre?: string | null } | null)?.nombre ?? null, venta.tipo === 'aplicar' ? venta.pago.concept : null];
         const alias = servicio.flatMap((c) => (c ? aliasesDelServicio({ name: String(c).split(/\s[—-]\s/)[0] }) : []));
-        if (alias.length && laVentaCede({ textos: [fila.media_caption, ocr.description, ...(await cercanos())], alias, monto: ocr.amount ?? null }).desmiente) {
-            log?.info?.({ queueId: fila.id }, '[wa-queue] el texto desmiente el servicio de la venta abierta: camino de familia');
+        // (H5, 2026-11-27) También cede si el monto es el de un cobro pendiente de la familia (o la suma, o el saldo
+        // de un abono) o si habla de la mensualidad: antes solo miraba `.desmiente`, y la mensualidad de $180.000 sin
+        // pie quedaba en la clínica de $60.000 de la venta abierta.
+        const delaVenta = venta.tipo === 'aplicar' ? venta.pago.id : null;
+        const cede = alias.length ? laVentaCede({
+            textos: [fila.media_caption, ocr.description, ...(await cercanos())], alias, monto: ocr.amount ?? null,
+            pendientes: pendientes.filter((p) => p.id !== delaVenta),
+            parciales: await cobrosParcialesDe(fila.school_id, parentId, opts.llaves),
+        }) : null;
+        if (cede?.cede) {
+            log?.info?.({ queueId: fila.id, razon: cede.razon }, '[wa-queue] el comprobante no es de la venta abierta: camino de familia');
             venta = { tipo: 'seguir' };
         }
     }
     if (venta.tipo === 'aplicar') {
+        // El nombre o el concepto escritos mandan también en la venta (La Rotta, 2026-11-21: «50% final de la
+        // Clínica para Mariana Isabel» quedó en un cobro de Silvana).
+        const dudosoVenta = await revisar([venta.pago]);
+        if (dudosoVenta) { await dudosoALaEscuela(dudosoVenta, [venta.pago]); return; }
         log?.info?.({ queueId: fila.id, paymentId: venta.pago.id }, '[wa-queue] comprobante de la venta abierta');
         await aplicarComprobante({
             queueId: fila.id, schoolId: fila.school_id, parentId, storagePath,
@@ -3394,6 +3740,8 @@ async function continuarComoComprobante(
         ocr.amount ?? null,
     );
     if (otro.tipo === 'aplicar') {
+        const dudosoOtro = await revisar([otro.pago]);
+        if (dudosoOtro) { await dudosoALaEscuela(dudosoOtro, [otro.pago]); return; }
         log?.info?.({ queueId: fila.id, paymentId: otro.pago.id, concepto: otro.senal.concepto }, '[wa-queue] cobro del concepto que nombra la familia');
         await aplicarComprobante({
             queueId: fila.id, schoolId: fila.school_id, parentId, storagePath,
@@ -3404,17 +3752,39 @@ async function continuarComoComprobante(
         }, otro.pago, pendientes.filter((x) => x.id !== otro.pago.id));
         return;
     }
+    if (otro.tipo === 'repartir') {
+        // (Decisión 2026-11-27, «organizar») «Mensualidad y camisetas» y el monto es justo la suma de esos cobros
+        // abiertos: se reparte (cada uno en revisión, mismo archivo, `wa_cubrir_cobros_con_comprobante`). Lo escrito
+        // manda igual: si nombra a otra persona u otro mes, a la escuela.
+        const dudosoReparto = await revisar(otro.pagos);
+        if (dudosoReparto) { await dudosoALaEscuela(dudosoReparto, otro.pagos); return; }
+        const [principal, ...cubre] = ordenarDelMasAntiguo(otro.pagos);
+        log?.info?.({ queueId: fila.id, cobros: otro.pagos.map((p) => p.id) }, '[wa-queue] conceptos nombrados = suma de cobros: reparto');
+        await aplicarComprobante({
+            queueId: fila.id, schoolId: fila.school_id, parentId, storagePath, sha: shaArchivo, ocr, responder, alFallar, log,
+        }, principal, pendientes.filter((x) => !otro.pagos.some((m) => m.id === x.id)), {
+            esperado: otro.pagos.reduce((s, p) => s + Number(p.amount), 0),
+            cubre,
+        });
+        return;
+    }
     if (otro.tipo === 'a_la_escuela') {
         // (Plan B4) El pie dice «uniformes» y $60.000 es su precio: se crea el
         // cobro de ese motivo y se aplica. Si el monto no calza, como siempre.
-        const motivoNombrado = MOTIVO_DE_OTRO_CONCEPTO[otro.senal.concepto];
+        // (H10) Varios conceptos («mensualidad y camisetas»): no se crea ni se aplica nada; la repartición, si el
+        // monto la da, va como propuesta.
+        const motivoNombrado = otro.senal.mixto ? null : MOTIVO_DE_OTRO_CONCEPTO[otro.senal.concepto];
         if (b4.activo && motivoNombrado
             && (await motivoPorMontoDeFamilia(argsB4, { motivos: [motivoNombrado] })).atendida) return;
-        await responder(mensajeOtroConcepto(otro.senal), 'otro_concepto');
+        await responder(mensajeOtroConcepto(otro.senal, typeof ocr.amount === 'number' && ocr.amount > 0 ? ocr.amount : null), 'otro_concepto');
+        const huellasOtro = huellasConLectura({ sha: shaArchivo, ocr, storagePath, parentId });
         await cerrar(fila.id, 'ignored', {
             result_type: 'escalated',
             matched_parent_id: parentId,
-            error_message: await motivoDeOtroConcepto({ senal: otro.senal, fila, parentId, llaves: opts.llaves, ocr }),
+            error_message: otro.senal.mixto
+                ? motivoOtroConcepto(otro.senal, otro.reparto)
+                : await motivoDeOtroConcepto({ senal: otro.senal, fila, parentId, llaves: opts.llaves, ocr }),
+            ...(otro.senal.mixto && huellasOtro ? { pregunta_ocr: huellasOtro } : {}),
         });
         log?.info?.({ queueId: fila.id, concepto: otro.senal.concepto, fuente: otro.senal.fuente }, '[wa-queue] otro concepto: a la escuela');
         return;
@@ -3430,13 +3800,23 @@ async function continuarComoComprobante(
     // Huellas para que la bandeja cierre sola la fila cuando se decida el pago.
     const huellas = huellasConLectura({ sha: shaArchivo, ocr, storagePath, parentId });
     const lectura = leerTextosDelComprobante(fila.media_caption, await cercanos(), pendientes);
+    const permiteAbonos = await escuelaRecibeAbonos(fila.school_id);
     const porTexto = decidirCobroPorTexto({
         pendientes,
         parciales: await cobrosParcialesDe(fila.school_id, parentId, opts.llaves),
         monto: montoLeido,
         lectura,
-        permiteAbonos: await escuelaRecibeAbonos(fila.school_id),
+        permiteAbonos,
         recargos,
+        // (H1) 2a mira lo escrito (persona, concepto, mes) y las personas del teléfono antes de tomar un sobrante.
+        textos: await escrito(),
+        // (Auditoría 7, regla 4) TODO lo escrito en la ventana (sin filtrar) decide si el recordatorio vale.
+        ventana: await cercanos(),
+        nota: ocr.description ?? null,
+        personasExtra,
+        pagador: parentId ? `p:${parentId}` : null,
+        // (2026-11-27) El recordatorio al que responde: solo se lee con 2+ cobros posibles.
+        recordados: pendientes.length >= 2 ? await cobrosRecordadosAlContacto(fila) : [],
     });
     // (R8, auditoría 1–16 nov 2026) Pago partido: $9.000 + $81.000 = la cuota de $90.000 dio `monto_no_cuadra` dos
     // veces. Antes de cerrar (o preguntar) por un monto que no cuadra, se suman los comprobantes del mismo contacto
@@ -3517,6 +3897,21 @@ async function continuarComoComprobante(
         return;
     }
 
+    // (Sombra #189, 2026-11-27) Sin monto leído (PDF o imagen que el lector no pudo leer) NUNCA se aplica solo: la
+    // escuela lo abre y lo ubica. A la familia, solo «recibido».
+    if (montoLeido === null && pendientes.length) {
+        await responder(textoRecibidoALaEscuela(null), 'comprobante_a_la_escuela');
+        await cerrar(fila.id, 'ignored', {
+            result_type: 'escalated', matched_parent_id: parentId,
+            error_message: motivoConPropuesta(
+                `${CODIGO_MONTO_SIN_LEER}: no se pudo leer el valor del comprobante${lectura.texto ? ` («${lectura.texto}»)` : ''}`,
+                `Propuesta → abrir el archivo y aplicarlo al cobro que corresponda (abiertos: ${pendientes.slice(0, 3).map((p) => describirPago(p)).join(' | ')})`),
+            ...(huellas ? { pregunta_ocr: huellas } : {}),
+        });
+        log?.info?.({ queueId: fila.id }, '[wa-queue] comprobante sin monto leído: a la escuela');
+        return;
+    }
+
     let match = porTexto?.tipo === 'aplicar'
         ? { tipo: 'unico' as const, pago: porTexto.pago }
         : porTexto?.tipo === 'preguntar'
@@ -3545,7 +3940,8 @@ async function continuarComoComprobante(
     // que la familia nombró (pie, nota del comprobante, textos de la ráfaga) y, si dijo el mes, los de ese mes: con
     // UNO por el monto del comprobante se aplica sin preguntar; con varios, se pregunta solo entre los suyos.
     if (match.tipo === 'preguntar') {
-        const acotado = acotarCobrosPorLoEscrito(pendientes, soloLoDelPago(fila.media_caption, ocr.description, await cercanos()), montoLeido);
+        const acotado = acotarCobrosPorLoEscrito(pendientes, soloLoDelPago(fila.media_caption, ocr.description, await cercanos(), pendientes), montoLeido,
+            [...await cercanos(), ocr.description]);
         if (acotado.elegido) {
             log?.info?.({ queueId: fila.id, paymentId: acotado.elegido.id, por: acotado.por }, '[wa-queue] cobro elegido por el hijo que nombra el pie o la nota');
             match = { tipo: 'unico', pago: acotado.elegido };
@@ -3554,16 +3950,78 @@ async function continuarComoComprobante(
         }
     }
 
+    // (H16, 2026-11-27) `resolverPago` con UN solo pendiente devuelve `unico` sin mirar el monto. Con abonos
+    // permitidos, un monto MENOR que ese cobro no es su pago completo: queda en revisión como abono (nunca se
+    // aprueba solo) y se dice cuánto falta, igual que `pagoEsperadoDeLaFila`.
+    if (match.tipo === 'unico' && porTexto?.tipo !== 'aplicar' && montoLeido !== null
+        && montoLeido < Number(match.pago.amount) && !montoCubreElCobro(match.pago, montoLeido)
+        && !(recargos.get(match.pago.id) ?? []).includes(montoLeido)) {
+        const destino = match.pago;
+        // (H2) Un único pendiente con un monto que no cuadra y varias personas en el teléfono: nunca solo.
+        const dudosoAbono = await revisar([destino], { montoNoCuadra: true });
+        if (dudosoAbono) { await dudosoALaEscuela(dudosoAbono, [destino]); return; }
+        // (Sombra #333, 2026-11-27) Monto menor SIN texto y más de un deportista en el teléfono (aunque solo uno tenga
+        // cobro abierto): puede ser de otro (la «clase del domingo» de la hermana, que la escuela creó al otro día).
+        // Nunca un abono automático a un cobro elegido: a la escuela.
+        const sinTexto = !(await escrito()).some((t) => !!t && !!String(t).trim());
+        const deportistasDelTelefono = new Set([
+            ...pendientes.map((p) => p.child_id ? `c:${p.child_id}` : (p.persona ?? p.atleta ?? '')),
+            ...personasExtra.map((x) => x.clave).filter((k) => k.startsWith('c:') || k.startsWith('u:')),
+        ].filter(Boolean));
+        if (sinTexto && deportistasDelTelefono.size > 1) {
+            await dudosoALaEscuela({
+                codigo: 'varias_personas',
+                resumen: `La familia mandó ${cop(montoLeido)} sin texto: es menos que ${describirPago(destino)} y en el teléfono hay más de un deportista. `
+                    + 'No se aplicó como abono: revisen de quién y de qué es.',
+            }, [destino]);
+            return;
+        }
+        // (Sombra #333) Un «abono» de menos del 20 % del cobro no lo explica ese cobro (0.000 sobre una mensualidad de
+        // 45.000 era la clase del domingo de la sobrina): a la escuela, nunca un abono elegido solo. Misma regla que la
+        // recuperación (ABONO_MINIMO).
+        if (montoLeido < Number(destino.amount) * ABONO_MINIMO_DEL_COBRO) {
+            await dudosoALaEscuela({
+                codigo: 'varias_personas',
+                resumen: `La familia mandó ${cop(montoLeido)}: es menos del ${ABONO_MINIMO_DEL_COBRO * 100} % de ${describirPago(destino)}, así que ese cobro no lo explica. `
+                    + 'No se aplicó como abono: revisen de qué es (otra clase, otro deportista, otro concepto).',
+            }, [destino]);
+            return;
+        }
+        log?.info?.({ queueId: fila.id, paymentId: destino.id }, '[wa-queue] único pendiente y monto menor: abono en revisión');
+        await aplicarComprobante({
+            queueId: fila.id, schoolId: fila.school_id, parentId, storagePath, sha: shaArchivo, ocr,
+            responder, alFallar, log,
+        }, destino, pendientes.filter((x) => x.id !== destino.id), {
+            soloRevision: true,
+            motivo: `abono_en_revision: ${cop(montoLeido)} de ${describirPago(destino)} (único cobro pendiente; monto menor)`,
+            nota: `Quedan *${cop(Number(destino.amount) - montoLeido)}* para completar ${cop(Number(destino.amount))}.`,
+        });
+        return;
+    }
+
     if (match.tipo === 'sin_pendientes') {
         // (d) ¿Ya estaba registrado? Un pago aprobado con la misma referencia, o
         // por el mismo monto en esos días: se dice, no se escala.
         const ya = await pagoYaRegistrado(fila.school_id, { parentId, ...(opts.llaves ?? {}) }, ocr,
             fila.created_at ?? new Date().toISOString());
-        if (ya) {
+        // (D6, auditoría 5) «Ya estaba registrado» SOLO con la MISMA referencia (la misma imagen la ataja antes
+        // `atenderComprobanteRepetido`). Por monto y fecha puede ser un pago nuevo del mismo valor (el adelanto del mes
+        // siguiente): a la familia «recibido» y a la escuela como ACCIÓN, nunca cerrado como informativo.
+        if (ya && ya.por === 'referencia') {
             await responder(TEXTO_YA_REGISTRADO, 'ya_registrado');
             await cerrar(fila.id, 'ignored', {
                 result_type: 'none', result_ref_id: ya.id, matched_parent_id: parentId,
                 error_message: `ya registrado: ${ya.concept ?? ya.id}`,
+            });
+            return;
+        }
+        if (ya) {
+            await responder(textoRecibidoALaEscuela(montoLeido), 'comprobante_a_la_escuela');
+            await cerrar(fila.id, 'ignored', {
+                result_type: 'escalated', result_ref_id: ya.id, matched_parent_id: parentId,
+                error_message: `sin_pendientes: la familia mandó ${montoLeido !== null ? cop(montoLeido) : 'un comprobante'} y no tiene cobros abiertos. `
+                    + `Hay un pago aprobado del mismo valor en esos días (${ya.concept ?? ya.id}), pero con otra referencia o sin ella: `
+                    + 'puede ser un pago NUEVO (por ejemplo, el mes siguiente por adelantado). Revisen y regístrenlo si es nuevo.',
             });
             return;
         }
@@ -3598,6 +4056,7 @@ async function continuarComoComprobante(
         if (await preguntarMesOQuien({
             fila, parentId, llaves: opts.llaves, ocr, sha: shaArchivo, storagePath, responder,
             textos: soloLoDelPago(fila.media_caption, ocr.description, await cercanos()),
+            ventana: [...await cercanos(), ocr.description],
             alFallar, log,
         })) return;
         // (R2, auditoría 1–16 nov 2026) Un comprobante REAL de una familia sin cobros abiertos (13 filas; al menos
@@ -3648,6 +4107,10 @@ async function continuarComoComprobante(
     // el mismo archivo y una nota (RPC wa_cubrir_cobros_con_comprobante, una
     // transacción). La escuela los aprueba como siempre.
     if (match.tipo === 'combinacion') {
+        // (H1/C29) Lo escrito manda también en una suma: otra persona, otro concepto, o varios meses del mismo
+        // deportista (pago adelantado): a la escuela con la repartición, no se aplica solo.
+        const dudosoSuma = await revisar(match.pagos);
+        if (dudosoSuma) { await dudosoALaEscuela(dudosoSuma, match.pagos); return; }
         const [principal, ...cubre] = ordenarDelMasAntiguo(match.pagos);
         log?.info?.({ queueId: fila.id, cobros: match.pagos.map((p) => p.id) }, '[wa-queue] un comprobante, varios cobros: a todos');
         await aplicarComprobante({
@@ -3680,6 +4143,9 @@ async function continuarComoComprobante(
     // Un solo destino: se estampa el comprobante Y SU VEREDICTO.
     const pago: PagoPendiente = match.pago;
     const sha = crypto.createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex');
+    // (H1/H2/R4) El último control: lo escrito no contradice el cobro (persona, concepto, mes).
+    const dudoso = await revisar([pago]);
+    if (dudoso) { await dudosoALaEscuela(dudoso, [pago]); return; }
 
     await aplicarComprobante({
         queueId: fila.id, schoolId: fila.school_id, parentId, storagePath, sha, ocr,
@@ -3725,7 +4191,7 @@ export async function cobroConLaMismaImagen(
     schoolId: string, parentId: string | null, sha: string, ahora = Date.now(),
     /** Familia sin cuenta: la misma imagen en un cobro de sus fichas. */
     llaves?: LlavesDeFicha,
-): Promise<{ id: string; concept: string | null; status: string } | null> {
+): Promise<{ id: string; concept: string | null; status: string; payment_category?: string | null; due_date?: string | null } | null> {
     try {
         const porFicha = [
             ...(llaves?.childIds.length ? [`child_id.in.(${llaves.childIds.join(',')})`] : []),
@@ -3733,7 +4199,7 @@ export async function cobroConLaMismaImagen(
         ];
         if (!parentId && !porFicha.length) return null;
         let q = supabase.from('payments')
-            .select('id, concept, status')
+            .select('id, concept, status, payment_category, due_date')
             .eq('school_id', schoolId);
         q = porFicha.length
             ? q.or([...(parentId ? [`parent_id.eq.${parentId}`] : []), ...porFicha].join(','))
@@ -3744,7 +4210,7 @@ export async function cobroConLaMismaImagen(
             .limit(1);
         if (error || !Array.isArray(data) || !data.length) return null;
         const p = data[0] as any;
-        return { id: p.id, concept: p.concept ?? null, status: p.status };
+        return { id: p.id, concept: p.concept ?? null, status: p.status, payment_category: p.payment_category ?? null, due_date: p.due_date ?? null };
     } catch {
         return null;
     }
@@ -3783,6 +4249,30 @@ async function atenderComprobanteRepetido(
 ): Promise<boolean> {
     const previo = await cobroConLaMismaImagen(fila.school_id, parentId, sha, Date.now(), llaves);
     if (!previo) return false;
+    // (H11, Monster 2026-11-18) La MISMA foto reenviada con un pie que corrige el cobro donde quedó («Sara
+    // Valentina mensualidad y camisetas» y estaba en el torneo): no es «ya lo había recibido», es una corrección.
+    // Queda en la bandeja como reclamo apuntando al cobro, y a la familia «le paso tu mensaje a la escuela».
+    const correccion = fila.media_caption
+        ? esCorreccionDeResultado(fila.media_caption, {
+            paso: 'resultado_comprobante', texto: previo.concept, minutos: 0,
+            // (I-4) Contra la categoría y el mes del cobro donde está la imagen, no contra su texto.
+            cobro: { concept: previo.concept, categoria: previo.payment_category ?? null, due_date: previo.due_date ?? null },
+        })
+        : null;
+    if (correccion) {
+        await responder(TEXTO_RECLAMO_RECIBIDO, 'reclamo_de_resultado');
+        await cerrar(fila.id, 'ignored', {
+            result_type: 'escalated',
+            result_ref_id: previo.id,
+            matched_parent_id: parentId,
+            error_message: motivoReclamo({
+                texto: fila.media_caption as string, correccion, paso: 'comprobante_repetido',
+                previo: `la misma imagen ya está en ${previo.concept ?? previo.id} (${previo.status})`,
+            }).slice(0, 500),
+        });
+        log?.info?.({ queueId: fila.id, paymentId: previo.id }, '[wa-queue] misma imagen con un pie que corrige: reclamo a la bandeja');
+        return true;
+    }
     const callar = await repetidoAvisadoHacePoco(fila);
     if (!callar) await responder(TEXTO_COMPROBANTE_REPETIDO, 'comprobante_repetido');
     await cerrar(fila.id, 'ignored', {
@@ -4010,7 +4500,11 @@ async function procesarComoStaffAdmin(
         }
 
         if (parentId) {
-            await continuarComoComprobante(fila, parentId, responder, base64, mime, storagePath, ocr, log);
+            // (C24) La dueña/admin también es acudiente: puede estar reenviando el pago de otra familia. Nunca solo.
+            await continuarComoComprobante(fila, parentId, responder, base64, mime, storagePath, ocr, log, {
+                aLaBandeja: 'lo mandó una persona que administra la escuela y también es acudiente (puede ser el pago de otra familia)',
+                remitenteAdministra: true,
+            });
             return;
         }
 
@@ -4208,8 +4702,24 @@ async function escalarALaEscuela(
 /** A partir de cuánto (desde que llegó el archivo) se acusa sin resultado. La cola tarda ~40–60 s. */
 export const ACUSE_DIFERIDO_MS = 90_000;
 let esperaAcuseMs = ACUSE_DIFERIDO_MS;
-/** Solo para pruebas. */
-export function _fijarEsperaAcuse(ms: number): void { esperaAcuseMs = ms; }
+/** (H3) La espera de la ráfaga de una foto sin pie (`encolarAdjunto`), que el acuse no cuenta. */
+let esperaRafagaAcuseMs = ESPERAR_RAFAGA_COMPROBANTE_MS;
+/** Solo para pruebas (fija el acuse desde la llegada, sin la espera de la ráfaga). */
+export function _fijarEsperaAcuse(ms: number): void { esperaAcuseMs = ms; esperaRafagaAcuseMs = 0; }
+
+/**
+ * (H3 / D6) Cuánto falta para el acuse diferido de una fila: desde su llegada, más la espera de la ráfaga si llegó
+ * SIN pie, más ACUSE_DIFERIDO_MS. 0 = ya toca. Pura (los valores por defecto son los de producción).
+ */
+export function esperaDelAcuse(
+    fila: { created_at?: string | null; media_caption?: string | null }, ahora: number = Date.now(),
+    o: { acuseMs?: number; rafagaMs?: number } = {},
+): number {
+    const llegada = fila.created_at ? Date.parse(fila.created_at) : NaN;
+    const desde = (Number.isFinite(llegada) ? llegada : ahora)
+        + (String(fila.media_caption ?? '').trim() ? 0 : (o.rafagaMs ?? esperaRafagaAcuseMs));
+    return Math.max(0, desde + (o.acuseMs ?? esperaAcuseMs) - ahora);
+}
 
 /** Pasos que son PREGUNTAS: salen en el acto (llevan su `queue_id` y esperan respuesta). */
 const PASOS_PREGUNTA = new Set([
@@ -4403,6 +4913,8 @@ async function anotarAtletaDeLaFicha(fila: FilaCola): Promise<void> {
             .select('id')
             .eq('school_id', fila.school_id)
             .eq('is_active', true)
+            // (Base 20261127130507) Solo fichas sin acudiente con cuenta.
+            .is('parent_id', null)
             .ilike('parent_phone_temp', `%${tel}`)
             .limit(2);
         if (!Array.isArray(data) || data.length !== 1) return;
@@ -4787,6 +5299,8 @@ async function comprobanteDeNumeroSinFicha(
         && !(esperaPago = await esperaPagoDeEsteNumero(fila, conversationId))) {
         venta = await ventaParaComprobante(fila.school_id, conversationId, fila.wa_phone_number, b4.esperados);
         if (!venta) {
+            // (2026-11-27) Sin OCR, pero el archivo se guarda: la escuela debe poder verlo después.
+            await obtenerArchivoDeFila(fila, wa, { guardar: true }).catch(() => null);
             await cerrar(fila.id, 'ignored', { result_type: 'none', error_message: MOTIVO_OCR_OMITIDO_RAFAGA });
             log?.info?.({ queueId: fila.id }, '[wa-queue] ráfaga de imágenes sin ficha: sin OCR');
             return true;
@@ -4800,7 +5314,8 @@ async function comprobanteDeNumeroSinFicha(
         if (!bajada.ok) return true;
         archivo = bajada;
     } else {
-        const r = await obtenerArchivoDeFila(fila, wa, { guardar: false });
+        // (2026-11-27) Se guarda SIEMPRE (antes `guardar: false`): Meta borra el medio y la escuela debe poder verlo.
+        const r = await obtenerArchivoDeFila(fila, wa, { guardar: true });
         if (!r.ok) { await silencio(); return true; }
         archivo = r;
     }
@@ -5077,7 +5592,7 @@ async function comprobantePorNombreSinVerificar(a: {
         motivo: `numero_sin_verificar: ligado por el nombre completo (${ficha.nombre}) y el monto del cobro`,
         alAplicar: async ({ action }) => ({
             texto: action === 'approved'
-                ? `¡Listo! ✅ Quedó registrado tu pago${valor}. Gracias.`
+                ? TEXTOS_AUTO_APROBACION.porNombre(valor)
                 : action === 'rejected'
                     ? 'Revisé tu comprobante y no lo pude validar. Si crees que hay un error, mándame el comprobante correcto por acá.'
                     : `Recibí tu comprobante${valor} 📄 La escuela lo valida y te confirma por aquí.`,
@@ -5203,11 +5718,20 @@ async function comprobanteDeContactoNoAtendido(
 ): Promise<void> {
     const silencio = () => cerrar(fila.id, 'ignored', { result_type: 'none', error_message: 'contacto_no_atendido' });
     let archivo: { base64: string; mime: string; storagePath: string | null };
+    // (I-7) Contacto personal de la dueña: el archivo se guarda solo si es un comprobante (ver guardarArchivoDeContacto).
+    const personal = tipoDeContacto === 'personal';
     // (I-1) La ráfaga no se omite sin leer si de este número se espera un pago (esperado vivo o datos de pago enviados).
     let esperaPago = anunciaPago;
     if (!esperaPago && await excedeOcrSinFicha(fila)) {
         esperaPago = await esperaPagoDeEsteNumero(fila, conversationId);
-        if (!esperaPago) { await silencio(); return; }
+        if (!esperaPago) {
+            // (2026-11-27) Sin OCR (tope de ráfaga), pero el archivo se guarda igual: Meta lo borra a los ~10–14 días.
+            // (I-7) Salvo el de un contacto personal: sin lectura ni texto de pago, no hay por qué guardarlo.
+            if (guardarArchivoDeContacto({ tipo: tipoDeContacto, hablaDePago: false })) {
+                await obtenerArchivoDeFila(fila, wa, { guardar: true }).catch(() => null);
+            }
+            await silencio(); return;
+        }
     }
     if (esperaPago) {
         // Lo de siempre: quien anuncia un pago por texto deja el archivo guardado.
@@ -5215,7 +5739,9 @@ async function comprobanteDeContactoNoAtendido(
         if (!bajada.ok) return;
         archivo = bajada;
     } else {
-        const r = await obtenerArchivoDeFila(fila, wa, { guardar: false });
+        // (2026-11-27) Se guarda SIEMPRE: Meta borra el medio a los ~10–14 días y la escuela debe poder verlo.
+        // (I-7) El de un contacto personal se baja en memoria y se guarda solo si el lector dice que es un comprobante.
+        const r = await obtenerArchivoDeFila(fila, wa, { guardar: !personal });
         if (!r.ok) { await silencio(); return; }
         archivo = r;
     }
@@ -5226,6 +5752,11 @@ async function comprobanteDeContactoNoAtendido(
     } catch (err: any) {
         await reintentar(fila, `OCR no disponible: ${err?.message ?? err}`, log);
         return;
+    }
+    if (personal && !archivo.storagePath
+        && guardarArchivoDeContacto({ tipo: tipoDeContacto, hablaDePago: esperaPago, lectorDiceComprobante: ocr?.isReceipt === true })) {
+        const subido = await subirArchivoDeFila(fila, archivo.base64, archivo.mime);
+        if (subido.ok) archivo = { ...archivo, storagePath: subido.storagePath };
     }
     // (I-1) Una imagen con monto legible no se cierra muda: guarda el archivo y la deja en la bandeja / «Por clasificar».
     // Solo si la regla pura lo pide (destino de la escuela, o destino sin leer con comprobante completo / pago esperado).
@@ -5376,7 +5907,107 @@ async function procesarFila(fila: FilaCola, log?: Logger, rafaga?: Rafaga): Prom
         if (acuseTimer) clearTimeout(acuseTimer);
         // La lectura anotada (R1) no sobrevive a la fila: si quedó esperando o reintentando, se suelta acá.
         lecturasDeFilas.delete(fila.id);
+        archivosGuardados.delete(fila.id);
+        identidadesRpcDeFilas.delete(fila.id);
     }
+}
+
+/**
+ * (M-4, 2026-11-27) A la dueña/admin que también es acudiente su comprobante no se le aplica solo (puede ser el pago de
+ * otra familia), y decirle «se lo paso a la escuela» a la escuela misma no tiene sentido: se le dice dónde quedó.
+ */
+export const TEXTO_COMPROBANTE_DE_QUIEN_ADMINISTRA =
+    'Recibí el comprobante 📄 Como administras la escuela, no lo aplico solo: quedó en la bandeja de comprobantes para que lo registres desde la app al cobro que corresponde.';
+
+/** (Sombra #333) Un abono por debajo de esta fracción del cobro no se toma como abono de ese cobro. */
+export const ABONO_MINIMO_DEL_COBRO = 0.2;
+
+/** (Sombra #189) Código del cierre de un comprobante sin monto leído (la bandeja lo muestra como acción). */
+export const CODIGO_MONTO_SIN_LEER = 'monto_sin_leer';
+
+/** Prefijo del cierre con bot apagado cuando el archivo parece un comprobante (la bandeja lo muestra como acción). */
+export const MOTIVO_BOT_APAGADO_COMPROBANTE = 'bot_apagado_comprobante';
+
+/**
+ * El cobro que nombra la referencia del botón de pago de la app («(ref. ABCD1234)» = los 8 primeros hex del id).
+ * Solo si es UNO y sigue abierto. Nunca lanza.
+ */
+async function cobroPorReferencia(schoolId: string, ref: string): Promise<{ id: string; concept: string | null; amount: number; status: string } | null> {
+    if (!/^[0-9a-f]{8}$/i.test(ref)) return null;
+    try {
+        const r = ref.toLowerCase();
+        const { data } = await supabase.from('payments')
+            .select('id, concept, amount, status')
+            .eq('school_id', schoolId)
+            .gte('id', `${r}-0000-0000-0000-000000000000`)
+            .lte('id', `${r}-ffff-ffff-ffff-ffffffffffff`)
+            .limit(2);
+        const filas = (Array.isArray(data) ? data : []) as any[];
+        if (filas.length !== 1) return null;
+        const p = filas[0];
+        return { id: String(p.id), concept: p.concept ?? null, amount: Number(p.amount), status: String(p.status) };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * (2026-11-27, Monster: 15 comprobantes cerrados `bot_apagado` sin archivo ni bandeja) Con el asistente APAGADO:
+ * sin OCR, sin responder y sin aplicar, pero el archivo SE BAJA Y SE GUARDA en el bucket (Meta borra el medio a
+ * los ~10–14 días). Si lo que escribió el contacto habla de un pago, o el pie es el del botón de pago de la app
+ * («envío el comprobante de pago de … (ref. XXXXXXXX)»), queda en la bandeja como ACCIÓN, sin aplicar: con la
+ * referencia, el cobro va como propuesta. Lo demás cierra `bot_apagado` (ya con el archivo). Nunca escribe.
+ */
+export async function cerrarConBotApagado(
+    fila: FilaCola, wa: WhatsAppIntegration, conversationId: string | null, log?: Logger,
+    /** (I-7) El tipo de contacto: de uno `personal` solo se guarda lo que el pie o los textos dicen que es un pago. */
+    o: { tipo?: string | null } = {},
+): Promise<void> {
+    if (o.tipo === 'personal') {
+        const textosPersonal = await textosDelContacto(fila, conversationId).catch(() => [fila.media_caption]);
+        const hablaDePago = !!anunciaComprobante(fila.media_caption) || textosHablanDePago(textosPersonal);
+        if (!guardarArchivoDeContacto({ tipo: o.tipo, hablaDePago })) {
+            // Sin bajarlo ni guardarlo: con el bot apagado no hay lector, y lo que no habla de pago es su vida privada.
+            await cerrar(fila.id, 'ignored', { result_type: 'none', error_message: 'bot_apagado' });
+            return;
+        }
+    }
+    const r = await obtenerArchivoDeFila(fila, wa, { guardar: true }).catch((e: any) =>
+        ({ ok: false as const, error: String(e?.message ?? e), transitorio: true }));
+    if (!r.ok && r.transitorio) { await reintentar(fila, r.error, log); return; }
+    const storagePath = r.ok ? r.storagePath : null;
+    const sha = r.ok ? shaDe(r.base64) : null;
+    const huellas = sha ? huellasConLectura({ sha, ocr: null, storagePath, parentId: null }) : null;
+
+    const anuncio = anunciaComprobante(fila.media_caption);
+    if (anuncio?.tipo === 'precargado') {
+        const cobro = anuncio.ref ? await cobroPorReferencia(fila.school_id, anuncio.ref) : null;
+        const propuesta = cobro
+            ? `Propuesta → aplicarlo a ${cobro.concept ?? cobro.id} (${cop(cobro.amount)}, ${cobro.status}, ref. ${anuncio.ref}).`
+            : `Propuesta → el cobro que nombra: ${anuncio.concepto ?? 'sin concepto'}${anuncio.ref ? ` (ref. ${anuncio.ref}, no se encontró abierto)` : ''}.`;
+        await cerrar(fila.id, 'ignored', {
+            result_type: 'escalated',
+            ...(cobro ? { result_ref_id: cobro.id } : {}),
+            error_message: `${MOTIVO_BOT_APAGADO_COMPROBANTE}: comprobante enviado desde el botón de pago de la app con el asistente apagado; no se leyó ni se aplicó. ${propuesta}`.slice(0, 500),
+            ...(huellas ? { pregunta_ocr: huellas } : {}),
+        });
+        log?.info?.({ queueId: fila.id, paymentId: cobro?.id ?? null }, '[wa-queue] bot apagado: comprobante de la app a la bandeja');
+        return;
+    }
+    const textos = await textosDelContacto(fila, conversationId).catch(() => [fila.media_caption]);
+    if (anuncio || textosHablanDePago(textos)) {
+        await cerrar(fila.id, 'ignored', {
+            result_type: 'escalated',
+            error_message: `${MOTIVO_BOT_APAGADO_COMPROBANTE}: llegó con el asistente apagado y lo escrito habla de un pago; no se leyó ni se aplicó: revísenlo y aplíquenlo a mano.`,
+            ...(huellas ? { pregunta_ocr: huellas } : {}),
+        });
+        log?.info?.({ queueId: fila.id }, '[wa-queue] bot apagado: posible comprobante a la bandeja');
+        return;
+    }
+    await cerrar(fila.id, 'ignored', {
+        result_type: 'none', error_message: 'bot_apagado',
+        ...(huellas ? { pregunta_ocr: huellas } : {}),
+    });
 }
 
 async function procesarFilaInterna(
@@ -5544,8 +6175,9 @@ async function procesarFilaInterna(
      */
     const armarAcuseDiferido = () => {
         if (fila.retries > 0 || !conversationId || tomada) return;
-        const llegada = fila.created_at ? Date.parse(fila.created_at) : NaN;
-        const espera = Math.max(0, (Number.isFinite(llegada) ? llegada : Date.now()) + esperaAcuseMs - Date.now());
+        // (H3) La foto sin pie esperó a propósito la ráfaga de textos: el acuse cuenta desde que terminó esa espera,
+        // para no mandar «lo reviso» y el resultado pegados.
+        const espera = esperaDelAcuse(fila);
         const conv = conversationId;
         armarTimer(setTimeout(() => {
             if (respondio) return;
@@ -5632,7 +6264,11 @@ async function procesarFilaInterna(
     log?.info?.({ queueId: fila.id, tipo: atencion.tipo, decision }, '[wa-queue] atención');
 
     if (decision === 'bot_apagado') {
-        await cerrar(fila.id, 'ignored', { result_type: 'none', error_message: 'bot_apagado' });
+        // (2026-11-27) Apagado sigue siendo apagado (sin OCR, sin responder, sin aplicar), pero el archivo SE GUARDA:
+        // Meta borra el medio a los ~10–14 días y 15 comprobantes de Monster quedaron sin archivo ni bandeja. Si el
+        // pie es el del botón de pago de la app («envío el comprobante de pago de … (ref. XXXXXXXX)»), es un
+        // comprobante seguro: a la bandeja como ACCIÓN con el cobro de esa referencia como propuesta.
+        await cerrarConBotApagado(fila, wa, conversationId, log, { tipo: atencion.tipo });
         return;
     }
     if (decision === 'silencio') {
@@ -5717,6 +6353,9 @@ async function procesarFilaInterna(
         p_integration_id: fila.integration_id,
         p_contact_wa_id: fila.wa_phone_number,
     });
+    // (H2, migración 20261127130507) La RPC nueva trae `identidades` (perfiles, hijos, fichas y sus `llaves`): se
+    // guardan para sumar los cobros de TODAS. Sin la migración el campo no viene y se arma por teléfono como antes.
+    if ((identificacion as any)?.identidades) identidadesRpcDeFilas.set(fila.id, (identificacion as any).identidades as IdentidadesRpc);
     let parentId: string | null =
         ((identificacion as any)?.estado === 'identificado' && (identificacion as any)?.parent_id)
             ? (identificacion as any).parent_id as string
@@ -5774,7 +6413,11 @@ async function procesarFilaInterna(
         return;
     }
 
-    await continuarComoComprobante(fila, parentId, responder, base64, mime, storagePath, ocr, log);
+    // (C23) Contacto marcado personal/negocio que «también es familia»: nunca se aplica en silencio.
+    await continuarComoComprobante(fila, parentId, responder, base64, mime, storagePath, ocr, log,
+        atencion.tambienFamilia === true
+            ? { aLaBandeja: 'contacto marcado (personal/negocio) que también es familia: puede ser un pago de otra persona' }
+            : {});
 
     // La pregunta del consentimiento ya NO sale como mensaje aparte después
     // del resultado (…b62e3f, 06-oct: resultado y 2 s después la pregunta): va
