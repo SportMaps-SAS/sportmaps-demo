@@ -14,7 +14,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // ─── Mocks ───────────────────────────────────────────────────────────────────
 
-type Op = { table: string; op: 'select' | 'update' | 'insert'; cols?: string; values?: any };
+type Op = { table: string; op: 'select' | 'update' | 'insert'; cols?: string; values?: any; conOr?: boolean };
 const ops: Op[] = [];
 const rpcs: string[] = [];
 const subidas: string[] = [];
@@ -35,10 +35,13 @@ const state = {
     inscripciones: [] as any[],
     /** Nombres de los hijos de la escuela. */
     hijos: [{ id: 'child-1', full_name: 'Laura Peña' }] as any[],
+    /** (M5, auditoría 9) La consulta de payments con `.or(…)` (la referencia normalizada) falla. */
+    falloOr: false,
 };
 
 function resultado(o: Op): { data: any; error: any } {
     if (o.table === 'payments' && o.op === 'select') {
+        if (state.falloOr && o.conOr) return { data: null, error: { message: 'boom' } };
         if (o.cols?.includes('child:children')) return { data: state.pendientes, error: null };
         if (o.cols?.includes('amount_paid')) return { data: state.registrados, error: null };
         return { data: [], error: null }; // ¿referencia/imagen ya usadas? no
@@ -66,7 +69,7 @@ function chain(table: string) {
         select: (cols?: string) => { if (o.op === 'select') o.cols = cols; return c; },
         update: (v: any) => { o.op = 'update'; o.values = v; ops.push(o); return c; },
         insert: (v: any) => { o.op = 'insert'; o.values = v; ops.push(o); return c; },
-        eq: () => c, in: () => c, or: () => c, is: () => c, not: () => c, gte: () => c, lte: () => c, neq: () => c,
+        eq: () => c, in: () => c, or: () => { o.conOr = true; return c; }, is: () => c, not: () => c, gte: () => c, lte: () => c, neq: () => c,
         limit: () => c, order: () => c,
         maybeSingle: () => Promise.resolve(resultado(o)),
         single: () => Promise.resolve(resultado(o)),
@@ -178,6 +181,7 @@ beforeEach(() => {
     state.bot = true;
     state.inscripciones = [];
     state.hijos = [{ id: 'child-1', full_name: 'Laura Peña' }];
+    state.falloOr = false;
     extraer.mockReset();
     extraer.mockImplementation(() => Promise.resolve({ ...OCR }));
 });
@@ -307,6 +311,15 @@ describe('cierreDeFila', () => {
 const updatesDe = (t: string) => ops.filter((o) => o.table === t && o.op === 'update');
 
 describe('recuperarFilaDeCola', () => {
+    it('(M5, auditoría 9) si falla la consulta de la referencia normalizada no se asume «no usado»: reintentar, sin estampar', async () => {
+        state.falloOr = true;
+        const r = await recuperarFilaDeCola({ ...FILA }, WA, { aplicar: true, ocrFn });
+        expect(r.decision).toBe('reintentar');
+        expect(r.motivo).toMatch(/no se pudo verificar si la referencia/);
+        expect(updatesDe('payments')).toEqual([]);
+        expect(evaluar).not.toHaveBeenCalled();
+    });
+
     it('SIMULACIÓN: decide pero no escribe nada, ni identifica con la RPC que vincula', async () => {
         const r = await recuperarFilaDeCola({ ...FILA }, WA, { aplicar: false, ocrFn, cache: {} });
         expect(r.decision).toBe('en_revision');

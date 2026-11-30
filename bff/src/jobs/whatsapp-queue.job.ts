@@ -35,7 +35,7 @@ import { extractReceipt } from '../services/ocr.service';
 import { conContextoLlm } from '../services/llm-usage.service';
 import { extractEnrollmentForm, type EnrollmentFormResult } from '../services/enrollment-ocr.service';
 import { buildVerdictContext } from '../services/receipt-context.service';
-import { normalizeDestination, normalizeReference, formasGuardadasDeReferencia, evaluateVerdict, destinationMatchesRegistered } from '../services/receipt-verdict';
+import { normalizeDestination, normalizeReference, filtroDeReferenciaGuardada, evaluateVerdict, destinationMatchesRegistered } from '../services/receipt-verdict';
 import { evaluatePaymentReceipt, redRejectionMessage } from '../services/receipt-approval.service';
 import { frenarSiExcedeLimite } from '../services/wa-limite-comprobantes.service';
 import { revinculacionPendiente } from '../services/wa-revinculacion.service';
@@ -2481,6 +2481,8 @@ async function comprobanteYaRecibido(
         // Doble canal (2026-11-11): la app guarda la referencia normalizada (`receipt_reference_norm`) y el bot
         // la leída (`ocr_reference`); la misma operación por los dos canales es UN solo comprobante.
         const refNorm = refSegura ? normalizeReference(refSegura) : null;
+        // (E4, auditoría 8) La norm guardada normalizada también (cualquier forma: libro, vieja con puntos, la de la app).
+        const filtroNorm = refNorm ? filtroDeReferenciaGuardada(refSegura) : null;
         const [porImagen, porReferencia, porReferenciaNorm] = await Promise.all([
             supabase.from('payments').select('id')
                 .eq('school_id', fila.school_id).eq('receipt_image_sha256', sha)
@@ -2488,8 +2490,8 @@ async function comprobanteYaRecibido(
             refSegura
                 ? supabase.from('payments').select('id').eq('school_id', fila.school_id).eq('ocr_reference', refSegura).limit(1)
                 : Promise.resolve({ data: [] as any[] }),
-            refNorm
-                ? supabase.from('payments').select('id').eq('school_id', fila.school_id).in('receipt_reference_norm', formasGuardadasDeReferencia(refSegura))
+            filtroNorm
+                ? supabase.from('payments').select('id').eq('school_id', fila.school_id).or(filtroNorm)
                     .not('status', 'in', '(rejected,cancelled,failed)').limit(1)
                 : Promise.resolve({ data: [] as any[] }),
         ]);
@@ -2499,6 +2501,11 @@ async function comprobanteYaRecibido(
         if (conRef?.id) return { paymentId: conRef.id, queueId: null, por: 'referencia' };
         const conNorm = Array.isArray(porReferenciaNorm.data) ? (porReferenciaNorm.data[0] as any) : null;
         if (conNorm?.id) return { paymentId: conNorm.id, queueId: null, por: 'referencia' };
+        // (M5, auditoría 9) Si la consulta por la norma falló, no es «no usado» en silencio: queda en el log, y el veredicto
+        // al estampar (`buildVerdictContext`) la vuelve a consultar y, si vuelve a fallar, va a revisión (nunca verde).
+        if ((porReferenciaNorm as any).error) {
+            console.warn('[wa-queue] comprobanteYaRecibido: no se pudo verificar la referencia normalizada', { queueId: fila.id, error: (porReferenciaNorm as any).error?.message });
+        }
     } catch { /* sigue con la cola */ }
     try {
         const { data } = await supabase.from('whatsapp_inbound_queue')
@@ -4007,6 +4014,16 @@ async function continuarComoComprobante(
         // (D6, auditoría 5) «Ya estaba registrado» SOLO con la MISMA referencia (la misma imagen la ataja antes
         // `atenderComprobanteRepetido`). Por monto y fecha puede ser un pago nuevo del mismo valor (el adelanto del mes
         // siguiente): a la familia «recibido» y a la escuela como ACCIÓN, nunca cerrado como informativo.
+        // (M5, auditoría 9) No se pudo verificar la referencia (falló la consulta): a la escuela, sin crear ni aplicar nada.
+        if (ya && ya.por === 'sin_verificar') {
+            await responder(textoRecibidoALaEscuela(montoLeido), 'comprobante_a_la_escuela');
+            await cerrar(fila.id, 'ignored', {
+                result_type: 'escalated', matched_parent_id: parentId,
+                error_message: `sin_pendientes: la familia mandó ${montoLeido !== null ? cop(montoLeido) : 'un comprobante'} y no tiene cobros abiertos. `
+                    + 'No se pudo verificar si esa referencia ya estaba registrada (falló la consulta): revisen antes de registrarlo.',
+            });
+            return;
+        }
         if (ya && ya.por === 'referencia') {
             await responder(TEXTO_YA_REGISTRADO, 'ya_registrado');
             await cerrar(fila.id, 'ignored', {

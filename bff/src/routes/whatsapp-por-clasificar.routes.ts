@@ -257,12 +257,24 @@ router.post('/:schoolId/por-clasificar/:id/aplicar', requireAuth, async (req: Au
     // (N6, auditoría 7) La constancia del comprobante ANTERIOR va al historial ANTES de estampar, y si no se puede
     // guardar NO se aplica (500, sin estampar): la evidencia nunca queda solo en un log. Es idempotente (misma nota en
     // el mismo cobro = ya está), así que un reintento —también el que reanuda tras un cierre fallido— no la duplica.
-    if (archivoPrevio && archivoPrevio !== nuevoArchivo) {
-        const guardada = await constanciaDelAnterior({
-            paymentId: (pago as any).id, schoolId, estado: (pago as any).status, por: req.user.id,
-            notas: (`comprobante anterior conservado (${(pago as any).receipt_storage_bucket ?? 'payment-receipts'}/${archivoPrevio}): `
-                + `Por clasificar lo reemplaza por ${nuevoArchivo ?? 'sin ruta'}`).slice(0, 1000),
-        });
+    // (E5, auditoría 8) Antes de estampar la nota dice INTENTO («va a reemplazarlo»), no un hecho: si el estampado falla
+    // (409/500) no queda en el historial un reemplazo que no ocurrió. El hecho («lo reemplazó») o el intento fallido se
+    // anotan DESPUÉS, según lo que pasó.
+    const reemplaza = !!archivoPrevio && archivoPrevio !== nuevoArchivo;
+    const anotar = (que: string) => constanciaDelAnterior({
+        paymentId: (pago as any).id, schoolId, estado: (pago as any).status, por: req.user.id,
+        notas: (`comprobante anterior conservado (${(pago as any).receipt_storage_bucket ?? 'payment-receipts'}/${archivoPrevio}): `
+            + `Por clasificar ${que} ${nuevoArchivo ?? 'sin ruta'}`).slice(0, 1000),
+    });
+    /** Después del estampado, la nota de lo que pasó. Nunca frena la respuesta (la constancia del anterior ya quedó). */
+    const anotarDespues = async (que: string) => {
+        if (!reemplaza) return;
+        if (!(await anotar(que))) {
+            req.log?.warn({ schoolId, id, paymentId: (pago as any).id, que }, '[wa-por-clasificar] no se pudo anotar el resultado en el historial');
+        }
+    };
+    if (reemplaza) {
+        const guardada = await anotar('va a reemplazarlo (intento) por');
         if (!guardada) {
             req.log?.error({ schoolId, id, paymentId: (pago as any).id, anterior: archivoPrevio }, '[wa-por-clasificar] no se pudo dejar el comprobante anterior en el historial: no se aplica');
             return res.status(500).json({
@@ -278,15 +290,22 @@ router.post('/:schoolId/por-clasificar/:id/aplicar', requireAuth, async (req: Au
     // Reintento tras un cierre fallido: el comprobante YA está en ESTE cobro → solo falta cerrar la fila.
     const reanuda = !r.ok && r.duplicado && r.yaAplicado?.id === (pago as any).id;
     if (!r.ok && !reanuda) {
-        if (r.duplicado) return res.status(409).json({ error: 'referencia_ya_usada', pago: r.yaAplicado ?? null });
+        if (r.duplicado) {
+            await anotarDespues('NO lo reemplazó (intento fallido: la referencia ya está en otro cobro); se intentó con');
+            return res.status(409).json({ error: 'referencia_ya_usada', pago: r.yaAplicado ?? null });
+        }
+        // (M4, auditoría 9) Un error (timeout de red, 500) no dice que el UPDATE no quedó: no se afirma que no se reemplazó.
+        await anotarDespues(`no se pudo confirmar el reemplazo (error: ${String(r.error ?? 'desconocido').slice(0, 200)}); se intentó con`);
         return res.status(500).json({ error: r.error });
     }
     // (H9, 2026-11-27) La escritura no tocó el cobro (dejó de estar abierto entre la lectura y el estampado): no se
     // cierra la fila como «aplicado»; sigue en Por clasificar y la pantalla lo dice.
     if (r.ok && !r.actualizado) {
         req.log?.warn({ schoolId, id, paymentId: (pago as any).id }, '[wa-por-clasificar] el cobro cambió: no se estampó');
+        await anotarDespues('NO lo reemplazó (intento fallido: el cobro cambió); se intentó con');
         return res.status(409).json({ error: 'cobro_cambio', detalle: 'El cobro cambió mientras se aplicaba (ya no está abierto). El comprobante sigue en Por clasificar.' });
     }
+    if (r.ok) await anotarDespues('lo reemplazó por');
 
     const cierre = await cerrarPorClasificar({ id, paymentId: (pago as any).id, resolucion: 'aplicado_a_cobro_existente', por: req.user.id });
     if (!cierre.ok) {

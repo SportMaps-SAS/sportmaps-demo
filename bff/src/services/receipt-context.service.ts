@@ -8,7 +8,7 @@
  */
 
 import { supabase } from '../config/supabase';
-import { normalizeDestination, formasGuardadasDeReferencia, type VerdictContext } from './receipt-verdict';
+import { normalizeDestination, filtroDeReferenciaGuardada, type VerdictContext } from './receipt-verdict';
 import { categoriaDeCobro, cuentaAplicaA, parseCuentasDePago, type CategoriaCobro } from './payment-accounts';
 
 /** Hoy en Bogotá como ISO yyyy-mm-dd (en-CA formatea así). */
@@ -24,8 +24,8 @@ function todayIsoBogota(): string {
 export interface BuildContextArgs {
     referenceNorm: string | null;
     /**
-     * (Auditoría 7) La referencia CRUDA, si se tiene: con ella el dedup busca también la forma con que la guardó la
-     * normalización vieja (`formasGuardadasDeReferencia`). Sin ella, solo `referenceNorm`.
+     * (Auditoría 7) La referencia CRUDA, si se tiene. (E4, auditoría 8) El dedup ya no la necesita: compara la norma
+     * contra lo guardado normalizado en cualquier forma (`filtroDeReferenciaGuardada`). Se conserva por compatibilidad.
      */
     reference?: string | null;
     imageSha256: string | null;
@@ -156,29 +156,34 @@ export async function buildVerdictContext(
         // Columnas ausentes en este esquema: se comparan solo las garantizadas.
     }
 
-    // 2) Dedup de referencia normalizada en la escuela. Usamos .eq parametrizado
-    //    (no .or con string interpolado) para no exponer un filtro PostgREST a
-    //    referencias con comas/paréntesis. El valor crudo (ocr_reference) sigue
+    // 2) Dedup de referencia normalizada en la escuela. El valor crudo (ocr_reference) sigue
     //    protegido por el índice único vivo uq_payments_school_ocr_reference al
     //    insertar, así que no perdemos cobertura de dedup.
     let referenceAlreadyUsed = false;
+    let referenceCheckFailed = false;
     if (args.referenceNorm) {
-        // Ambos lados normalizados: lo nuevo con la regla del libro y lo guardado en cualquiera de sus formas.
-        const formas = [...new Set([args.referenceNorm, ...formasGuardadasDeReferencia(args.reference ?? null)])];
-        referenceAlreadyUsed = await existsPayment(schoolId, args.paymentId, (q) =>
-            q.in('receipt_reference_norm', formas),
-        );
+        // (E4, auditoría 8) Ambos lados normalizados DE VERDAD: lo guardado en cualquier forma (libro, vieja con puntos y
+        // barras, la de la app) coincide si normalizado da la misma norma. El filtro va por `.or` pero solo lleva letras
+        // y dígitos de la norma y la sintaxis fija de la expresión, entre comillas: nada de la referencia cruda (comas,
+        // paréntesis) llega al filtro PostgREST.
+        const filtro = filtroDeReferenciaGuardada(args.referenceNorm);
+        // (M5, auditoría 9) Si la consulta falla no se asume «no usada» en silencio: `referenceCheckFailed` → amarillo.
+        if (filtro) {
+            const usada = await existsPayment(schoolId, args.paymentId, (q) => q.or(filtro));
+            referenceAlreadyUsed = usada === true;
+            referenceCheckFailed = usada === null;
+        }
     }
 
     // 3) Dedup de hash de imagen. Solo cuenta contra pagos NO rechazados/cancelados/fallidos
     //    (espeja el índice único parcial: un rechazo libera el comprobante para reintento).
     let imageHashDuplicate = false;
     if (args.imageSha256) {
-        imageHashDuplicate = await existsPayment(schoolId, args.paymentId, (q) =>
+        imageHashDuplicate = (await existsPayment(schoolId, args.paymentId, (q) =>
             q
                 .eq('receipt_image_sha256', args.imageSha256!)
                 .not('status', 'in', '(rejected,cancelled,failed)'),
-        );
+        )) === true;
     }
 
     return {
@@ -190,27 +195,28 @@ export async function buildVerdictContext(
         dateWindowDays,
         today,
         referenceAlreadyUsed,
+        ...(referenceCheckFailed ? { referenceCheckFailed: true } : {}),
         imageHashDuplicate,
     };
 }
 
 /**
  * ¿Existe algún pago de la escuela que matchee el filtro (excluyendo paymentId)?
- * Degrada a false si la query falla.
+ * null si la query falla (quien llama decide: la imagen degrada a «no»; la referencia, a «no verificada»).
  */
 async function existsPayment(
     schoolId: string,
     excludePaymentId: string | null | undefined,
     applyFilter: (q: any) => any,
-): Promise<boolean> {
+): Promise<boolean | null> {
     try {
         let q = supabase.from('payments').select('id').eq('school_id', schoolId);
         q = applyFilter(q);
         if (excludePaymentId) q = q.neq('id', excludePaymentId);
         const { data, error } = await q.limit(1);
-        if (error) return false;
+        if (error) return null;
         return Array.isArray(data) && data.length > 0;
     } catch {
-        return false;
+        return null;
     }
 }

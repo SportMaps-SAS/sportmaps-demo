@@ -32,7 +32,7 @@ import {
     revisarDestino, textoRecibidoALaEscuela, conceptosDichos, conceptoDelCobroDicho, sinLoNegado, type PersonaDeLaFamilia,
     personasDeLosCobros, personaDelCobro, personasConCobros, montosEscritosEn, sinFechas,
 } from './whatsapp-destino-seguro.service';
-import { nombresDePila, textoEntendido } from './whatsapp-nombre-de-pila';
+import { nombresDePila, textoEntendido, palabrasDelNombre, palabraGenerica, planoDeNombre, PALABRAS_DE_PARENTESCO, senalaAVarios, senalaSinNombrar } from './whatsapp-nombre-de-pila';
 import { categoriaDelCobro } from './tipo-de-cobro';
 
 /** Un cobro abonado: lo que falta es `amount - amount_paid`. */
@@ -296,7 +296,15 @@ export function decidirCobroPorTexto(e: {
     const cuentaComoPersona = (k: string) => k !== e.pagador && !(k.startsWith('p:') && !conCobros.has(k));
     const ventana = [...new Set((e.ventana ?? e.textos ?? [lectura.texto])
         .map((t) => String(t ?? '').trim()).filter(Boolean))];
-    const nombres = nombresDePila([...ventana, e.nota], personas);
+    // (R1, auditoría 8) Aquí el segundo nombre de un hijo también lo nombra («es de Camila» = María Camila).
+    // (P10-1, auditoría 10) El segundo nombre solo nombra desde lo que ESCRIBIÓ la familia, nunca desde la nota del
+    // banco: «CARLOS MORA» como titular no es «Juan Carlos». La nota nombra solo por nombre de pila.
+    const nombresNota = nombresDePila([...ventana, e.nota], personas);
+    const nombresEscritos = nombresDePila(ventana, personas, { segundoNombre: true });
+    const nombres = {
+        nombradas: new Set([...nombresNota.nombradas, ...nombresEscritos.nombradas]),
+        dudoso: nombresNota.dudoso || nombresEscritos.dudoso,
+    };
     const nombradas = new Set([...nombres.nombradas].filter(cuentaComoPersona));
     /** Todo lo que escribió la familia se entiende (solo vocabulario de pago, meses, montos y nombres de la familia). */
     const todoSeEntiende = ventana.every((t) => textoEntendido(t, personas));
@@ -323,9 +331,40 @@ export function decidirCobroPorTexto(e: {
      * escribió se entiende entero y nombra EXACTAMENTE ese cobro y nada más: ninguna otra persona (ni un nombre dudoso),
      * ningún otro mes, ningún otro concepto, ningún otro valor. Cualquier otra cosa → el recordatorio no decide.
      */
+    const palabrasEscritas = ventana.flatMap((t) => planoDeNombre(t).split(' ').filter(Boolean));
+    const palabrasDeLaNota = planoDeNombre(e.nota).split(' ').filter(Boolean);
+    /**
+     * (Auditoría 9, cierra «nota "Camila" sin texto vuelve al recordado Juan») La nota del comprobante trae una palabra
+     * del nombre de OTRA persona del teléfono que NO está en el nombre del recordado ni en el de quien paga (pila,
+     * segundo nombre o apellido): el recordatorio no se avala. A diferencia del texto, una palabra compartida con el
+     * recordado o con el pagador («RUIZ» del titular que es papá de los dos) sí puede venir en la nota sin quitar el aval.
+     */
+    const notaNombraAOtro = (r: PagoPendiente): boolean => {
+        if (!palabrasDeLaNota.length) return false;
+        const propias = new Set(personas.filter((p) => p.clave === deQuien(r) || !cuentaComoPersona(p.clave))
+            .flatMap((p) => palabrasDelNombre(p.nombre)));
+        const deOtros = new Set(personas.filter((p) => p.clave !== deQuien(r) && cuentaComoPersona(p.clave))
+            .flatMap((p) => palabrasDelNombre(p.nombre)).filter((w) => !palabraGenerica(w) && !propias.has(w)));
+        return palabrasDeLaNota.some((w) => deOtros.has(w));
+    };
     const avalaElRecordado = (r: PagoPendiente): boolean => {
+        if (notaNombraAOtro(r)) return false;
         if (!ventana.length) return !nombres.dudoso && [...nombradas].every((k) => k === deQuien(r));
         if (!todoSeEntiende || nombres.dudoso) return false;
+        // (R1, auditoría 8) Lo escrito se entiende SOLO con el vocabulario de un pago, el nombre del recordado y el de quien
+        // paga. Cualquier palabra del nombre de OTRA persona (pila, segundo nombre o apellido, aunque el recordado también
+        // lo tenga) ya no avala: «es de Camila» con María Camila y Juan no es el recordatorio de Juan.
+        const delAval = personas.filter((p) => p.clave === deQuien(r) || !cuentaComoPersona(p.clave));
+        if (!ventana.every((t) => textoEntendido(t, delAval))) return false;
+        const ajenas = new Set(personas.filter((p) => p.clave !== deQuien(r) && cuentaComoPersona(p.clave))
+            .flatMap((p) => palabrasDelNombre(p.nombre)).filter((w) => !palabraGenerica(w)));
+        if (palabrasEscritas.some((w) => ajenas.has(w))) return false;
+        // (R2, auditoría 8) «mi hija», «la niña», «el hermano» señalan a una persona sin nombrarla, y «de los 2», «ambos»
+        // a varias: con dos o más personas con cobros no avalan a ninguna.
+        // (M1, auditoría 9) Igual con un pronombre en lugar del nombre («es de él», «es de este») o varios cobros con
+        // número («son 2 mensualidades») cuando el monto es de uno.
+        if (conCobros.size >= 2 && (palabrasEscritas.some((w) => PALABRAS_DE_PARENTESCO.has(w)) || ventana.some(senalaAVarios)
+            || ventana.some(senalaSinNombrar))) return false;
         if ([...nombradas].some((k) => k !== deQuien(r))) return false;
         const mes = mesDePago(r);
         if (mesesEscritos.some((m) => m !== mes)) return false;

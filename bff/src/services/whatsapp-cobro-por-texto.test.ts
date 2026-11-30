@@ -8,7 +8,9 @@ vi.mock('../config/supabase', () => ({ supabase: {} }));
 import {
     leerTextosDelComprobante, decidirCobroPorTexto, textoCuentaParaElPago, recordadoValido, nombraDeportista,
 } from './whatsapp-cobro-por-texto.service';
-import { nombresDePila, textoEntendido, hayNegacionODuda, PALABRAS_COMUNES } from './whatsapp-nombre-de-pila';
+import { nombresDePila, textoEntendido, hayNegacionODuda, diceYaPagado, PALABRAS_COMUNES, senalaSinNombrar } from './whatsapp-nombre-de-pila';
+import { hijoNombrado } from './wa-cola-reglas';
+import { interpretarEleccion } from './whatsapp-eleccion-de-pago.service';
 import { revisarDestino } from './whatsapp-destino-seguro.service';
 import { montoEscrito } from './whatsapp-eleccion-de-pago.service';
 import type { PagoPendiente } from './whatsapp-receipt-matching.service';
@@ -143,9 +145,10 @@ describe('decidirCobroPorTexto', () => {
         // Sin texto, el recordatorio de UNO decide (control).
         expect(decidir({ pendientes: [S1, S2], monto: 145000, recordados: [{ id: 's1', cobros: ['s1'], monto: 145000 }] }))
             .toMatchObject({ tipo: 'aplicar', pago: { id: 's1' }, motivo: 'recordatorio' });
-        // «Sara Valentina» sí la distingue.
+        // «Sara Valentina» sí la distingue. (R1, auditoría 8) «Sara» es también del nombre de la otra: no avala el
+        // recordatorio, pero nombra sin duda a Sara Valentina → se aplica a ella por lo escrito.
         expect(decidir({ pendientes: [S1, S2], monto: 145000, pie: 'lo de Sara Valentina', recordados: [{ id: 's1', cobros: ['s1'], monto: 145000 }] }))
-            .toMatchObject({ tipo: 'aplicar', pago: { id: 's1' }, motivo: 'recordatorio' });
+            .toMatchObject({ tipo: 'aplicar', pago: { id: 's1' }, motivo: 'mes_del_texto' });
     });
 
     it('(D1) recordatorio de UN cobro pero por otro valor, o sin valor conocido → no cuenta', () => {
@@ -402,8 +405,9 @@ describe('auditoría 7: regla del nombre de pila y del texto que se entiende', (
     it('(N7) «Juan Ruiz» con Juan Ruiz y Juan David Ruiz, y el recordatorio de Juan David → se pregunta (homónimo de pila)', () => {
         const JD = { ...p('jd', 11, 145000, 'c3'), atleta: 'Juan David Ruiz' };
         expect(con([JUAN, JD], ['Juan Ruiz'], { recordados: [rec('jd')] })?.tipo).toBe('preguntar');
-        // «Juan David» sí lo distingue: avala el recordado.
-        expect(con([JUAN, JD], ['Juan David'], { recordados: [rec('jd')] })).toMatchObject({ tipo: 'aplicar', pago: { id: 'jd' }, motivo: 'recordatorio' });
+        // «Juan David» sí lo distingue. (R1, auditoría 8) «Juan» es también del otro: no avala el recordatorio, pero nombra
+        // sin duda a Juan David → se aplica a él por lo escrito.
+        expect(con([JUAN, JD], ['Juan David'], { recordados: [rec('jd')] })).toMatchObject({ tipo: 'aplicar', pago: { id: 'jd' }, motivo: 'mes_del_texto' });
     });
 
     it('(regla 4) lo escrito avala al recordado solo si nombra EXACTAMENTE ese cobro: otro mes, otro concepto u otro valor → se pregunta', () => {
@@ -458,5 +462,203 @@ describe('auditoría 7: regla del nombre de pila y del texto que se entiende', (
             .toMatchObject({ tipo: 'aplicar', pago: { id: 'juan' }, motivo: 'recargo' });
         expect(con([SOF, JUAN], [], { monto: 150000, recargos, recordados: [rec('sof', 150000)] }))
             .toMatchObject({ tipo: 'aplicar', pago: { id: 'sof' }, motivo: 'recordatorio' });
+    });
+});
+
+describe('auditoría 8: sondas convertidas en pruebas (R1, R2, E1, E2, E3)', () => {
+    const SOF = { ...p('sof', 11, 145000, 'c1'), atleta: 'Sofia Ruiz' };
+    const JUAN = { ...p('juan', 11, 145000, 'c2'), atleta: 'Juan Ruiz' };
+    const JB = { ...p('jb', 11, 145000, 'c2'), atleta: 'Juan Bueno' };
+    const MC = { ...p('mc', 11, 145000, 'c1'), atleta: 'Maria Camila Ruiz' };
+    const JD = { ...p('jd', 11, 145000, 'c3'), atleta: 'Juan David Ruiz' };
+    const rec = (id: string, monto = 145000) => ({ id, cobros: [id], monto });
+    const con = (pendientes: PagoPendiente[], ventana: (string | null)[], o: Partial<Parameters<typeof decidirCobroPorTexto>[0]> = {}) =>
+        decidirCobroPorTexto({
+            pendientes, parciales: [], monto: 145000, permiteAbonos: false,
+            lectura: leerTextosDelComprobante(null, ventana, pendientes), textos: ventana, ventana, ...o,
+        });
+    const ids = (d: any) => d?.tipo === 'aplicar' ? `aplicar ${d.pago.id}` : d?.tipo === 'preguntar' ? `preguntar ${d.opciones.map((x: any) => x.id).sort()}` : String(d?.tipo ?? d);
+
+    it('(R1/R9-1) segundo nombre de un nombre de 3 palabras: «es de Camila» con María Camila Ruiz y Juan, recordatorio de Juan → se pregunta, nunca Juan', () => {
+        // (R9-1, auditoría 9) En «Nombre Apellido1 Apellido2» la segunda palabra es un apellido: ya no nombra.
+        for (const t of ['es de Camila', 'el de camila', 'pago de camila gracias', 'Camila Ruiz']) {
+            expect(ids(con([MC, JUAN], [t], { recordados: [rec('juan')] })), t).toBe('preguntar juan,mc');
+        }
+        // Por el nombre de pila sí.
+        expect(ids(con([MC, JUAN], ['es de Maria Camila'], { recordados: [rec('juan')] }))).toBe('aplicar mc');
+        for (const t of ['es de David', 'pago de david']) {
+            expect(ids(con([SOF, JD], [t], { recordados: [rec('sof')] })), t).toBe('preguntar jd,sof');
+        }
+        // Con 4+ palabras el segundo nombre sí nombra.
+        const MC4 = { ...MC, atleta: 'Maria Camila Ruiz Lopez' };
+        for (const t of ['es de Camila', 'pago de camila gracias']) {
+            expect(ids(con([MC4, JUAN], [t], { recordados: [rec('juan')] })), t).toBe('aplicar mc');
+        }
+        const JD4 = { ...JD, atleta: 'Juan David Ruiz Gomez' };
+        expect(ids(con([SOF, JD4], ['es de David'], { recordados: [rec('sof')] }))).toBe('aplicar jd');
+    });
+
+    it('(R9-1) el apellido de un hermano en el texto o en la nota → el recordado (Sofía) o se pregunta, NUNCA el hermano', () => {
+        const SPL = { ...p('spl', 11, 145000, 'c1'), atleta: 'Sofia Perez Lopez' };
+        const hermano = (n: string) => ({ ...p('jx', 11, 145000, 'c2'), atleta: n });
+        const ok = (d: any, t: string) => expect(['aplicar spl', 'preguntar jx,spl'], t).toContain(ids(d));
+        ok(con([SPL, hermano('Juan Mora Lopez')], ['pago con mora'], { recordados: [rec('spl')] }), 'mora');
+        ok(con([SPL, hermano('Juan Mora Lopez')], ['pago de la mora'], { recordados: [rec('spl')] }), 'la mora');
+        ok(con([SPL, hermano('Juan Plata Lopez')], ['le envío la plata'], { recordados: [rec('spl')] }), 'plata');
+        ok(con([SPL, hermano('Juan Ruiz Lopez')], [], { recordados: [rec('spl')], nota: 'ANDRES RUIZ' }), 'nota sin texto');
+        ok(con([SPL, hermano('Juan Ruiz Lopez')], ['pago mensualidad'], { recordados: [rec('spl')], nota: 'ANDRES RUIZ' }), 'nota + texto');
+        ok(con([SPL, hermano('Juan Ruiz Lopez')], ['ruiz gracias'], { recordados: [rec('spl')] }), 'ruiz gracias');
+        // Las funciones puras: el apellido en 2ª posición de un nombre de 3 palabras no nombra.
+        const ps = [{ clave: 'spl', nombre: 'Sofia Perez Lopez' }, { clave: 'jx', nombre: 'Juan Mora Lopez' }];
+        expect(nombresDePila(['pago con mora'], ps, { segundoNombre: true })).toEqual({ nombradas: new Set(), dudoso: false });
+    });
+
+    it('(auditoría 9) la NOTA con una palabra del nombre de OTRA persona (no del recordado ni del pagador) no avala el recordatorio', () => {
+        // Cierra «nota "Camila" sin texto vuelve al recordado Juan».
+        expect(ids(con([MC, JUAN], [], { recordados: [rec('juan')], nota: 'Camila' }))).toBe('preguntar juan,mc');
+        expect(ids(con([MC, JUAN], ['listo gracias'], { recordados: [rec('juan')], nota: 'Camila' }))).toBe('preguntar juan,mc');
+        // Una palabra que el recordado comparte («RUIZ» del papá de los dos) no le quita el aval.
+        expect(con([SOF, JUAN], [], { recordados: [rec('sof')], nota: 'ANDRES RUIZ' })).toMatchObject({ tipo: 'aplicar', pago: { id: 'sof' }, motivo: 'recordatorio' });
+        // La del pagador tampoco.
+        const SPL = { ...p('spl', 11, 145000, 'c1'), atleta: 'Sofia Perez Lopez' };
+        const JRL = { ...p('jrl', 11, 145000, 'c2'), atleta: 'Juan Ruiz Lopez' };
+        expect(con([SPL, JRL], [], { recordados: [rec('spl')], nota: 'ANDRES RUIZ', pagador: 'p:pa', personasExtra: [{ clave: 'p:pa', nombre: 'Andres Ruiz' }] }))
+            .toMatchObject({ tipo: 'aplicar', pago: { id: 'spl' }, motivo: 'recordatorio' });
+        // Sin pagador identificado, «RUIZ» es solo de Juan → se pregunta (nunca Juan).
+        expect(ids(con([SPL, JRL], [], { recordados: [rec('spl')], nota: 'ANDRES RUIZ' }))).toBe('preguntar jrl,spl');
+        // Vocabulario de pago en la nota no cuenta.
+        expect(con([SOF, JUAN], [], { recordados: [rec('sof')], nota: 'Pago mensualidad noviembre' })).toMatchObject({ tipo: 'aplicar', pago: { id: 'sof' } });
+    });
+
+    it('(M1, auditoría 9) pronombre en vez del nombre, o «2 mensualidades» con el monto de una → se pregunta con 2+ personas', () => {
+        for (const t of ['es de él', 'el de el', 'es de este', 'de ese', 'es de ella', 'son 2 mensualidades', 'pago de 2 mensualidades', 'pago de dos cuotas']) {
+            expect(ids(con([SOF, JUAN], [t], { recordados: [rec('juan')] })), t).toBe('preguntar juan,sof');
+        }
+        // «de este mes» señala el periodo, no a una persona.
+        expect(con([SOF, JUAN], ['pago de este mes'], { recordados: [rec('juan')] })).toMatchObject({ tipo: 'aplicar', pago: { id: 'juan' }, motivo: 'recordatorio' });
+        // Con una sola persona con cobros, el pronombre no tiene a quién más señalar.
+        const SOFOCT = { ...p('sofOct', 10, 145000, 'c1'), atleta: 'Sofia Ruiz' };
+        expect(con([SOFOCT, SOF], ['es de este'], { recordados: [rec('sof')] })).toMatchObject({ tipo: 'aplicar', pago: { id: 'sof' }, motivo: 'recordatorio' });
+        expect(senalaSinNombrar('pago de esta mensualidad')).toBe(false);
+        expect(senalaSinNombrar('el de noviembre')).toBe(false);
+        expect(senalaSinNombrar('es de el')).toBe(true);
+    });
+
+    it('(R1) una palabra del nombre de OTRA persona (aunque el recordado la comparta) no avala el recordatorio', () => {
+        expect(ids(con([SOF, JUAN], ['Ruiz'], { recordados: [rec('sof')] }))).toBe('preguntar juan,sof');
+        // El nombre completo del recordado sigue yendo a él (por lo escrito).
+        expect(ids(con([SOF, JUAN], ['Sofia Ruiz'], { recordados: [rec('sof')] }))).toBe('aplicar sof');
+        // Lo que no es de nadie (pago, cortesía) sigue avalando.
+        expect(con([SOF, JUAN], ['listo gracias'], { recordados: [rec('sof')] })).toMatchObject({ tipo: 'aplicar', pago: { id: 'sof' }, motivo: 'recordatorio' });
+        // N1 sigue cerrado: «bueno» es vocabulario de pago, no el apellido de Juan Bueno.
+        for (const t of ['bueno', 'ok bueno', 'bueno gracias']) {
+            expect(con([SOF, JB], [t], { recordados: [rec('sof')] }), t).toMatchObject({ tipo: 'aplicar', pago: { id: 'sof' }, motivo: 'recordatorio' });
+        }
+        expect(ids(con([SOF, JB], ['que rico'], { recordados: [rec('sof')] }))).toMatch(/^preguntar/);
+    });
+
+    it('(R8-06) con texto en la ventana, la NOTA del comprobante que nombra a otro también le quita el aval al recordado', () => {
+        const d = con([SOF, JUAN], ['listo gracias'], { recordados: [rec('sof')], nota: 'Pago Juan' });
+        expect(d?.tipo === 'aplicar' && d.pago.id === 'sof').toBe(false);
+    });
+
+    it('(R1) segundo nombre compartido, común, o que es el nombre de pila de otra → no nombra (y no se adivina)', () => {
+        const ps = [{ clave: 'mc', nombre: 'Maria Camila Ruiz Lopez' }, { clave: 'j', nombre: 'Juan Ruiz' }];
+        expect([...nombresDePila(['es de camila'], ps, { segundoNombre: true }).nombradas]).toEqual(['mc']);
+        // (R9-1) Con 3 palabras («Maria Camila Ruiz») la segunda puede ser apellido: no nombra.
+        expect([...nombresDePila(['es de camila'], [{ clave: 'mc', nombre: 'Maria Camila Ruiz' }, { clave: 'j', nombre: 'Juan Ruiz' }], { segundoNombre: true }).nombradas]).toEqual([]);
+        // Sin la opción, la regla de siempre: solo el nombre de pila.
+        expect([...nombresDePila(['es de camila'], ps).nombradas]).toEqual([]);
+        // Apellido como segunda palabra de un nombre de dos: nunca.
+        expect([...nombresDePila(['es de ruiz'], ps, { segundoNombre: true }).nombradas]).toEqual([]);
+        expect([...nombresDePila(['es de perez'], [{ clave: 'mc', nombre: 'Maria Camila Ruiz' }, { clave: 'j', nombre: 'Juan Perez' }], { segundoNombre: true }).nombradas]).toEqual([]);
+        // Compartido por dos (María Camila y Sara Camila) → nadie.
+        const dos = [{ clave: 'mc', nombre: 'Maria Camila Ruiz Lopez' }, { clave: 'lc', nombre: 'Sara Camila Ruiz Lopez' }];
+        expect([...nombresDePila(['camila'], dos, { segundoNombre: true }).nombradas]).toEqual([]);
+        // Es el nombre de pila de otra persona → dudoso.
+        const pila = [{ clave: 'mc', nombre: 'Maria Camila Ruiz Lopez' }, { clave: 'c', nombre: 'Camila Perez' }];
+        expect(nombresDePila(['es de camila'], pila, { segundoNombre: true }).dudoso).toBe(true);
+        // Palabra común como segundo nombre («María Paz») → no nombra.
+        expect([...nombresDePila(['paz'], [{ clave: 'mp', nombre: 'Maria Paz Ruiz Lopez' }, { clave: 'j', nombre: 'Juan Ruiz' }], { segundoNombre: true }).nombradas]).toEqual([]);
+    });
+
+    it('(R2) el parentesco no avala el recordatorio con dos o más personas con cobros: se pregunta', () => {
+        for (const t of ['es de mi hija', 'el de la niña', 'pago de la hermana', 'es del hermano', 'el del niño gracias', 'pago de mi hijo', 'pago del deportista']) {
+            expect(ids(con([SOF, JUAN], [t], { recordados: [rec('juan')] })), `${t} / rec juan`).toBe('preguntar juan,sof');
+            expect(ids(con([SOF, JUAN], [t], { recordados: [rec('sof')] })), `${t} / rec sof`).toBe('preguntar juan,sof');
+        }
+        // Con UNA sola persona con cobros, «mi hija» no tiene a quién más señalar: el recordatorio vale.
+        const SOFOCT = { ...p('sofOct', 10, 145000, 'c1'), atleta: 'Sofia Ruiz' };
+        expect(con([SOFOCT, SOF], ['es de mi hija'], { recordados: [rec('sof')] })).toMatchObject({ tipo: 'aplicar', pago: { id: 'sof' }, motivo: 'recordatorio' });
+    });
+
+    it('(sondas sin cambio) «pago de los 2», «ambos», «el anterior», «el del mes pasado», «el de diciembre» → no se aplica', () => {
+        for (const t of ['pago de los 2', 'es de los dos', 'pago de ambos', 'el anterior', 'el del mes pasado', 'el de diciembre']) {
+            expect(con([SOF, JUAN], [t], { recordados: [rec('sof')] })?.tipo, t).not.toBe('aplicar');
+        }
+    });
+
+    it('(Ana/Eva/Luciana) tres letras nombran por su nombre de pila; #215 sigue preguntando', () => {
+        const ANA = { ...p('ana', 11, 145000, 'c1'), atleta: 'Ana Ruiz' };
+        const LUC = { ...p('luc', 11, 145000, 'c2'), atleta: 'Luciana Ruiz' };
+        const EVA = { ...p('eva', 11, 145000, 'c4'), atleta: 'Eva Ruiz' };
+        expect(ids(con([ANA, LUC], ['es de Ana'], { recordados: [rec('luc')] }))).toBe('aplicar ana');
+        expect(ids(con([SOF, EVA], ['es de eva'], { recordados: [rec('sof')] }))).toBe('aplicar eva');
+        const hijos = [{ id: 'a', nombre: 'Ana Ruiz' }, { id: 'l', nombre: 'Luciana Ruiz' }];
+        expect(hijoNombrado(['1. ANA Nov $90.000'], hijos, ['1. ANA Nov $90.000', '2. LUCIANA $90.000'])).toBeNull();
+        expect(hijoNombrado(['1. ANA Nov $90.000'], hijos)?.id).toBe('a');
+    });
+
+    it('(E3) «niña», «niño», «máximo», «simón» no nombran a una deportista Nina / Nino / Máximo / Simón', () => {
+        for (const w of ['nina', 'nino', 'maximo', 'simon']) expect(PALABRAS_COMUNES.has(w), w).toBe(true);
+        const NINA = { ...p('nina', 11, 145000, 'c5'), atleta: 'Nina Ruiz' };
+        expect(ids(con([SOF, NINA], ['el de la niña'], { recordados: [rec('sof')] }))).toMatch(/^preguntar/);
+        expect(interpretarEleccion('el de la niña', [SOF, NINA])).toEqual({ tipo: 'no_entendi' });
+        const MAX = { ...p('max', 11, 145000, 'c6'), atleta: 'Maximo Ruiz' };
+        expect(interpretarEleccion('máximo el viernes', [SOF, MAX]).tipo).not.toBe('elegido');
+        const SIM = { ...p('sim', 11, 145000, 'c7'), atleta: 'Simon Ruiz' };
+        expect(ids(con([SOF, SIM], ['simón, es de él'], { recordados: [rec('sof')] }))).toMatch(/^preguntar/);
+        const VIC = { ...p('vic', 11, 145000, 'c6'), atleta: 'Victoria Gil' };
+        expect(interpretarEleccion('victoria', [SOF, VIC])).toEqual({ tipo: 'no_entendi' });
+    });
+
+    it('(E1) negación, exclusión, descarte y duda escrita sin tilde → se repregunta', () => {
+        const el = (t: string) => interpretarEleccion(t, [SOF, JUAN]);
+        for (const t of ['todos menos el de juan', 'excepto el de sofia', 'menos el de sofia', 'sin contar el de sofia', 'nunca el de sofia',
+            'jamas sofia', 'jamás el de sofía', 'salvo el de sofia', 'el de sofia ya esta pago, es el otro', 'el de sofia nop', 'nel, el de juan',
+            'nose el de juan', 'nose si es el de juan', 'no se si es el de juan', 'ns, el de juan', 'es el otro', 'el otro', 'sofia ya pago, es de juan',
+            'el de sofia ya lo pague', 'a sofia ya le pague', 'el de sofia ya está pagado']) {
+            expect(el(t).tipo, t).not.toBe('elegido');
+        }
+        for (const t of ['nose', 'ns', 'ni idea', 'no recuerdo', 'nop', 'nel', 'menos', 'excepto', 'sin contar', 'nunca', 'jamás', 'el otro']) {
+            expect(hayNegacionODuda(t), t).toBe(true);
+        }
+        expect(diceYaPagado('el de sofia ya esta pago')).toBe(true);
+        expect(diceYaPagado('a sofia ya le pague')).toBe(true);
+        expect(diceYaPagado('pague el de sofia')).toBe(false);
+        // Lo afirmativo sigue eligiendo.
+        expect(el('el de juan')).toMatchObject({ tipo: 'elegido', pagos: [JUAN], motivo: 'atleta' });
+        expect(el('pague el de sofia')).toMatchObject({ tipo: 'elegido', pagos: [SOF], motivo: 'atleta' });
+        expect(el('2')).toMatchObject({ tipo: 'elegido', pagos: [JUAN], motivo: 'numero' });
+    });
+
+    it('(D-A4 dentro de un mismo deportista) dos cobros suyos con el mismo vencimiento → «el pendiente» / «el último» no eligen por el orden', () => {
+        const A1 = { ...p('a1', 11, 145000, 'c1'), atleta: 'Sofia Ruiz', concept: 'Mensualidad 11/2026' };
+        const A2 = { ...p('a2', 11, 145000, 'c1'), atleta: 'Sofia Ruiz', concept: 'Uniforme' };
+        for (const t of ['el pendiente', 'el último']) expect(interpretarEleccion(t, [A1, A2]), t).toEqual({ tipo: 'no_entendi' });
+        const A0 = { ...p('a0', 10, 145000, 'c1'), atleta: 'Sofia Ruiz' };
+        expect(interpretarEleccion('el último', [A0, A1, A2])).toEqual({ tipo: 'acotar', opciones: [A1, A2], dicePagado: [], motivo: 'ambiguo' });
+    });
+
+    it('(E2) «el pendiente», «la deuda», «el último», «el de este mes», «lo atrasado» entre dos deportistas → nunca elige', () => {
+        const SOFOCT = { ...p('sofOct', 10, 145000, 'c1'), atleta: 'Sofia Ruiz' };
+        for (const t of ['el pendiente', 'el ultimo', 'el último', 'el mas viejo', 'la deuda', 'lo atrasado', 'el atrasado', 'el de este mes', 'el actual']) {
+            const r = interpretarEleccion(t, [SOFOCT, JUAN]);
+            expect(r.tipo, t).not.toBe('elegido');
+            expect(['acotar', 'no_entendi'], t).toContain(r.tipo);
+        }
+        // Dentro de un mismo deportista sí: el más antiguo / el más reciente.
+        expect(interpretarEleccion('el pendiente', [SOFOCT, SOF])).toMatchObject({ tipo: 'elegido', pagos: [SOFOCT], motivo: 'mas_antiguo' });
+        expect(interpretarEleccion('el último', [SOFOCT, SOF])).toMatchObject({ tipo: 'elegido', pagos: [SOF], motivo: 'mas_reciente' });
     });
 });

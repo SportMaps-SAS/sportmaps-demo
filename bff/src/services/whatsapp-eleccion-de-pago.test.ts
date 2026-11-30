@@ -50,11 +50,19 @@ describe('interpretarEleccion', () => {
         expect(interpretarEleccion('ambos porfa', OPCIONES)).toMatchObject({ motivo: 'todos' });
     });
 
-    it('«el pendiente» aplica al MÁS ANTIGUO, no al del mes', () => {
+    it('«el pendiente» entre DOS deportistas (E2, auditoría 8) → no elige: acota al más antiguo y vuelve a preguntar', () => {
         for (const frase of ['el pendiente', 'lo atrasado', 'la deuda', 'el más viejo', 'el anterior']) {
             const r = interpretarEleccion(frase, OPCIONES);
+            expect(r, frase).toEqual({ tipo: 'acotar', opciones: [SHARIK_AGO], dicePagado: [], motivo: 'ambiguo' });
+        }
+    });
+
+    it('«el pendiente» DENTRO de un mismo deportista sí elige el MÁS ANTIGUO', () => {
+        for (const frase of ['el pendiente', 'lo atrasado', 'la deuda', 'el más viejo', 'el anterior']) {
+            const r = interpretarEleccion(frase, [SHARIK_AGO, SHARIK_SEP]);
             expect(r, frase).toEqual({ tipo: 'elegido', pagos: [SHARIK_AGO], motivo: 'mas_antiguo' });
         }
+        expect(interpretarEleccion('el último', [SHARIK_AGO, SHARIK_SEP])).toEqual({ tipo: 'elegido', pagos: [SHARIK_SEP], motivo: 'mas_reciente' });
     });
 
     it('nombrar a un hijo trae SUS cobros', () => {
@@ -269,7 +277,8 @@ describe('auditoría 6: negaciones, empates y «todos» (D-A3, D-A4, D-A6) y «e
     it('(D-A4) «el de este mes» / «el pendiente» con dos del mismo vencimiento → no elige por el orden', () => {
         expect(interpretarEleccion('el de este mes', [A, B])).toEqual({ tipo: 'no_entendi' });
         expect(interpretarEleccion('el pendiente', [A, B])).toEqual({ tipo: 'no_entendi' });
-        expect(interpretarEleccion('el pendiente', [SHARIK_AGO, A, B])).toEqual({ tipo: 'elegido', pagos: [SHARIK_AGO], motivo: 'mas_antiguo' });
+        // (E2, auditoría 8) Entre dos deportistas «el pendiente» no elige: acota.
+        expect(interpretarEleccion('el pendiente', [SHARIK_AGO, A, B])).toEqual({ tipo: 'acotar', opciones: [SHARIK_AGO], dicePagado: [], motivo: 'ambiguo' });
         expect(interpretarEleccion('el último', [SHARIK_AGO, A, B])).toEqual({ tipo: 'acotar', opciones: [A, B], dicePagado: [], motivo: 'ambiguo' });
     });
 

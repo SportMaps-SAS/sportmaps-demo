@@ -27,7 +27,7 @@
 
 import { supabase } from '../config/supabase';
 import type { OcrResult } from './ocr.service';
-import { normalizeReference, formasGuardadasDeReferencia } from './receipt-verdict';
+import { normalizeReference, filtroDeReferenciaGuardada } from './receipt-verdict';
 import { describirPago, type PagoPendiente } from './whatsapp-receipt-matching.service';
 import type { BotonInteractivo } from './whatsapp.service';
 import { categoriaDelCobro, etiquetaCortaDelCobro } from './tipo-de-cobro';
@@ -305,17 +305,23 @@ export async function pagoYaRegistrado(
     k: { parentId?: string | null } & Partial<LlavesDeFicha>,
     ocr: Pick<OcrResult, 'amount' | 'date' | 'reference'>,
     fechaMensaje: string,
-): Promise<{ id: string; concept: string | null; por: 'referencia' | 'monto' } | null> {
+): Promise<
+    | { id: string; concept: string | null; por: 'referencia' | 'monto' }
+    | { id: null; concept: null; por: 'sin_verificar' }
+    | null
+> {
     try {
         const norm = normalizeReference(ocr.reference);
         if (norm) {
-            // La cruda tal cual, y la normalizada en cualquiera de sus formas guardadas (libro y vieja).
+            // La cruda tal cual, y la normalizada (E4, auditoría 8: normalizando también lo guardado, en cualquier forma).
             for (const col of ['ocr_reference', 'receipt_reference_norm'] as const) {
                 const base = supabase.from('payments').select('id, concept')
                     .eq('school_id', schoolId).in('status', ['paid', 'partial']);
-                const { data } = await (col === 'ocr_reference'
+                const { data, error } = await (col === 'ocr_reference'
                     ? base.eq(col, String(ocr.reference))
-                    : base.in(col, formasGuardadasDeReferencia(ocr.reference))).limit(1);
+                    : base.or(filtroDeReferenciaGuardada(ocr.reference, col)!)).limit(1);
+                // (M5, auditoría 9) La consulta falló: no se sabe si ya estaba registrado. No se asume «no» en silencio.
+                if (error) return { id: null, concept: null, por: 'sin_verificar' };
                 if (Array.isArray(data) && data.length) return { id: (data[0] as any).id, concept: (data[0] as any).concept ?? null, por: 'referencia' };
             }
         }

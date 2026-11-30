@@ -35,6 +35,8 @@ const state = {
     decisionVenta: { tipo: 'seguir' } as any,
     /** (N38) Un pago `paid` de la escuela con esta referencia (normalizada). */
     pagadoConReferencia: null as null | { ref: string; fila: any },
+    /** (M5, auditoría 9) La consulta de payments con `.or(…)` (la referencia normalizada) falla. */
+    falloOr: false,
 };
 
 const updatesCola: any[] = [];
@@ -98,7 +100,17 @@ vi.mock('../config/supabase', () => ({
                         && vals.some((v) => String(v).toUpperCase().replace(/[^A-Z0-9]/g, '') === state.pagadoConReferencia!.ref)) porReferencia = true;
                     return chain;
                 };
-                chain.then = (res: any, rej: any) => Promise.resolve(porReferencia
+                // (E4, auditoría 8) La norm guardada va por `.or(filtroDeReferenciaGuardada)` (aquí, `col.eq.<ref>`).
+                let conOr = false;
+                chain.or = (f: string) => {
+                    conOr = true;
+                    const m = /^receipt_reference_norm\.eq\.(.*)$/.exec(String(f));
+                    if (m && state.pagadoConReferencia && m[1].toUpperCase().replace(/[^A-Z0-9]/g, '') === state.pagadoConReferencia.ref) porReferencia = true;
+                    return chain;
+                };
+                chain.then = (res: any, rej: any) => Promise.resolve(state.falloOr && conOr && !porReferencia
+                    ? { data: null, error: { message: 'boom' } }
+                    : porReferencia
                     ? { data: [state.pagadoConReferencia.fila], error: null }
                     : { data: state.mismaImagen ? [state.mismaImagen] : [], error: null }).then(res, rej);
                 chain.update = (v: any) => {
@@ -204,6 +216,7 @@ vi.mock('../services/receipt-verdict', () => ({
     normalizeDestination: (d: any) => d,
     normalizeReference: (r: any) => r,
     formasGuardadasDeReferencia: (r: any) => (r ? [r] : []),
+    filtroDeReferenciaGuardada: (r: any, col = 'receipt_reference_norm') => (r ? `${col}.eq.${r}` : null),
     mismaReferencia: (a: any, b: any) => !!a && a === b,
     destinationMatchesRegistered: (d: any, a: any[]) => a.includes(d),
     evaluateVerdict: vi.fn(() => ({ verdict: 'YELLOW', reasons: [] })),
@@ -284,6 +297,7 @@ beforeEach(() => {
     state.venta = null;
     state.decisionVenta = { tipo: 'seguir' };
     state.pagadoConReferencia = null;
+    state.falloOr = false;
     evaluatePaymentReceiptMock.mockResolvedValue({ action: 'manual_review' });
 });
 
@@ -467,6 +481,17 @@ describe('(N38/D6) «ya registrado» por el camino REAL de `pagoYaRegistrado` (s
         expect(cierre()).toMatchObject({ status: 'ignored', result_type: 'none', result_ref_id: 'pago-viejo' });
     });
 
+    it('(M5, auditoría 9) la consulta de la referencia normalizada FALLA → a la escuela («no se pudo verificar»), nunca «no registrado» en silencio', async () => {
+        const real = await conPagoYaRegistradoReal();
+        extractReceiptMock.mockResolvedValue(comprobante(150000, { reference: 'M12345678' }));
+        state.falloOr = true;
+        await runWhatsAppQueue();
+        expect(enviados()).not.toContain(real.TEXTO_YA_REGISTRADO);
+        expect(cierre()).toMatchObject({ status: 'ignored', result_type: 'escalated' });
+        expect(cierre()?.error_message).toMatch(/No se pudo verificar si esa referencia ya estaba registrada/);
+        expect(estampados()).toHaveLength(0);
+    });
+
     it('otra referencia: nunca «ya registrado» (puede ser un pago nuevo del mismo valor)', async () => {
         const real = await conPagoYaRegistradoReal();
         extractReceiptMock.mockResolvedValue(comprobante(150000, { reference: 'M99999999' }));
@@ -543,5 +568,122 @@ describe('auditoría 7: runWhatsAppQueue con recordatorio de Sofía', () => {
         expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('sofNov', undefined);
         expect(antes).toBeGreaterThan(0);
         expect(updatesPagos.slice(antes).filter((u) => 'receipt_reference_norm' in u || 'ocr_reference' in u)).toEqual([]);
+    });
+});
+
+describe('auditoría 8 (R1/R2): runWhatsAppQueue — el recordatorio del hermano no gana sobre el segundo nombre ni el parentesco', () => {
+    const MC = men('mcNov', 145000, 11, 'Maria Camila Ruiz', 'c1');
+    const MC4 = men('mcNov', 145000, 11, 'Maria Camila Ruiz Lopez', 'c1');
+    const JD = men('jdNov', 145000, 11, 'Juan David Ruiz', 'c2');
+    const correr = async (cobros: any[], recordado: string, textos: string[], pie: string | null = null, nota: string | null = null) => {
+        pagosPendientesDeMock.mockResolvedValue(cobros);
+        extractReceiptMock.mockResolvedValue(comprobante(145000, nota ? { description: nota } : {}));
+        if (pie) state.claim = [FILA('f1', { media_caption: pie })];
+        state.textos = textos.map((t, i) => ({ text_body: t, created_at: hace(30_000 + i * 1000) }));
+        state.salientes = [sal(recordado, 145000, 3)];
+        await runWhatsAppQueue();
+    };
+
+    // (R9-1, auditoría 9) Con un nombre de 3 palabras la segunda suele ser el primer apellido: ya no nombra. Ante la duda
+    // se pregunta (el recordatorio de Juan tampoco vale: «Camila» es de otra persona).
+    for (const t of ['es de Camila', 'pago de camila gracias', 'el de camila', 'Camila Ruiz']) {
+        it(`(R1/R9-1) María Camila Ruiz (3 palabras) / Juan, recordatorio de Juan, «${t}» → se pregunta, nunca Juan`, async () => {
+            await correr([MC, JNOV], 'juanNov', [t]);
+            expect(evaluatePaymentReceiptMock).not.toHaveBeenCalled();
+            expect(estampados()).toHaveLength(0);
+            expect(preguntoConBotones()).toBe(true);
+            expect(enviados().join(' ')).not.toMatch(/de \*Juan/);
+        });
+    }
+
+    it('(R1) «es de Maria Camila» (nombre de pila) con el recordatorio de Juan → María Camila', async () => {
+        await correr([MC, JNOV], 'juanNov', ['es de Maria Camila']);
+        expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('mcNov', undefined);
+        expect(evaluatePaymentReceiptMock).not.toHaveBeenCalledWith('juanNov', undefined);
+    });
+
+    it('(R9-1) con 4 palabras («María Camila Ruiz López») el segundo nombre sí nombra: «es de Camila» → María Camila', async () => {
+        await correr([MC4, JNOV], 'juanNov', ['es de Camila']);
+        expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('mcNov', undefined);
+        expect(evaluatePaymentReceiptMock).not.toHaveBeenCalledWith('juanNov', undefined);
+    });
+
+    it('(R1/R9-1) pie «Camila» con el recordatorio de Juan → se pregunta, nunca Juan', async () => {
+        await correr([MC, JNOV], 'juanNov', [], 'Camila');
+        expect(evaluatePaymentReceiptMock).not.toHaveBeenCalled();
+        expect(preguntoConBotones()).toBe(true);
+    });
+
+    it('(auditoría 9) sin texto, nota del comprobante «Camila» con el recordatorio de Juan → se pregunta, nunca Juan', async () => {
+        await correr([MC, JNOV], 'juanNov', [], null, 'Camila');
+        expect(evaluatePaymentReceiptMock).not.toHaveBeenCalled();
+        expect(estampados()).toHaveLength(0);
+        expect(preguntoConBotones()).toBe(true);
+    });
+
+    for (const t of ['es de David', 'pago de david']) {
+        it(`(R1/R9-1) Sofía / Juan David Ruiz (3 palabras), recordatorio de Sofía, «${t}» → se pregunta, nunca Sofía`, async () => {
+            await correr([SNOV, JD], 'sofNov', [t]);
+            expect(evaluatePaymentReceiptMock).not.toHaveBeenCalled();
+            expect(preguntoConBotones()).toBe(true);
+        });
+    }
+
+    // (R9-1, auditoría 9) Sondas: el apellido de un hermano en el texto o en la nota nunca le lleva la plata.
+    const SPL = men('splNov', 145000, 11, 'Sofia Perez Lopez', 'c1');
+    const nuncaElHermano = (hermano: string) => {
+        const llamados = evaluatePaymentReceiptMock.mock.calls.map((c: any[]) => c[0]);
+        expect(llamados).not.toContain(hermano);
+        if (llamados.length) expect(llamados).toEqual(['splNov']);
+        else expect(preguntoConBotones()).toBe(true);
+        expect(enviados().join(' ')).not.toMatch(/de \*Juan/);
+    };
+    for (const [t, hermano] of [['pago con mora', 'Juan Mora Lopez'], ['le envío la plata', 'Juan Plata Lopez']] as const) {
+        it(`(R9-1) «${t}» con ${hermano} y el recordatorio de Sofía → Sofía o se pregunta, nunca el hermano`, async () => {
+            await correr([SPL, men('jxNov', 145000, 11, hermano, 'c2')], 'splNov', [t]);
+            nuncaElHermano('jxNov');
+        });
+    }
+    for (const textos of [[], ['pago mensualidad']]) {
+        it(`(R9-1) nota del OCR «ANDRES RUIZ» (el titular) ${textos.length ? 'y «pago mensualidad»' : 'sin texto'} con Juan Ruiz López → Sofía o se pregunta, nunca Juan`, async () => {
+            await correr([SPL, men('jrNov', 145000, 11, 'Juan Ruiz Lopez', 'c2')], 'splNov', textos, null, 'ANDRES RUIZ');
+            nuncaElHermano('jrNov');
+        });
+    }
+
+    for (const t of ['es de él', 'el de el', 'es de este', 'son 2 mensualidades', 'pago de 2 mensualidades']) {
+        it(`(M1, auditoría 9) Sofía / Juan, recordatorio de Juan, «${t}» con el monto de UNA → se pregunta`, async () => {
+            await correr([SNOV, JNOV], 'juanNov', [t]);
+            expect(evaluatePaymentReceiptMock).not.toHaveBeenCalled();
+            expect(preguntoConBotones()).toBe(true);
+        });
+    }
+
+    it('(R1) «Ruiz» (apellido de los dos) con el recordatorio de Juan → se pregunta', async () => {
+        await correr([SNOV, JNOV], 'juanNov', ['Ruiz']);
+        expect(evaluatePaymentReceiptMock).not.toHaveBeenCalled();
+        expect(estampados()).toHaveLength(0);
+        expect(preguntoConBotones()).toBe(true);
+    });
+
+    for (const t of ['es de mi hija', 'pago de la niña', 'pago de la hermana', 'es del hermano', 'el del niño gracias', 'pago de mi hijo']) {
+        it(`(R2) Sofía / Juan, recordatorio de Juan, «${t}» → se pregunta (el parentesco no dice cuál)`, async () => {
+            await correr([SNOV, JNOV], 'juanNov', [t]);
+            expect(evaluatePaymentReceiptMock).not.toHaveBeenCalled();
+            expect(estampados()).toHaveLength(0);
+            expect(preguntoConBotones()).toBe(true);
+            expect(opcionesPreguntadas()).toEqual(['juanNov', 'sofNov']);
+            expect(enviados().join(' ')).not.toMatch(PROHIBIDO);
+        });
+    }
+
+    it('(R2, control) un solo deportista con cobros: «es de mi hija» con su recordatorio → su cobro', async () => {
+        await correr([SNOV], 'sofNov', ['es de mi hija']);
+        expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('sofNov', undefined);
+    });
+
+    it('(N1 sigue cerrado) «bueno gracias» con Sofía / Juan Bueno y el recordatorio de Sofía → Sofía', async () => {
+        await correr([SNOV, men('juanB', 145000, 11, 'Juan Bueno', 'c2')], 'sofNov', ['bueno gracias']);
+        expect(evaluatePaymentReceiptMock).toHaveBeenCalledWith('sofNov', undefined);
     });
 });

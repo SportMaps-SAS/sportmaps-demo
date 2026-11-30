@@ -39,7 +39,7 @@
  */
 
 import type { PagoPendiente } from './whatsapp-receipt-matching.service';
-import { nombresDePila, hayNegacionODuda } from './whatsapp-nombre-de-pila';
+import { nombresDePila, hayNegacionODuda, diceYaPagado } from './whatsapp-nombre-de-pila';
 
 export type Eleccion =
     /**
@@ -426,7 +426,9 @@ export function interpretarEleccion(textoOriginal: string, opciones: PagoPendien
         return nombrados.length || meses.positivos.length || meses.descartados.length ? { tipo: 'no_entendi' } : { tipo: 'cancelar', ninguno: true };
     }
     // La duda («no sé», «creo», «tal vez», «no me acuerdo»…) cae aquí también (`hayNegacionODuda`) y nunca es un «no» puro.
-    if (hayNegacionODuda(texto)) {
+    // (E1, auditoría 8) «el de Sofía ya está pago», «a Sofía ya le pagué»: nombra a un deportista y dice que ya está
+    // pagado; no se sabe si lo elige o lo descarta → se vuelve a preguntar (los meses «agosto ya lo pagué» los lee el paso 3).
+    if (hayNegacionODuda(texto) || (nombrados.length && diceYaPagado(texto))) {
         // «no», «no gracias», «no, espera»: un «no» suelto cancela (no aplica nada). Con un deportista o un mes al lado
         // («ese no es de Sofía», «no es el de agosto») se vuelve a preguntar.
         return t.split(' ').every((w) => SOLO_CANCELA.has(w)) ? { tipo: 'cancelar' } : { tipo: 'no_entendi' };
@@ -493,6 +495,16 @@ export function interpretarEleccion(textoOriginal: string, opciones: PagoPendien
             ? { tipo: 'acotar', opciones: empate, dicePagado: [], motivo: 'ambiguo' }
             : { tipo: 'no_entendi' };
     };
+    // (E2, auditoría 8) «El pendiente», «la deuda», «el último», «el de este mes», «lo atrasado» solo ELIGEN dentro de
+    // un mismo deportista. Entre dos o más deportistas distintos no dicen de quién es: se acota a los de esa fecha y se
+    // vuelve a preguntar (aunque quede uno: «¿Entonces a cuál…?» con ese), o se repregunta todo.
+    const deportistas = new Set(opciones.map((p) => p.child_id ?? p.persona ?? `n:${plano(String(p.atleta ?? ''))}`));
+    if (deportistas.size >= 2 && (ULTIMO_RE.test(t) || DEUDA_RE.test(t))) {
+        const empate = empatadosCon(ULTIMO_RE.test(t) ? porFecha[porFecha.length - 1] : porFecha[0]);
+        return empate.length < opciones.length
+            ? { tipo: 'acotar', opciones: empate, dicePagado: [], motivo: 'ambiguo' }
+            : { tipo: 'no_entendi' };
+    }
     if (ULTIMO_RE.test(t)) return unoOEmpate(porFecha[porFecha.length - 1], 'mas_reciente');
 
     // 8. «El pendiente», «la deuda», «lo atrasado», «el más viejo» → el MÁS

@@ -30,6 +30,10 @@ const SETTINGS = {
 const estado: { pago: { payment_category: string | null; concept: string | null } | null } = { pago: null };
 /** (Auditoría 7) Lo que se pidió con `.in(…)` sobre payments: columna y valores. */
 const filtrosIn: { col: string; vals: any[] }[] = [];
+/** (E4, auditoría 8) Lo que se pidió con `.or(…)` sobre payments. */
+const filtrosOr: string[] = [];
+/** (M5, auditoría 9) Si true, la consulta que lleva `.or(…)` falla. */
+const fallos = { or: false };
 
 function builder(table: string) {
     const result = () => {
@@ -39,9 +43,10 @@ function builder(table: string) {
     };
     const b: any = {
         select: () => b, eq: () => b, neq: () => b, not: () => b, in: (col: string, vals: any[]) => { filtrosIn.push({ col, vals }); return b; },
+        or: (f: string) => { filtrosOr.push(f); b.conOr = true; return b; },
         single: async () => result(),
         maybeSingle: async () => result(),
-        limit: async () => ({ data: [], error: null }),
+        limit: async () => (fallos.or && b.conOr ? { data: null, error: { message: 'boom' } } : { data: [], error: null }),
     };
     return b;
 }
@@ -52,6 +57,7 @@ import { buildVerdictContext } from './receipt-context.service';
 import { mediosDePago } from './whatsapp-medios-de-pago.service';
 
 beforeEach(() => {
+    fallos.or = false;
     estado.pago = null;
     SETTINGS.nequi_number = null;
 });
@@ -125,14 +131,45 @@ describe('mediosDePago (bot de WhatsApp y página del cobro)', () => {
     });
 });
 
-describe('(auditoría 7) REFERENCIA_DUPLICADA normaliza AMBOS lados', () => {
-    it('busca la norm guardada en la forma del libro y en la vieja (con puntos y barras)', async () => {
-        filtrosIn.length = 0;
-        await buildVerdictContext('s1', { referenceNorm: 'A71REF445566', reference: 'A71.REF/445-566', imageSha256: null });
-        expect(filtrosIn).toContainEqual({ col: 'receipt_reference_norm', vals: ['A71REF445566', 'A71.REF/445566'] });
-        // Sin la cruda, solo la del libro.
-        filtrosIn.length = 0;
-        await buildVerdictContext('s1', { referenceNorm: 'A71REF445566', imageSha256: null });
-        expect(filtrosIn).toContainEqual({ col: 'receipt_reference_norm', vals: ['A71REF445566'] });
+describe('(auditoría 7 / E4 auditoría 8) REFERENCIA_DUPLICADA normaliza AMBOS lados de verdad', () => {
+    it('busca la norm guardada normalizándola también: cualquier forma guardada que normalizada dé la misma norma', async () => {
+        const deLaColumna = (f: string) => {
+            const m = /^receipt_reference_norm\.imatch\."(.*)"$/.exec(f);
+            expect(m, f).not.toBeNull();
+            return new RegExp(m![1], 'i');
+        };
+        for (const args of [{ referenceNorm: 'A71REF445566', reference: 'A71.REF/445-566' }, { referenceNorm: 'A71REF445566' }]) {
+            filtrosOr.length = 0;
+            await buildVerdictContext('s1', { ...args, imageSha256: null });
+            expect(filtrosOr).toHaveLength(1);
+            const re = deLaColumna(filtrosOr[0]);
+            // La del libro, la vieja con puntos y barras, otra puntuación de la MISMA operación, la de la app en minúsculas.
+            for (const guardada of ['A71REF445566', 'A71.REF/445566', 'A71.REF.445.566', 'a71ref445566', 'A71#REF/445_566']) expect(re.test(guardada), guardada).toBe(true);
+            // Otra referencia, o una con algo de más: no.
+            for (const guardada of ['A71REF4455667', 'XA71REF445566', 'A71REF44556', 'A71REF445567']) expect(re.test(guardada), guardada).toBe(false);
+        }
+        // Lo que el auditor vio sin cubrir: guardado viejo «M123.456» frente a la lectura nueva «M-123456».
+        filtrosOr.length = 0;
+        await buildVerdictContext('s1', { referenceNorm: 'M123456', reference: 'M-123456', imageSha256: null });
+        expect(deLaColumna(filtrosOr[0]).test('M123.456')).toBe(true);
+    });
+
+    it('(M5, auditoría 9) si la consulta de la referencia FALLA no se asume «no usada»: referenceCheckFailed (amarillo, nunca verde)', async () => {
+        fallos.or = true;
+        const ctx = await buildVerdictContext('s1', { referenceNorm: 'M123456', reference: 'M-123456', imageSha256: 'abc' });
+        expect(ctx.referenceAlreadyUsed).toBe(false);
+        expect(ctx.referenceCheckFailed).toBe(true);
+        // La imagen (sin `.or`) sigue igual.
+        expect(ctx.imageHashDuplicate).toBe(false);
+        fallos.or = false;
+        const ok = await buildVerdictContext('s1', { referenceNorm: 'M123456', reference: 'M-123456', imageSha256: null });
+        expect(ok.referenceCheckFailed).toBeUndefined();
+    });
+
+    it('(M5, auditoría 9) una lectura de 1.000 caracteres arma un filtro acotado', async () => {
+        filtrosOr.length = 0;
+        await buildVerdictContext('s1', { referenceNorm: 'A'.repeat(1000), imageSha256: null });
+        expect(filtrosOr).toHaveLength(1);
+        expect(filtrosOr[0].length).toBeLessThan(800);
     });
 });

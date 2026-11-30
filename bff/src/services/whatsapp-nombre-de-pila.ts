@@ -14,6 +14,10 @@
  *   3. Si el nombre de pila es una palabra de uso común (`PALABRAS_COMUNES`: «bueno», «paz», «luz», «victoria»…) o un
  *      mes («Abril», «Julio»), escribirlo no nombra a nadie: es DUDOSO (no se sabe si es la palabra o la persona).
  *
+ * (Auditoría 8, R1) Con `segundoNombre` (lo usa `decidirCobroPorTexto`), el segundo nombre de un hijo también lo
+ * nombra («es de Camila» = María Camila Ruiz López), si no es palabra común ni lo tiene nadie más. (Auditoría 9, R9-1)
+ * Solo en nombres de 4+ palabras: en «Juan Ruiz López» la segunda es un apellido.
+ *
  * `textoEntendido` es la otra mitad: un texto se entiende solo si TODAS sus palabras son del vocabulario de un pago
  * (saludo, cortesía, pago, mes, monto, parentesco, conectores) o del nombre de alguien de la familia. Lo demás —«no»,
  * «creo», «viene mañana», «tal vez»— no se entiende, y lo que no se entiende no decide nada: se pregunta.
@@ -60,6 +64,13 @@ export const PALABRAS_COMUNES: ReadonlySet<string> = new Set([
     'montes', 'monte', 'valle', 'campo', 'sierra', 'roca', 'prado', 'vega', 'mesa', 'pena', 'azul', 'verde',
     // Días y fiestas
     'domingo', 'pascual', 'navidad',
+    // (E3, auditoría 8) Palabras del chat que también son nombres. `planoDeNombre` quita tildes y eñes: «niña» → «nina»,
+    // «niño» → «nino», así que «el de la niña» nombraba a una deportista llamada Nina. «máximo el viernes», «simón»
+    // (= sí), «lucas» (= miles de pesos), «constancia» (de pago), apodos de trato («la nena», «el mono»).
+    'nina', 'nino', 'maximo', 'maxima', 'simon', 'lucas', 'mono', 'mona', 'nena', 'nene', 'bebe', 'gordo',
+    'gorda', 'negro', 'negra', 'flaco', 'flaca', 'chino', 'china', 'mayor', 'menor', 'primo', 'prima', 'pia', 'pio',
+    'gala', 'ambar', 'iris', 'constancia', 'prudencia', 'clemencia', 'providencia', 'paciencia',
+    'consolacion', 'severa', 'benigna', 'dichosa', 'bienvenido', 'bienvenida',
 ]);
 
 /** Una persona que la familia puede nombrar: su clave (c:<hijo>, p:<perfil>, u:<ficha>, n:<nombre>) y su nombre. */
@@ -87,8 +98,16 @@ export function pilaAmbigua(w: string): boolean {
 
 /**
  * A quién nombran los textos, por la regla del nombre de pila (ver arriba). Pura.
+ *
+ * `opciones.segundoNombre` (R1, auditoría 8; R9-1, auditoría 9): además, el SEGUNDO NOMBRE de una persona de CUATRO o
+ * más palabras («María *Camila* Ruiz López», «Juan *David* Ruiz Gómez») la nombra — con tres, la segunda palabra suele
+ * ser el primer apellido y se pregunta —, si no es palabra común ni mes y ninguna otra persona de la lista lo
+ * tiene en su nombre. En Colombia es muy común llamar al hijo por el segundo nombre. Si esa palabra es el nombre de pila
+ * de OTRA persona, es DUDOSO.
  */
-export function nombresDePila(textos: (string | null | undefined)[], personas: PersonaNombrable[]): LecturaDeNombres {
+export function nombresDePila(
+    textos: (string | null | undefined)[], personas: PersonaNombrable[], opciones: { segundoNombre?: boolean } = {},
+): LecturaDeNombres {
     const t = ` ${planoDeNombre(textos.filter(Boolean).join(' · '))} `;
     const out: LecturaDeNombres = { nombradas: new Set(), dudoso: false };
     if (!t.trim()) return out;
@@ -114,7 +133,56 @@ export function nombresDePila(textos: (string | null | undefined)[], personas: P
         if (distinguidos.length === 1) out.nombradas.add(distinguidos[0].clave);
         else out.dudoso = true;
     }
+    if (opciones.segundoNombre) {
+        for (const [clave, ws] of porClave) {
+            // (R9-1, auditoría 9) Solo con 4+ palabras: en «Juan Ruiz López» (el formato más común) la segunda palabra
+            // es el PRIMER APELLIDO, y «pago con mora» / «la plata» / la nota «ANDRES RUIZ» nombraban al hermano.
+            if (ws.length < 4) continue;
+            const segundo = ws[1];
+            if (!tiene(segundo) || pilaAmbigua(segundo)) continue;
+            const otros = [...porClave].filter(([k]) => k !== clave);
+            if (otros.some(([, o]) => o[0] === segundo)) { out.dudoso = true; continue; }
+            if (otros.some(([, o]) => o.includes(segundo))) continue;
+            out.nombradas.add(clave);
+        }
+    }
     return out;
+}
+
+/**
+ * (R2, auditoría 8) Palabras que SEÑALAN a una persona sin nombrarla: «mi hija», «la niña», «el hermano», «el pequeño»,
+ * «la mayor». Con dos o más personas con cobros no dicen cuál: no avalan el recordatorio de ninguna.
+ */
+export const PALABRAS_DE_PARENTESCO: ReadonlySet<string> = new Set([
+    'hijo', 'hija', 'hijos', 'hijas', 'hijito', 'hijita', 'nino', 'nina', 'ninos', 'ninas', 'nieto', 'nieta', 'nietos',
+    'nietas', 'sobrino', 'sobrina', 'sobrinos', 'sobrinas', 'hermano', 'hermana', 'hermanos', 'hermanas', 'hermanito',
+    'hermanita', 'primo', 'prima', 'ahijado', 'ahijada', 'hijastro', 'hijastra', 'pequeno', 'pequena', 'peque', 'chiquito',
+    'chiquita', 'chiqui', 'nene', 'nena', 'bebe', 'mayor', 'menor', 'mediano', 'mediana', 'grande', 'chico', 'chica',
+    'muchacho', 'muchacha', 'pelado', 'pelada', 'deportista', 'jugador', 'jugadora', 'atleta', 'estudiante', 'alumno',
+    'alumna',
+]);
+
+/** (R2, auditoría 8) «de los 2», «las dos», «ambos», «todos»: señala a VARIOS sin decir a cuál va este pago. Pura. */
+export function senalaAVarios(texto: string | null | undefined): boolean {
+    return /(^| )(l[oa]s (2|dos|3|tres)|amb[oa]s|tod[oa]s)( |$)/.test(planoDeNombre(texto));
+}
+
+/**
+ * (M1, auditoría 9) Señala sin nombrar: un pronombre en lugar del nombre («es de él», «el de el», «es de este», «de
+ * ese», «de ella») o VARIOS cobros con número («son 2 mensualidades», «pago de 2 cuotas»). Con dos o más personas con
+ * cobros no dicen a cuál va el pago. «de este mes» / «de esta mensualidad» no cuentan (señalan el periodo). Pura.
+ */
+export function senalaSinNombrar(texto: string | null | undefined): boolean {
+    const t = planoDeNombre(texto);
+    const periodo = `(mes|meses|ano|semana|mensualidad|cuota|pago|cobro|comprobante|valor|periodo|${[...MESES_Y_ABREVIATURAS].join('|')})`;
+    const pronombre = new RegExp(`(^| )del? (el|ella|este|ese|esta|esa|aquel|aquella)( |$)(?!${periodo}( |$))`);
+    const varios = /(^| )([2-9]|dos|tres|cuatro|cinco|seis) (mensualidades|cuotas|meses|pagos|cobros)( |$)/;
+    return pronombre.test(t) || varios.test(t);
+}
+
+/** ¿La palabra (ya plana) es vocabulario genérico de un pago (no identifica a nadie)? Pura. */
+export function palabraGenerica(w: string): boolean {
+    return VOCABULARIO_DE_PAGO.has(w) || MESES_Y_ABREVIATURAS.has(w) || /^\d+[k]?$/.test(w) || CONECTORES_DE_NOMBRE.has(w);
 }
 
 /**
@@ -169,6 +237,18 @@ export function textoEntendido(texto: string | null | undefined, personas: Perso
  * «supongo». Con eso no se infiere nada: se vuelve a preguntar. Pura.
  */
 export function hayNegacionODuda(texto: string | null | undefined): boolean {
+    // (E1, auditoría 8) También la exclusión y el descarte: «todos menos el de Juan», «excepto», «salvo», «sin contar»,
+    // «nunca», «jamás», «nop», «nel», «el otro» / «es el otro», y la duda escrita sin espacio ni tilde («nose», «ns»):
+    // «menos el de Sofía» nombra a Sofía para DESCARTARLA, y antes la elegía.
     const t = ` ${planoDeNombre(texto)} `;
-    return /\s(no|ni|tampoco|creo|creeria|creemos|tal vez|talvez|quiza|quizas|puede ser|de pronto|me parece|parece|supongo|seguramente|probablemente|segun yo)\s/.test(t);
+    return /\s(no|ni|nop|nope|nel|nones|tampoco|nunca|jamas|menos|excepto|exceptuando|salvo|sin contar|aparte de|fuera de|creo|creeria|creemos|tal vez|talvez|quiza|quizas|puede ser|de pronto|me parece|parece|supongo|seguramente|probablemente|segun yo|nose|ns|ni idea|otro|otra|otros|otras)\s/.test(t);
+}
+
+/**
+ * (E1, auditoría 8) «Ya está pago», «ya lo pagué», «a Sofía ya le pagué»: dice que algo YA está pagado. Si nombra a un
+ * deportista de las opciones, no se sabe si lo elige o lo descarta: se vuelve a preguntar. Pura.
+ */
+export function diceYaPagado(texto: string | null | undefined): boolean {
+    const t = ` ${planoDeNombre(texto)} `;
+    return /\sya\s(?:(?:esta|estaba|quedo|estan|quedaron)\s)?(?:(?:lo|la|le|los|las|les)\s)?(?:pago|pagado|pagada|pagados|pagadas|paga|pague|pagamos|pagaste|cancelado|cancelada|cancele|cancelamos)\s/.test(t);
 }
