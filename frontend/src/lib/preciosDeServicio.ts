@@ -26,6 +26,29 @@ export interface OpcionDeServicio {
     etiqueta: string;
     precio: number;
     precio_afiliado: number | null;
+    /**
+     * (2026-12-01) El ítem es solo de la escuela: el bot no lo ofrece ni lo vende y las familias no lo ven al pagar
+     * (convocatorias de Monster; marca de datos, ver bff/src/services/servicio-solo-escuela.ts). El editor la conserva.
+     */
+    solo_escuela?: true;
+    /** 'YYYY-MM-DD': último día de la promo de la opción. Informativa (la base no la lee: la opción sigue válida después, para clasificar comprobantes tardíos). El editor la conserva. */
+    hasta?: string;
+}
+
+/** Llaves de una opción que el editor no muestra pero NO debe perder al guardar. */
+export type ExtrasDeOpcion = Pick<OpcionDeServicio, 'solo_escuela' | 'hasta'>;
+
+function extrasDeOpcion(o: Record<string, unknown>): ExtrasDeOpcion {
+    return {
+        ...(o.solo_escuela === true ? { solo_escuela: true as const } : {}),
+        ...(typeof o.hasta === 'string' && FECHA.test(o.hasta) ? { hasta: o.hasta } : {}),
+    };
+}
+
+/** ¿El servicio es solo de la escuela (alguna opción con `solo_escuela`)? Las familias no lo ven al pagar. Pura. */
+export function servicioSoloDeLaEscuela(item: { opciones?: unknown } | null | undefined): boolean {
+    const ops = item?.opciones;
+    return Array.isArray(ops) && ops.some((o) => !!o && typeof o === 'object' && (o as Record<string, unknown>).solo_escuela === true);
 }
 
 export interface PrecioPorFecha {
@@ -77,7 +100,7 @@ export function parseOpciones(raw: unknown): OpcionDeServicio[] {
         if (!etiqueta || precio === null) continue;
         const clave = typeof o.clave === 'string' && o.clave.trim() ? o.clave.trim() : claveDeEtiqueta(etiqueta);
         if (out.some((x) => x.clave === clave)) continue;
-        out.push({ clave, etiqueta, precio, precio_afiliado: aPrecio(o.precio_afiliado) });
+        out.push({ clave, etiqueta, precio, precio_afiliado: aPrecio(o.precio_afiliado), ...extrasDeOpcion(o) });
     }
     return out;
 }
@@ -167,7 +190,7 @@ export function etiquetasDePrecios(item: ServicioConPrecios): string[] {
 
 // ── Formulario del editor ──────────────────────────────────────────────────
 
-export interface FilaOpcion { clave?: string; etiqueta: string; precio: string; precioAfiliado: string }
+export interface FilaOpcion { clave?: string; etiqueta: string; precio: string; precioAfiliado: string; extras?: ExtrasDeOpcion }
 export interface FilaFecha { desde: string; precio: string }
 
 export interface FormularioDePrecios {
@@ -198,6 +221,7 @@ export function formularioDePrecios(item: Partial<ServicioConPrecios> | null | u
             etiqueta: o.etiqueta,
             precio: String(o.precio),
             precioAfiliado: o.precio_afiliado === null ? '' : String(o.precio_afiliado),
+            ...(o.solo_escuela || o.hasta ? { extras: { ...(o.solo_escuela ? { solo_escuela: true as const } : {}), ...(o.hasta ? { hasta: o.hasta } : {}) } } : {}),
         })),
         preciosPorFecha: parsePreciosPorFecha(item.precios_por_fecha).map((p) => ({ desde: p.desde, precio: String(p.precio) })),
         abonoPct: pct === null ? '' : String(pct),
@@ -226,7 +250,7 @@ export function columnasDePrecios(f: FormularioDePrecios): { ok: true; columnas:
         if (opciones.some((o) => o.etiqueta.toLowerCase() === etiqueta.toLowerCase())) return { ok: false, error: `La opción «${etiqueta}» está repetida.` };
         let clave = fila.clave?.trim() || claveDeEtiqueta(etiqueta);
         for (let i = 2; opciones.some((o) => o.clave === clave); i++) clave = `${claveDeEtiqueta(etiqueta)}_${i}`;
-        opciones.push({ clave, etiqueta, precio, precio_afiliado: precioAf });
+        opciones.push({ clave, etiqueta, precio, precio_afiliado: precioAf, ...(fila.extras ?? {}) });
     }
     if (opciones.length > MAX_FILAS) return { ok: false, error: `Máximo ${MAX_FILAS} opciones.` };
 

@@ -27,6 +27,7 @@
 
 import { createClient } from '@supabase/supabase-js';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '../config/supabase';
+import { sinServiciosSoloDeLaEscuela } from './servicio-solo-escuela';
 
 // ─── Tipos ───────────────────────────────────────────────────────────────────
 
@@ -268,13 +269,14 @@ export async function mapeosDeEscuela(schoolId: string): Promise<MapeoDestino[] 
  */
 export async function serviciosDeEscuela(schoolId: string): Promise<ServicioDelCatalogo[]> {
     const { data, error } = await supabase.from('school_tournament_items')
-        .select('id, name, kind, active')
+        .select('id, name, kind, active, opciones')
         .eq('school_id', schoolId)
         .is('event_id', null)
         .order('sort_order', { ascending: true })
         .limit(200);
     if (error) throw new Error(`school_tournament_items: ${error.message}`);
-    return ((data as any[]) ?? []).map((s) => ({
+    // Una convocatoria (solo de la escuela) no es destino de un anuncio: la vende la convocatoria guiada.
+    return sinServiciosSoloDeLaEscuela((data as any[]) ?? []).map((s) => ({
         id: String(s.id), nombre: String(s.name ?? ''), tipo: s.kind ?? null, activo: s.active !== false,
     }));
 }

@@ -17,6 +17,7 @@
  */
 import { supabase } from '../config/supabase';
 import { MOTIVOS_DE_SERVICIO } from './motivos-de-cobro';
+import { esServicioSoloDeLaEscuela } from './servicio-solo-escuela';
 
 /** Subconjunto tipado del catálogo único de motivos (motivos-de-cobro.ts) = CHECK `school_tournament_items_kind_chk`. */
 export type TipoServicio = (typeof MOTIVOS_DE_SERVICIO)[number];
@@ -185,10 +186,28 @@ export async function catalogoServicios(
         const r = (data ?? {}) as { habilitado?: unknown; items?: unknown };
         const filas = Array.isArray(r.items) ? (r.items as Record<string, unknown>[]) : [];
         const items = filas.map(servicioDesdeFila).filter((x): x is ServicioEnVenta => x !== null);
-        return { ok: true, habilitado: r.habilitado === true, items };
+        return { ok: true, habilitado: r.habilitado === true, items: await sinLosSoloDeLaEscuela(schoolId, items) };
     } catch (e: any) {
         console.warn('[ventas-servicios] catálogo lanzó', { schoolId, error: e?.message });
         return { ok: false, code: 'error', error: 'No pudimos leer el catálogo.' };
+    }
+}
+
+/**
+ * (2026-12-01) Quita del carril B los ítems solo de la escuela (convocatorias: `opciones[].solo_escuela`, ver
+ * servicio-solo-escuela). `wa_catalogo_servicios` no devuelve las opciones: una lectura más, solo de esos ids.
+ * Ante un error deja la lista como venía (el carril B se prende por escuela y Monster lo tiene apagado).
+ */
+async function sinLosSoloDeLaEscuela(schoolId: string, items: ServicioEnVenta[]): Promise<ServicioEnVenta[]> {
+    if (!items.length) return items;
+    try {
+        const { data, error } = await supabase.from('school_tournament_items')
+            .select('id, opciones').eq('school_id', schoolId).in('id', items.map((i) => i.id));
+        if (error || !Array.isArray(data)) return items;
+        const fuera = new Set((data as { id: string; opciones?: unknown }[]).filter(esServicioSoloDeLaEscuela).map((d) => d.id));
+        return fuera.size ? items.filter((i) => !fuera.has(i.id)) : items;
+    } catch {
+        return items;
     }
 }
 

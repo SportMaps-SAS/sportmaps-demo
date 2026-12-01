@@ -25,6 +25,7 @@ export type ClaveTipoDeCobro =
     | 'mensualidad'
     | 'inscripcion'
     | 'clase_prueba'
+    | 'convocatoria'
     | 'clinica'
     | 'clase_extra'
     | 'torneo'
@@ -68,7 +69,7 @@ export interface CobroParaNombre extends CobroParaTipo {
 
 /** Orden en el filtro: lo de todos los meses primero, «Otro» al final. */
 export const ORDEN_TIPOS_DE_COBRO: readonly ClaveTipoDeCobro[] = [
-    'mensualidad', 'inscripcion', 'clase_prueba', 'clinica', 'clase_extra', 'torneo',
+    'mensualidad', 'inscripcion', 'clase_prueba', 'convocatoria', 'clinica', 'clase_extra', 'torneo',
     'vacacional', 'articulos', 'seguro', 'viaje', 'excedente', 'reserva', 'otro',
 ];
 
@@ -77,6 +78,7 @@ export const ETIQUETA_TIPO_DE_COBRO: Record<ClaveTipoDeCobro, string> = {
     mensualidad: 'Mensualidad',
     inscripcion: 'Inscripción / Matrícula',
     clase_prueba: 'Clase de prueba',
+    convocatoria: 'Convocatoria',
     clinica: 'Clínica',
     clase_extra: 'Clase extra',
     torneo: 'Torneo',
@@ -97,6 +99,7 @@ export const COLOR_TIPO_DE_COBRO: Record<ClaveTipoDeCobro, string> = {
     mensualidad: 'bg-slate-50 text-slate-700 border-slate-200 dark:bg-slate-900/40 dark:text-slate-300 dark:border-slate-700',
     inscripcion: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800',
     clase_prueba: 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800',
+    convocatoria: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800',
     clinica: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200 dark:bg-fuchsia-950/40 dark:text-fuchsia-300 dark:border-fuchsia-800',
     clase_extra: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-950/40 dark:text-violet-300 dark:border-violet-800',
     torneo: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
@@ -139,6 +142,9 @@ function claveDesdeConcepto(texto: string): ClaveTipoDeCobro | null {
     return null;
 }
 
+/** ¿El concepto (ya normalizado) es el de un pago de convocatoria? «Convocatoria …» al inicio. */
+const esConceptoDeConvocatoria = (texto: string): boolean => /^convocatorias?\b/.test(texto);
+
 function claveDeCobro(p: CobroParaTipo): ClaveTipoDeCobro {
     const cat = p.payment_category ?? null;
     const texto = normalizar(String(p.concept ?? ''));
@@ -150,6 +156,9 @@ function claveDeCobro(p: CobroParaTipo): ClaveTipoDeCobro {
         return esMotivoDeCobro(cat) ? cat : 'otro';
     }
     // Sin categoría o 'otro': el concepto puede decir qué es.
+    // (2026-12-01) El pago de una convocatoria es un cobro 'otro' con concepto «Convocatoria Sede Suba · … — Ana»
+    // (ítem del catálogo, solo de la escuela): va con su propio filtro, no en «Otro».
+    if (esConceptoDeConvocatoria(texto)) return 'convocatoria';
     const porConcepto = claveDesdeConcepto(texto);
     if (porConcepto) return porConcepto;
     const vieja = chargeCategoryOf(cat, p.concept);
@@ -172,6 +181,8 @@ const GENERICOS = new Set(
  */
 function servicioDe(clave: ClaveTipoDeCobro, etiqueta: string, concept: string | null | undefined): string | null {
     if (clave === 'mensualidad') return null;
+    // «Convocatoria Sede Suba · Pago completo — Ana» → «Sede Suba · Pago completo» (sin repetir «Convocatoria»).
+    if (clave === 'convocatoria') return partirConcepto(concept).antes.replace(/^convocatoria\s*/i, '').trim() || null;
     const { antes, despues } = partirConcepto(concept);
     if (despues === null || !antes) return null;
     let nombre = antes;
@@ -200,7 +211,9 @@ export const textoDeTipo = (t: TipoDeCobro): string => (t.servicio ? `${t.etique
 export const etiquetaDeFiltro = (clave: string): string =>
     clave === 'clase_prueba'
         ? 'Clase de prueba / cortesía'
-        : ETIQUETA_TIPO_DE_COBRO[clave as ClaveTipoDeCobro] ?? clave;
+        : clave === 'convocatoria'
+            ? 'Convocatorias'
+            : ETIQUETA_TIPO_DE_COBRO[clave as ClaveTipoDeCobro] ?? clave;
 
 /**
  * A nombre de quién va el cobro.
@@ -229,4 +242,25 @@ export function contarPorTipo<T extends CobroParaTipo>(cobros: readonly T[]): Pa
         acc[k] = (acc[k] ?? 0) + 1;
     }
     return acc;
+}
+
+/**
+ * La sede de un pago de convocatoria, del concepto: «Convocatoria Sede Suba · Pago completo — Ana» → «Sede Suba»;
+ * «Convocatoria Mayores — Juan» → «Mayores». null si el cobro no es de convocatoria. Para el sub-filtro de Cobros.
+ */
+export function sedeDeConvocatoria(p: CobroParaTipo): string | null {
+    if (tipoDeCobro(p).clave !== 'convocatoria') return null;
+    const antes = partirConcepto(p.concept).antes;
+    const sede = antes.replace(/^convocatorias?\s*/i, '').split(' · ')[0].trim();
+    return sede || null;
+}
+
+/** Conteo de pagos de convocatoria por sede, ordenado por nombre. */
+export function contarSedesDeConvocatoria<T extends CobroParaTipo>(cobros: readonly T[]): { sede: string; n: number }[] {
+    const acc = new Map<string, number>();
+    for (const c of cobros) {
+        const s = sedeDeConvocatoria(c);
+        if (s) acc.set(s, (acc.get(s) ?? 0) + 1);
+    }
+    return [...acc.entries()].map(([sede, n]) => ({ sede, n })).sort((a, b) => a.sede.localeCompare(b.sede, 'es'));
 }

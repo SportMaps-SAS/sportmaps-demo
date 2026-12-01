@@ -19,9 +19,9 @@ import { useAuth } from '@/contexts/AuthContext';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { formatCurrency, maskSensitive } from '@/lib/utils';
 import { chargeLabel, isOneOffCharge } from '@/lib/payment-accounts';
-import { contarPorTipo, nombreDeQuienAsiste, textoDeTipo, tipoDeCobro } from '@/lib/tipoDeCobro';
+import { contarPorTipo, contarSedesDeConvocatoria, nombreDeQuienAsiste, sedeDeConvocatoria, textoDeTipo, tipoDeCobro } from '@/lib/tipoDeCobro';
 import { ExternoBadge, TipoDeCobroBadge } from '@/components/payments/TipoDeCobroBadge'; import { MontoRecibido } from '@/components/payments/MontoRecibido';
-import { FiltroTipoDeCobro, TODOS_LOS_TIPOS } from '@/components/payments/FiltroTipoDeCobro';
+import { FiltroSedeConvocatoria, FiltroTipoDeCobro, TODAS_LAS_SEDES, TODOS_LOS_TIPOS } from '@/components/payments/FiltroTipoDeCobro';
 import { normalizeReceiptUrl } from '@/lib/normalizeReceiptUrl';
 import { filtroDeSede } from '@/lib/filtroDeSede';
 import { useToast } from '@/hooks/use-toast';
@@ -658,6 +658,8 @@ export default function PaymentsAutomationPage() {
   // Tipo de cobro (mensualidad, inscripción, torneo…). Sin esto todo salía
   // mezclado y la escuela no podía revisar solo lo que entró por torneos.
   const [historyCategoryFilter, setHistoryCategoryFilter] = useState<string>(TODOS_LOS_TIPOS);
+  // (2026-12-01) Sede de la convocatoria (solo con el tipo «Convocatorias»): Sede Suba, Sede Norte, Mayores.
+  const [historyConvSede, setHistoryConvSede] = useState<string>(TODAS_LAS_SEDES);
   // Rango por fecha del pago. Arranca en el último año para no cambiar de golpe
   // lo que la escuela ya veía al entrar; los atajos de abajo lo acotan a un día.
   const [historyFrom, setHistoryFrom] = useState(() => addDaysToDay(todayColombia(), -HISTORY_DEFAULT_RANGE_DAYS));
@@ -681,6 +683,7 @@ export default function PaymentsAutomationPage() {
   // Tipo de cobro en la cola (Mensualidad, Clínica, Torneo…). Solo filtra lo
   // que se VE: «Aprobar todos los verdes» sigue trabajando sobre toda la cola.
   const [pendingTipoFilter, setPendingTipoFilter] = useState<string>(TODOS_LOS_TIPOS);
+  const [pendingConvSede, setPendingConvSede] = useState<string>(TODAS_LAS_SEDES);
 
   // Estados para Cash Payments
   const [showCashModal, setShowCashModal] = useState(false);
@@ -692,7 +695,10 @@ export default function PaymentsAutomationPage() {
   const [activeTeams, setActiveTeams] = useState<{ id: string; name: string }[]>([]);
 
   // Reset de la paginación del historial cuando cambian los filtros
-  useEffect(() => { setHistoryPage(1); }, [historySearch, historyStatusFilter, historyTeamFilter, historyCategoryFilter, historyFrom, historyTo]);
+  useEffect(() => { setHistoryPage(1); }, [historySearch, historyStatusFilter, historyTeamFilter, historyCategoryFilter, historyConvSede, historyFrom, historyTo]);
+  // La sede de la convocatoria solo tiene sentido con ese tipo elegido: al cambiar de tipo se suelta.
+  useEffect(() => { if (historyCategoryFilter !== 'convocatoria') setHistoryConvSede(TODAS_LAS_SEDES); }, [historyCategoryFilter]);
+  useEffect(() => { if (pendingTipoFilter !== 'convocatoria') setPendingConvSede(TODAS_LAS_SEDES); }, [pendingTipoFilter]);
   useEffect(() => { setSubsPage(1); }, [subsSearch, subsTeamFilter, subsSort, activeBranchId]);
 
   useEffect(() => {
@@ -1460,10 +1466,12 @@ export default function PaymentsAutomationPage() {
   // Conteo por tipo con la búsqueda aplicada y ANTES de filtrar por tipo, para
   // que elegir «Clínica» no esconda cuántas mensualidades quedan.
   const pendingTipoCounts = contarPorTipo(pendingSearched);
+  const pendingConvSedes = contarSedesDeConvocatoria(pendingSearched);
   const pendingPayments = keepReceiptGroupsTogether(sortReviewQueue(
     pendingTipoFilter === TODOS_LOS_TIPOS
       ? pendingSearched
-      : pendingSearched.filter(p => tipoDeCobro(p).clave === pendingTipoFilter),
+      : pendingSearched.filter(p => tipoDeCobro(p).clave === pendingTipoFilter
+        && (pendingConvSede === TODAS_LAS_SEDES || sedeDeConvocatoria(p) === pendingConvSede)),
   ));
   // «Aprobar todos los verdes» trabaja sobre TODA la cola, no sobre la búsqueda.
   const greenSelection = bulkGreenSelection(rawPendingPayments);
@@ -1522,9 +1530,11 @@ export default function PaymentsAutomationPage() {
   // Por tipo de cobro (lib/tipoDeCobro): separa la clínica de la clase extra y
   // la clase de prueba de la mensualidad, que con la categoría sola no se veía.
   const historyCategoryCounts = contarPorTipo(historyInRange);
+  const historyConvSedes = contarSedesDeConvocatoria(historyInRange);
 
   const historyBase = historyInRange.filter(p => {
     if (historyCategoryFilter !== TODOS_LOS_TIPOS && tipoDeCobro(p).clave !== historyCategoryFilter) return false;
+    if (historyConvSede !== TODAS_LAS_SEDES && sedeDeConvocatoria(p) !== historyConvSede) return false;
     const searchMatch = coincideBusqueda(p, historySearch);
     const teamMatch = historyTeamFilter === 'all' || p.team?.name === historyTeamFilter || p.team_id === historyTeamFilter;
     return searchMatch && teamMatch;
@@ -1825,6 +1835,9 @@ export default function PaymentsAutomationPage() {
                   valor={pendingTipoFilter}
                   onChange={setPendingTipoFilter}
                 />
+              )}
+              {!loading && pendingTipoFilter === 'convocatoria' && (
+                <FiltroSedeConvocatoria className="mx-4 mb-3 sm:mx-0" sedes={pendingConvSedes} valor={pendingConvSede} onChange={setPendingConvSede} />
               )}
               {loading ? (
                 <div className="flex justify-center py-8"><Loader2 className="animate-spin h-8 w-8 text-muted-foreground" /></div>
@@ -2462,6 +2475,9 @@ export default function PaymentsAutomationPage() {
                   valor={historyCategoryFilter}
                   onChange={setHistoryCategoryFilter}
                 />
+                {historyCategoryFilter === 'convocatoria' && (
+                  <FiltroSedeConvocatoria sedes={historyConvSedes} valor={historyConvSede} onChange={setHistoryConvSede} />
+                )}
               </div>
             </CardHeader>
             <CardContent className="p-0 sm:p-6">
