@@ -1061,6 +1061,150 @@ export function ventaCedeALaConvocatoria(
     return !item || !t.some((x) => nombraElServicio(x, item));
 }
 
+// ─── Otro servicio en plena venta (Monster 2026-12-01) ──────────────────────
+
+/**
+ * Familias de palabras de servicio. Un mensaje que nombra una de ellas habla de ESE tipo de servicio; la venta en
+ * curso solo lo retiene si su ítem es de la misma familia (o si el mensaje nombra el ítem).
+ */
+const FAMILIAS_DE_SERVICIO: { clave: string; re: RegExp; kinds: string[]; raices: string[] }[] = [
+    { clave: 'torneo', re: /\b(torneos?|campeonatos?|copas?|festival(es)?)\b/, kinds: ['torneo'], raices: ['torneo', 'campeonato', 'copa', 'festival'] },
+    { clave: 'vacacional', re: /\b(vacacional(es)?|vacaciones|campamentos?)\b/, kinds: ['vacacional'], raices: ['vacacional', 'vacaciones', 'campamento'] },
+    { clave: 'clinica', re: /\bclinicas?\b/, kinds: ['clase_extra'], raices: ['clinica'] },
+];
+/** Una consulta (no un dato de pasada como «jugué torneos intercolegiados»). */
+const CONSULTA_DE_SERVICIO = /\b(cuanto|cuesta|cuestan|vale|valen|valor|precio|precios|costo|consulta|pregunta|duda|informacion|info|confirmar|confirman|confirmas|cuando|donde|hora|horario|fecha|inscrib\w*)\b/;
+// (Auditoría 2026-12-01, H4) «hay / puedo / pueden» solos no son una consulta por OTRO servicio, y «partido» no es
+// un servicio del catálogo («¿hay partido el sábado? mi hijo puede ir» no cambia la venta al torneo).
+
+export type ServicioAjeno =
+    | { tipo: 'item'; item: ItemConFicha }
+    | { tipo: 'sin_item'; familia: string };
+
+/**
+ * «¿Me podrían confirmar el precio del campeonato?» con la venta del Vacacional abierta (Monster 2026-12-01: el bot le
+ * contestó con los valores del Vacacional). ¿El mensaje (o la ráfaga) CONSULTA por otro tipo de servicio que el de la
+ * venta, sin nombrar el ítem de la venta? Entonces la venta no lo retiene:
+ *  · si hay en el catálogo vigente un ítem de ese tipo (o que se nombra), `item` → la venta pasa a ese ítem;
+ *  · si no, `sin_item` → «eso te lo confirma la escuela» y a la escuela (nunca la respuesta de otro servicio).
+ * null = el mensaje es de la venta (o no consulta por otro servicio). Pura.
+ */
+export function servicioAjenoALaVenta(
+    textos: (string | null | undefined)[], item: ItemConFicha, items: ItemConFicha[],
+): ServicioAjeno | null {
+    const t = textos.filter((x): x is string => !!x && !!x.trim());
+    if (!t.length || t.some((x) => nombraElServicio(x, item))) return null;
+    const n = normalizarFrase(t.join(' \n '));
+    // La consulta tiene que ser SOBRE ese servicio («confirmar el precio del campeonato»): «ese día tenemos torneo,
+    // ¿hay otra fecha?» habla de la fecha de la venta, no pregunta por el torneo.
+    const familias = FAMILIAS_DE_SERVICIO.filter((f) => f.re.test(n)
+        && new RegExp(`${CONSULTA_DE_SERVICIO.source}[^.?!\n]{0,40}${f.re.source}`).test(n));
+    if (!familias.length) return null;
+    if (/\b(otra|otras) (fecha|fechas|semana|semanas)\b|\botro dia\b|\bcambiar (la |de )?(fecha|semana|dia)\b/.test(n)) return null;
+    const nombreDelItem = new Set(normalizarFrase(item.name).split(' '));
+    const deLaVenta = (f: typeof familias[number]) => f.kinds.includes(String(item.kind))
+        || f.raices.some((r) => nombreDelItem.has(r) || nombreDelItem.has(`${r}s`));
+    // Nombra también la familia del servicio de la venta («el vacacional y el torneo»): se queda en la venta.
+    if (familias.some(deLaVenta)) return null;
+    const familia = familias[0];
+    const palabras = new Set(n.split(' '));
+    const otros = items.filter((it) => it.id !== item.id);
+    const candidatos = otros.filter((it) => {
+        const nombre = new Set(normalizarFrase(it.name).split(' '));
+        return familia.kinds.includes(String(it.kind)) || familia.raices.some((r) => nombre.has(r) || nombre.has(`${r}s`));
+    });
+    if (candidatos.length === 1) return { tipo: 'item', item: candidatos[0] };
+    if (candidatos.length > 1) {
+        const puntaje = candidatos.map((it) => ({ it, hits: tokensDistintivos(it.name).filter((k) => palabras.has(k)).length }));
+        const max = Math.max(...puntaje.map((p) => p.hits));
+        const mejores = puntaje.filter((p) => p.hits === max);
+        if (max > 0 && mejores.length === 1) return { tipo: 'item', item: mejores[0].it };
+    }
+    return { tipo: 'sin_item', familia: familia.clave };
+}
+
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+
+/**
+ * (Monster 2026-12-01, retoma de las 10:42) «…Me puedes enviar nuevamente la información para empezar a mediados de
+ * enero» con la venta del Vacacional abierta (termina el 11-dic): el bot le mandó el Vacacional. Si el mensaje habla
+ * SOLO de meses en los que el servicio no existe (y no lo nombra), no es de esta venta: la venta no lo retiene y el
+ * turno sigue (convocatorias, embudo, la escuela). Sin fechas del ítem o sin meses en el mensaje: false. Pura.
+ */
+export function ventaFueraDeSusFechas(
+    textos: (string | null | undefined)[], item: Pick<ItemConFicha, 'name' | 'starts_at' | 'ends_at'> & Partial<ItemConFicha>,
+    hoy: string,
+): boolean {
+    const t = textos.filter((x): x is string => !!x && !!x.trim());
+    if (!t.length || !item.ends_at || t.some((x) => nombraElServicio(x, item as ItemConFicha))) return false;
+    const n = normalizarFrase(t.join(' \n '));
+    // Un pago o una confirmación de pago es de la venta, nombre el mes que nombre («ya pagué el 30 de noviembre,
+    // confirmar»; auditoría 2026-12-01, H3).
+    if (/\b(ya )?(pague|pagamos|pagado|consigne|consignamos|transferi|transferimos|abone)\b|\b(comprobante|soporte|consignacion|transferencia|pago)\b|\bconfirm\w*\b/.test(n)) return false;
+    const nombrados = MESES.map((m, i) => (new RegExp(`\\b${m}\\b`).test(n) ? i + 1 : 0)).filter(Boolean);
+    if (!nombrados.length) return false;
+    const [anioHoy, mesHoy] = hoy.split('-').map(Number);
+    const clave = (iso: string) => { const [a, m] = iso.slice(0, 7).split('-').map(Number); return a * 12 + m; };
+    const hasta = clave(item.ends_at);
+    // Cada mes nombrado, en su ocurrencia más cercana a hoy («enero» en diciembre = enero del año que viene;
+    // «noviembre» en diciembre = el que acaba de pasar). Solo meses FUTUROS y posteriores al fin del servicio
+    // («para empezar a mediados de enero»): un mes pasado o el actual habla de lo que ya pasó o de la venta misma.
+    const ahora = anioHoy * 12 + mesHoy;
+    return nombrados.every((m) => {
+        const k = [anioHoy - 1, anioHoy, anioHoy + 1].map((a) => a * 12 + m)
+            .reduce((mejor, x) => (Math.abs(x - ahora) < Math.abs(mejor - ahora) ? x : mejor));
+        return k > ahora && k > hasta;
+    });
+}
+
+/** Lo que se dice cuando preguntan por un servicio que no está en el catálogo (sin otro servicio a cambio). */
+export const TEXTO_SERVICIO_AJENO = 'Eso te lo confirma la escuela por aquí 🙌 Ya le pasé tu pregunta.';
+/** Paso (payload.step) de esa respuesta. */
+export const PASO_SERVICIO_AJENO = 'servicio_sin_catalogo';
+
+// ─── Dirección del servicio (Monster 2026-12-01) ────────────────────────────
+
+const PIDE_DIRECCION = /\b(direccion|ubicacion|ubicados|ubicadas|donde (queda|quedan|es|son|seria|sera|estan|esta)|como (llego|llegar|se llega)|el (pin|mapa)|la ubicacion)\b/;
+
+/** «Me puedes enviar la dirección», «¿dónde queda?», «me confirmas la ubicación». Pura. */
+export function pideDireccion(texto: string | null | undefined): boolean {
+    return PIDE_DIRECCION.test(normalizarFrase(texto));
+}
+
+/** El lugar que escribió la escuela en la ficha del servicio («📍 Parque Pinar de Suba 2»). Pura. */
+export function lugarDelServicio(item: Pick<ItemConFicha, 'description'>): string | null {
+    const linea = String(item.description ?? '').split('\n').map((l) => l.trim()).find((l) => l.startsWith('📍'));
+    const lugar = linea?.replace(/^📍\s*/, '').replace(/[*_]/g, '').trim();
+    return lugar || null;
+}
+
+/** La sede que nombra el servicio («Vacacional de voleibol — Sede Suba» → «Sede Suba»). Pura. */
+export function sedeDelServicio(item: Pick<ItemConFicha, 'name' | 'description'>): string | null {
+    for (const texto of [item.name, item.description]) {
+        const m = String(texto ?? '').match(/\bsede\s+([A-Za-zÁÉÍÓÚÑáéíóúñ]+(?:\s+[A-Za-zÁÉÍÓÚÑáéíóúñ]+)?)/i);
+        if (m) return `Sede ${m[1].replace(/[*_]/g, '').split(/\s+/)[0]}`;
+    }
+    return null;
+}
+
+/**
+ * «📍 El Vacacional es en el *Parque Pinar de Suba 2*, Cl. 152 #No. 94A 67 (Sede Suba).» Con el lugar de la ficha y la
+ * dirección de la sede (`school_branches.address`). null si no hay ni lugar ni dirección (no se inventa). Pura.
+ */
+export function textoDireccionDelServicio(
+    item: Pick<ItemConFicha, 'name' | 'description'>, sede: { nombre: string; direccion: string | null } | null,
+): string | null {
+    const lugar = lugarDelServicio(item);
+    const dir = sede?.direccion?.trim() || null;
+    if (!lugar && !dir) return null;
+    const que = `${articuloDelServicio(item as ItemConFicha) === 'la' ? 'La' : 'El'} ${item.name.split(/\s+[—–-]\s+/)[0]}`;
+    const donde = [lugar ? `*${lugar}*` : null, dir].filter(Boolean).join(', ');
+    return `📍 ${que} es en ${donde}${sede?.nombre ? ` (${sede.nombre})` : ''}.`;
+}
+
+/** La segunda vez que pide la dirección (ya se le dio): no se repite; la escuela le manda la ubicación exacta. */
+export const TEXTO_DIRECCION_A_LA_ESCUELA = 'Le pido a la escuela que te comparta la ubicación exacta por aquí 🙌';
+
 /**
  * ¿Ya salió algún mensaje de esta venta (ficha, campaña, texto de la escuela o un
  * saliente marcado)? Si no, el primer contacto lo atiende la ficha del destino
@@ -1164,6 +1308,8 @@ export interface CtxVentaServicio {
      * `fechas_dichas`) y en el aviso a la escuela. Nunca lanza.
      */
     anotarOpcion?: (opcion: OpcionElegida & { precio: number | null }, item: ItemConFicha) => Promise<boolean | void>;
+    /** (2026-12-01) La dirección de una sede de la escuela por su nombre («Sede Suba»), o null. Solo se lee si piden la dirección. */
+    direccionDeSede?: (sede: string) => Promise<string | null>;
     ahora?: () => Date;
 }
 
@@ -1640,6 +1786,34 @@ export async function atenderVentaDeServicio(
             && momento(f) >= ahora - 2 * 60_000)) return 'venta_silencio';
         await ctx.enviar(TEXTO_ACUSE_AL_DIA, { ...marca, step: PASO_VENTA.RESPUESTA, repetible: true, corta_de_pago: 'al_dia' });
         return 'venta_respuesta';
+    }
+
+    // (2026-12-01) «Me puedes enviar la dirección» ×2: la primera vez, el lugar de la ficha CON la dirección de la sede;
+    // si la vuelve a pedir, no se repite lo mismo: la escuela le comparte la ubicación exacta (y se le avisa).
+    if (!eleccion && intencion !== 'ya_pago' && pideDireccion(texto)) {
+        const dichaHace = (clave: string, horas: number) => ctx.recientes.some((f) => f.direction === 'outbound'
+            && f.payload?.fija_de_venta === clave && momento(f) >= ahora - horas * 3600_000);
+        if (dichaHace('direccion', 24)) {
+            const detalle = `Pide otra vez la ubicación de «${item.name}» (ya se le dio la dirección): «${texto.slice(0, 300)}». Compártele el pin.`;
+            if (dichaHace('direccion_a_la_escuela', 24)) {
+                await seguro(() => ctx.avisarEscuela(detalle), undefined);
+                return 'venta_a_la_escuela';
+            }
+            await ctx.enviar(TEXTO_DIRECCION_A_LA_ESCUELA, {
+                ...marca, step: PASO_VENTA.A_LA_ESCUELA, fija_de_venta: 'direccion_a_la_escuela', repetible: true,
+                pendiente_escuela: texto.slice(0, 300),
+            });
+            await seguro(() => ctx.avisarEscuela(detalle), undefined);
+            return 'venta_a_la_escuela';
+        }
+        const nombreSede = sedeDelServicio(item);
+        const direccion = nombreSede && ctx.direccionDeSede ? await seguro(() => ctx.direccionDeSede!(nombreSede), null) : null;
+        const textoDir = textoDireccionDelServicio(item, nombreSede ? { nombre: nombreSede, direccion } : null);
+        if (textoDir) {
+            await ctx.enviar(textoDir, { ...marca, step: PASO_VENTA.RESPUESTA, fija_de_venta: 'direccion', repetible: true },
+                botonesDeCierre(item, ctx.recientes, ahora));
+            return 'venta_respuesta';
+        }
     }
 
     switch (ruta) {

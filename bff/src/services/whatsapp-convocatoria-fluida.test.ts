@@ -1083,3 +1083,77 @@ describe('auditoría 2 · MEDIOS y BAJOS', () => {
         expect(f.ultimo().texto).not.toContain('te envié arriba');
     });
 });
+
+// ─── Casos reales de Monster del 2026-12-01 ──────────────────────────────────
+
+describe('2026-12-01 · caso 4 · «¿Puedo inscribirme para la clase del 15 de enero hasta el 31?»', () => {
+    const TEXTO = '¿Puedo inscribirme para la clase del 15 de enero hasta el 31?';
+    it('con la lista mostrada: NO se inscribe en todas; el valor es por el proceso completo y la escuela decide', async () => {
+        const f = falso();
+        await iniciarConvocatoria(f.ctx, { genero: 'femenino', anio: 2016 });
+        if (f.ultimo().texto.includes('¿Qué sede')) await f.turno('Sede Suba');
+        expect(f.estado().datos.ultimoPaso).toBe('accion');
+        const n = f.salidas.length;
+        await f.turno(TEXTO);
+        const t = f.salidas.slice(n).map((s) => s.texto).join('\n');
+        expect(t).toContain('proceso completo');
+        expect(t).toContain('lo define la escuela');
+        expect(t).not.toContain('*nombre completo*');
+        expect(t).not.toMatch(/aprobad|quedó inscrit/i);
+        expect(f.avisos.some((a) => /fechas distintas/.test(String(a.detalle)))).toBe(true);
+        expect(f.estado().datos.ultimoPaso).toBe('accion');
+    });
+    it('pideFechasParciales (pura)', () => {
+        expect(puertaMod.pideFechasParciales(TEXTO)).toBe(true);
+        expect(puertaMod.pideFechasParciales('solo puedo desde el 15 de enero')).toBe(true);
+        expect(puertaMod.pideFechasParciales('quiero inscribirme a todas las fechas')).toBe(false);
+        expect(puertaMod.pideFechasParciales('nació el 15 de enero de 2014')).toBe(false);
+        expect(puertaMod.pideFechasParciales('quiero inscribirla')).toBe(false);
+    });
+});
+
+describe('2026-12-01 · caso 3 · comprobante de $130.500 que coincide con dos ofertas', () => {
+    const o = (id: string, titulo: string, sede: string, desde: number | null, hasta: number | null) =>
+        ({ oferta: { id, titulo, sede, anioDesde: desde, anioHasta: hasta } as any, valor: 130500 });
+    const MAY = o('may', 'Convocatorias equipos mayores de competencia — Superliga', 'Sede Norte', null, 2008);
+    const SUBA = o('suba', 'Convocatorias Sede Suba (Parque Pinar de Suba)', 'Sede Suba', 2009, 2022);
+    const vacio = { entrantes: [] as string[], salientes: [] as any[], hoy: '2026-12-01' };
+    it('lo que se le mostró manda', () => {
+        const r = ofertasMod.desempatarOfertasPorConversacion([MAY, SUBA], { ...vacio,
+            salientes: [{ payload: { datos_puerta: { mostradas: ['may'] } } }] });
+        expect(r.map((c) => c.oferta.id)).toEqual(['may']);
+    });
+    it('lo que nombra («Convocatoria equipo mayores de competencia»)', () => {
+        const r = ofertasMod.desempatarOfertasPorConversacion([MAY, SUBA], { ...vacio,
+            entrantes: ['Hola, me interesa la Convocatoria equipo mayores de competencia'] });
+        expect(r.map((c) => c.oferta.id)).toEqual(['may']);
+    });
+    it('su año (adulto de 1996)', () => {
+        const r = ofertasMod.desempatarOfertasPorConversacion([MAY, SUBA], { ...vacio, entrantes: ['Nací el 13-agosto-1996'] });
+        expect(r.map((c) => c.oferta.id)).toEqual(['may']);
+    });
+    it('sin nada que desempate: siguen las dos (quien llama PREGUNTA)', () => {
+        expect(ofertasMod.desempatarOfertasPorConversacion([MAY, SUBA], vacio)).toHaveLength(2);
+    });
+});
+
+describe('2026-12-01 · caso 7 · «Por ahora no tenemos clases de prueba» solo a quien la pidió', () => {
+    it('avisaSinClaseDePrueba (pura)', () => {
+        expect(botMod.avisaSinClaseDePrueba(false, false)).toBe(false);   // terminó el embudo sin pedirla
+        expect(botMod.avisaSinClaseDePrueba(false, true)).toBe(true);
+        expect(botMod.avisaSinClaseDePrueba(true, true)).toBe(false);
+    });
+});
+
+describe('2026-12-01 · caso 10 · «soy del año 2009» es su año aunque hable de torneos', () => {
+    it('aniosDeNacimiento', () => {
+        expect(ofertasMod.aniosDeNacimiento('Soy del año 2009, he competido en interclubes y torneos', '2026-12-01')).toEqual([2009]);
+        expect(ofertasMod.aniosDeNacimiento('soy del 1996', '2026-12-01')).toEqual([1996]);
+    });
+    it('temaDeDineroEntrante: «¿incluye algo más?» es QUÉ INCLUYE, no la lista de valores', () => {
+        expect(botMod.temaDeDineroEntrante('el valor de las convocatorias incluye algo mas?')).toEqual(['incluye']);
+        expect(botMod.temaDeDineroEntrante('¿qué incluye?')).toEqual(['incluye']);
+        expect(botMod.temaDeDineroEntrante('¿qué cubre la convocatoria?')).toEqual(['incluye']);
+        expect(botMod.temaDeDineroEntrante('¿cuánto vale y qué incluye?')).toEqual(expect.arrayContaining(['precio', 'incluye']));
+    });
+});

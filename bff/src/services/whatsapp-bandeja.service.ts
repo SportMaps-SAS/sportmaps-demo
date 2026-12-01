@@ -245,7 +245,8 @@ export function motivoDeFila(fila: FilaCruda): { motivo: string; detalle: string
         return { motivo, detalle: em.slice(venta[0].length) || null };
     }
     // La escuela escribió mientras el asistente esperaba una respuesta: el comprobante quedó guardado sin aplicar.
-    if (em === MOTIVO_ESCUELA_TOMO_EN_BANDEJA) return { motivo: 'escuela_tomo', detalle: em };
+    // (2026-12-01) También con detalle detrás («… — ¿a cuál cobro va? …»): el comprobante que llegó con la escuela en el chat.
+    if (em.startsWith(MOTIVO_ESCUELA_TOMO_EN_BANDEJA)) return { motivo: 'escuela_tomo', detalle: em };
     if (em.startsWith('consulta_no_comprobante')
         || ['no es un comprobante', 'no_es_comprobante_sin_contexto', 'ni comprobante ni matrícula'].includes(em)) {
         return { motivo: 'no_es_comprobante', detalle: null };

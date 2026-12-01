@@ -349,7 +349,9 @@ export function pideALaPersona(
     let nombre: string | null = null;
     for (const w of [...extremos, primeraTrasSaludo]) {
         if (equipo.has(w)) { nombre = equipo.get(w)!; break; }
-        if (VOCATIVOS_GENERICOS.includes(w)) { nombre = w === 'profe' || w.startsWith('profes') ? 'la profe' : 'la escuela'; break; }
+        // (2026-12-01, Monster) «Profe pregunta» → «Dejo tu mensaje para la profe», y en Monster atiende Iván Felipe: el
+        // vocativo genérico no dice quién es ni su género. Siempre «la escuela».
+        if (VOCATIVOS_GENERICOS.includes(w)) { nombre = 'la escuela'; break; }
     }
     if (!nombre) return null;
     if (TRAMITE.some((re) => re.test(t))) return null;
