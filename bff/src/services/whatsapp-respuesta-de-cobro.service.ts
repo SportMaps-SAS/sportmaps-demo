@@ -314,6 +314,9 @@ async function resolverFilaAbierta(
             return true;
         }
         await cerrarPregunta(fila.id, MOTIVO_ESCUELA_TOMO);
+        // (2026-12-01, Monster 7cfd0618) Un comprobante NUNCA se cierra solo como «ignorado»: con monto leído y destino de
+        // la escuela pasa a «Por clasificar» (antes quedaba `ignored` y la escuela no lo veía en Cobros).
+        await comprobanteAPorClasificar(fila.id, MOTIVO_ESCUELA_TOMO);
         return true;
     }
 
@@ -747,6 +750,8 @@ async function cerrarVentaConLaEscuelaEnElChat(fila: FilaEsperando): Promise<voi
             error_message: motivoVentaConLaEscuelaEnElChat(fila.pregunta_ocr, hoyBogota(ahora.getTime())),
         })
         .eq('id', fila.id);
+    // (2026-12-01) Y a «Por clasificar» (servicio nuevo), como cualquier comprobante que no se aplicó solo.
+    await comprobanteAPorClasificar(fila.id, motivoVentaConLaEscuelaEnElChat(fila.pregunta_ocr, hoyBogota(ahora.getTime())));
 }
 
 // ─── La escuela tomó la conversación (auditoría Dynasty 2026-10-10) ─────────
@@ -999,6 +1004,14 @@ export async function promoverSiguientePregunta(
     } catch {
         return false;
     }
+}
+
+/** La fila cerrada pasa a «Por clasificar» (worker de la cola, import perezoso: el worker importa este servicio). Nunca lanza. */
+async function comprobanteAPorClasificar(filaId: string, motivo: string): Promise<void> {
+    try {
+        const { pasarFilaCerradaAPorClasificar } = await import('../jobs/whatsapp-queue.job');
+        await pasarFilaCerradaAPorClasificar(filaId, motivo);
+    } catch { /* la fila queda en la bandeja como acción (`escuela_tomo`) */ }
 }
 
 async function cerrarPregunta(

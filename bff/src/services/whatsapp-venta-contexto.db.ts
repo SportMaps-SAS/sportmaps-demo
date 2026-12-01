@@ -13,7 +13,7 @@ import { serviciosDeAnuncio, type ItemConFicha } from './whatsapp-anuncio-destin
 import { DIAS_CONTEXTO_VENTA, MARCA_VENTA, ventaActiva, type VentaActiva } from './whatsapp-venta-contexto';
 
 /** Las marcas del payload que lee `ventaActiva` (PostgREST: `payload->clave`). */
-const CAMPOS_PAYLOAD = [MARCA_VENTA, 'servicio_id', 'step', 'campana_id', 'destino_anuncio', 'caption', 'venta_cerrada'];
+const CAMPOS_PAYLOAD = [MARCA_VENTA, 'servicio_id', 'step', 'campana_id', 'destino_anuncio', 'caption', 'venta_cerrada', 'automatico'];
 const SELECT = ['direction', 'type', 'text_body', 'ai_generated', 'wa_timestamp', 'created_at',
     ...CAMPOS_PAYLOAD.map((c) => `${c}:payload->>${c}`)].join(', ');
 const TOPE_MENSAJES = 200;
@@ -72,7 +72,7 @@ export interface ContextoDeVenta {
  */
 export async function contextoDeVenta(
     schoolId: string, conversationId: string | null, telefono: string,
-    o: { items?: ItemConFicha[]; mensajes?: FilaReciente[]; ahora?: number; cerrarConConvocatoria?: boolean } = {},
+    o: { items?: ItemConFicha[]; mensajes?: FilaReciente[]; ahora?: number; cerrarConConvocatoria?: boolean; turnoDelBot?: boolean } = {},
 ): Promise<ContextoDeVenta> {
     try {
         const items = o.items ?? await serviciosDeAnuncio(schoolId, o.ahora);
@@ -81,7 +81,7 @@ export async function contextoDeVenta(
             o.mensajes ? Promise.resolve(o.mensajes) : conversationId ? mensajesParaVenta(conversationId) : Promise.resolve([]),
             servicioDelLead(schoolId, telefono),
         ]);
-        return { venta: ventaActiva(mensajes, items, { ahora: o.ahora, leadServicioId, cerrarConConvocatoria: o.cerrarConConvocatoria }), items };
+        return { venta: ventaActiva(mensajes, items, { ahora: o.ahora, leadServicioId, cerrarConConvocatoria: o.cerrarConConvocatoria, turnoDelBot: o.turnoDelBot }), items };
     } catch {
         return { venta: null, items: [] };
     }

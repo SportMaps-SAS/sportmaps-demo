@@ -50,7 +50,7 @@ import {
     introDeOfertas, siguientePreguntaOferta, aplicarRespuestaOferta, opcionesDeFechas, fechaLegible, rangoLegible,
     ID_OFERTA, DATOS_OFERTA_VACIOS, precioConPromo, lineaDeValor, finDePromoLegible,
     datosDeTextoLibre, sedesDeOfertas, mensajeSinOfertaPorEdad, ofertaTraeComoPagar, variosDeportistas, anioConOferta,
-    bloqueComoPagar, anioPorEdad,
+    bloqueComoPagar, anioPorEdad, bloqueQueIncluye,
     type EstadoOfertas, type TipoOferta, type OfertaBot, type DatosOferta, type PasoOferta, type OpcionOferta,
 } from './bot-ofertas.service';
 import { etiquetaDeOfertas } from './whatsapp-bienvenida';
@@ -1269,11 +1269,45 @@ function ofertasMostradas(ofertas: OfertasDePuerta, d: DatosPuerta): OfertaBot[]
 }
 
 const QUIERE_INSCRIBIRSE = /\b(inscrib\w*|inscripcion|matricul\w*|quiero ir|me apunto|reservar?)\b/;
+
+const MES_O_DIA = '(?:\\d{1,2}(?: de (?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre))?|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)';
+const FECHAS_PARCIALES = new RegExp([
+    `\\b(?:desde|a partir del?|hasta|solo|solamente|unicamente|empezar|comenzar|arrancar|iniciar)(?: (?:el|en|de|del|la|las))* ${MES_O_DIA}\\b`,
+    `\\b\\d{1,2} de (?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\\b`,
+    '\\b(?:otras?|algunas?|unas?) fechas?\\b',
+    '\\bno (?:puedo|podemos|puede) (?:ir|asistir)? ?(?:en|el|los|las|a) (?:diciembre|enero|sabados?|domingos?|viernes|semana)',
+].join('|'));
+
+/**
+ * (2026-12-01, Monster) «¿Puedo inscribirme para la clase del 15 de enero hasta el 31?»: pide FECHAS distintas a las de
+ * la convocatoria (que es por el proceso completo). No se inscribe de una en todas las fechas. «Todas las fechas» no
+ * cuenta. Pura.
+ */
+export function pideFechasParciales(texto: string | null | undefined): boolean {
+    const t = normalizar(texto);
+    if (!t || /\btodas las fechas\b|\bnaci\w*\b|\bcumple\w*\b/.test(t)) return false;
+    return FECHAS_PARCIALES.test(t);
+}
+
+/** La respuesta a quien pide fechas parciales: el valor es por el proceso completo (lo que incluye) y la escuela decide. */
+export function textoFechasParciales(vista: Pick<OfertaBot, 'cta' | 'descripcion'> | null): string {
+    const incluye = bloqueQueIncluye(vista);
+    return `El valor de la convocatoria es por el proceso completo, no por fechas sueltas${incluye ? `:\n\n${incluye}\n\n` : '. '}`
+        + 'Inscribirse solo a algunas fechas lo define la escuela: ya le pasé tu pregunta y te responde por aquí 🙌';
+}
 const QUIERE_EVALUACION = /\b(evaluacion|evaluan|como (es|son|funciona))\b/;
 
 /** [Quiero inscribirme] [Cómo es la evaluación] [Hablar con alguien], tocados o escritos. */
 async function pasoAccion(ctx: CtxPuerta, ofertas: OfertasDePuerta, d: DatosPuerta, texto: string, botonId: string | null): Promise<boolean> {
     const n = normalizar(texto);
+    // (2026-12-01) Pide otras fechas («del 15 de enero hasta el 31»): no se inscribe en todas; se aclara que el valor es
+    // por el proceso completo y la escuela decide. Las opciones siguen (puede inscribirse igual con el botón).
+    if (!botonId && pideFechasParciales(texto)) {
+        const vista = ofertasMostradas(ofertas, d)[0] ?? null;
+        await preguntarConvocatoria(ctx, `${textoFechasParciales(vista)}\n\n${PREGUNTA_ACCION}`, d, 'accion', botonesDeAccion(ofertas));
+        await ctx.avisarEscuela('otro', `${resumenDeConvocatoria(d, ofertas)} Pide fechas distintas: «${texto.slice(0, 300)}».`);
+        return true;
+    }
     // (2026-11-30) «Listo, quiero inscribirla en Suba» después de mirar otra sede: la sede que escribe.
     if (!botonId && QUIERE_INSCRIBIRSE.test(n)) {
         const sede = datosDeTextoLibre(texto, ofertas.hoy, sedesDeOfertas(ofertas.ofertas)).sede;

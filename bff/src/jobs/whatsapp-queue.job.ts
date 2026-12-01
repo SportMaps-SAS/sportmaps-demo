@@ -42,7 +42,7 @@ import { revinculacionPendiente } from '../services/wa-revinculacion.service';
 import { debeAtender, type TipoDeContacto } from '../services/whatsapp-atencion.service';
 import { rolDePersonal } from '../services/whatsapp-personal-escuela.service';
 import { esMarcaNoFamilia } from '../services/whatsapp-tipo-contacto';
-import { esCerradaPorEscuela } from '../services/whatsapp-bandeja.service';
+import { esCerradaPorEscuela, MOTIVO_ESCUELA_TOMO_EN_BANDEJA } from '../services/whatsapp-bandeja.service';
 import {
     anunciaComprobante, normalizarFrase, PASOS_SIN_CUENTA, humanoReciente, type ComprobanteAnunciado, type FilaReciente,
 } from '../services/whatsapp-reglas-turno';
@@ -125,7 +125,7 @@ import {
 } from '../services/wa-concepto-esperado.service';
 import { esAfiliado } from '../services/wa-afiliado.service';
 import {
-    estadoDeOfertas, ofertasPorMonto, momentoDelComprobante, frasePromo, type OfertaPorMonto,
+    estadoDeOfertas, ofertasPorMonto, momentoDelComprobante, frasePromo, desempatarOfertasPorConversacion, type OfertaPorMonto,
 } from '../services/bot-ofertas.service';
 import { MOTIVOS_DE_SERVICIO } from '../services/motivos-de-cobro';
 import { MARCA_VENTA } from '../services/whatsapp-venta-contexto';
@@ -545,6 +545,13 @@ export function esTransitorio(error: string): boolean {
 // pendientes», destino ajeno o «no es un comprobante» sin dejar el monto, la referencia, la fecha, el destino, quién
 // pagó ni la nota: imposibles de auditar. Cada lectura del OCR se anota acá por fila y `cerrar` la persiste en
 // `pregunta_ocr` (el formato de siempre) en TODO cierre que no traiga la suya. El `error_message` no cambia.
+/** Filas cuya pregunta a la familia se calló porque la escuela está en el chat (H5): `esperarAlUsuario` las cierra. */
+const preguntasSilenciadas = new Set<string>();
+/** Solo para pruebas: la pregunta de esta fila se calló, y `esperarAlUsuario` tal cual. */
+export const _paraPruebasH5 = {
+    marcarSilenciada: (id: string) => { preguntasSilenciadas.add(id); },
+    esperarAlUsuario: (...a: Parameters<typeof esperarAlUsuario>) => esperarAlUsuario(...a),
+};
 const lecturasDeFilas = new Map<string, { fila: FilaCola; ocr: Awaited<ReturnType<typeof extractReceipt>>; sha: string | null }>();
 
 /** Anota lo que leyó el OCR de esta fila (y el sha del archivo, si se tiene). Nunca lanza. */
@@ -562,6 +569,7 @@ async function cerrar(
     status: 'done' | 'ignored' | 'failed',
     extra: Record<string, unknown> = {},
 ) {
+    preguntasSilenciadas.delete(id);
     // (R1) La lectura anotada de esta fila, si el cierre no trae la suya. Un `done` ya la deja en el cobro.
     const leida = lecturasDeFilas.get(id);
     lecturasDeFilas.delete(id);
@@ -611,6 +619,32 @@ async function pasarAPorClasificar(
 }
 
 /**
+ * (2026-12-01, Monster 7cfd0618: $118.750 cerrado `ignored` «la escuela tomó la conversación» sin quedar en ningún
+ * lado) Una fila que se cerró FUERA del worker (la respuesta de la familia con la escuela en el chat) y trae la lectura
+ * del comprobante en `pregunta_ocr.ocr`: pasa a «Por clasificar» con la misma decisión de siempre. Una lectura por id.
+ * Nunca lanza.
+ */
+export async function pasarFilaCerradaAPorClasificar(filaId: string, errorMessage: string): Promise<void> {
+    try {
+        const { data } = await supabase.from('whatsapp_inbound_queue')
+            .select('id, school_id, integration_id, wa_phone_number, storage_path, media_caption, ocr:pregunta_ocr->ocr, guardado:pregunta_ocr->>storagePath')
+            .eq('id', filaId).maybeSingle();
+        const f = data as any;
+        if (!f?.school_id || !f.ocr) return;
+        await pasarAPorClasificar(
+            {
+                id: f.id, school_id: f.school_id, integration_id: f.integration_id, wa_phone_number: f.wa_phone_number,
+                storage_path: f.storage_path ?? f.guardado ?? null, media_caption: f.media_caption ?? null,
+            } as unknown as FilaCola,
+            lecturaComoOcr(f.ocr) as Awaited<ReturnType<typeof extractReceipt>>,
+            errorMessage,
+        );
+    } catch (e: any) {
+        console.warn('[wa-queue] fila cerrada: no pasó a «Por clasificar»', { filaId, err: e?.message });
+    }
+}
+
+/**
  * Una fila `waiting_user` que pasó a «Por clasificar» (`error_message` con `cerrado_escuela:`) ya no espera a la
  * familia: si una respuesta la tomó (`processing`), se devuelve tal cual y NO se aplica nada. Devuelve true si la soltó.
  */
@@ -654,6 +688,16 @@ async function esperarAlUsuario(id: string, pregunta: {
      */
     enFila?: PreguntaEnFila | null;
 }) {
+    // (Auditoría 2026-12-01, H5) La pregunta NO salió porque la escuela está en el chat (`responder` silenciado): nadie
+    // va a contestar. En vez de esperar 24 h a `pregunta_vencida`, la fila se cierra ya y pasa a «Por clasificar».
+    if (preguntasSilenciadas.delete(id)) {
+        await cerrar(id, 'ignored', {
+            result_type: 'escalated',
+            error_message: `${MOTIVO_ESCUELA_TOMO_EN_BANDEJA} — no se preguntó (${pregunta.tipo ?? 'cobro'}); aplicarlo a mano`.slice(0, 500),
+            ...(pregunta.parentId ? { matched_parent_id: pregunta.parentId } : {}),
+        });
+        return;
+    }
     await supabase.from('whatsapp_inbound_queue')
         .update({
             status: 'waiting_user',
@@ -2253,6 +2297,43 @@ async function ofertasDelComprobante(
 }
 
 /**
+ * «Recibí tu comprobante de *$130.500* para *Convocatorias equipos mayores…* 📄 La escuela lo revisa…». Con varias
+ * ofertas posibles (no se pudo desempatar) no afirma «X o Y»: PREGUNTA para cuál es. Nunca «aprobado». Pura.
+ */
+export function textoComprobanteDeOferta(monto: number | null, titulos: string[], conPromo: string): string {
+    const de = monto ? ` de *${pesos(monto)}*` : '';
+    if (titulos.length > 1) {
+        return `Recibí tu comprobante${de}${conPromo} 📄 ¿Es para *${titulos.join('* o para *')}*? `
+            + 'La escuela lo revisa y te confirma el cupo por aquí.';
+    }
+    return `Recibí tu comprobante${de} para *${titulos[0]}*${conPromo} 📄 La escuela lo revisa y te confirma el cupo por aquí.`;
+}
+
+/** Los mensajes de 7 días de la conversación para desempatar una oferta (entrantes de texto y salientes). Nunca lanza. */
+async function conversacionParaDesempate(conversationId: string | null): Promise<{
+    entrantes: string[]; salientes: { payload?: Record<string, any> | null }[]; hoy: string;
+}> {
+    const hoy = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+    if (!conversationId) return { entrantes: [], salientes: [], hoy };
+    try {
+        const { data } = await supabase.from('whatsapp_messages')
+            .select('direction, text_body, payload, created_at')
+            .eq('conversation_id', conversationId)
+            .gte('created_at', new Date(Date.now() - 7 * 24 * 3600_000).toISOString())
+            .order('created_at', { ascending: false })
+            .limit(80);
+        const filas = (Array.isArray(data) ? data : []) as any[];
+        return {
+            entrantes: filas.filter((f) => f.direction === 'inbound' && f.text_body).map((f) => String(f.text_body)).reverse(),
+            salientes: filas.filter((f) => f.direction === 'outbound'),
+            hoy,
+        };
+    } catch {
+        return { entrantes: [], salientes: [], hoy };
+    }
+}
+
+/**
  * El comprobante de un prospecto coincide con el valor de una convocatoria (o con su valor con
  * la promo, dentro de la ventana): se le dice que llegó y para qué, y va a la escuela con esa
  * propuesta. NUNCA se aplica ni se aprueba solo (la oferta no es un cobro): solo deja de
@@ -2263,13 +2344,15 @@ async function prospectoDeOferta(
     coincide: (OfertaPorMonto & { frase?: string | null })[],
 ): Promise<void> {
     const monto = montoDelOcr(p.ocr);
+    // (2026-12-01, Monster) El monto coincide con varias ofertas: se desempata con la conversación (la oferta que vio,
+    // la que nombra, su año de nacimiento). Una lectura de los mensajes, solo en ese caso.
+    if (new Set(coincide.map((c) => c.oferta.id)).size > 1) {
+        coincide = desempatarOfertasPorConversacion(coincide, await conversacionParaDesempate(p.conversationId));
+    }
     const titulos = [...new Set(coincide.map((c) => c.oferta.titulo))];
     const promo = coincide.find((c) => c.conPromo);
     const conPromo = promo ? ` (${promo.frase ?? `con el ${promo.pct} % de descuento de la promoción`})` : '';
-    await p.responder(
-        `Recibí tu comprobante${monto ? ` de *${pesos(monto)}*` : ''} para *${titulos.join('* o *')}*${conPromo} 📄 `
-        + 'La escuela lo revisa y te confirma el cupo por aquí.',
-        'comprobante_a_la_escuela');
+    await p.responder(textoComprobanteDeOferta(monto, titulos, conPromo), 'comprobante_a_la_escuela');
     const detalle = coincide.map((c) => (c.conPromo
         ? `${c.oferta.titulo}: ${pesos(c.valor)} con la promo del ${c.pct} %`
         : `${c.oferta.titulo}: ${pesos(c.valor)}`)).join('; ');
@@ -4146,6 +4229,18 @@ async function continuarComoComprobante(
         const texto = mensajeElegirPago(match.opciones);
         // (c) Con botones (concepto + monto): tocar es más fácil que escribir «2».
         const salida = await responder(texto, 'ask_cual_pago', botonesDeCobros(match.opciones)) as SalidaDePregunta;
+        // (2026-12-01, Monster 7cfd0618) La pregunta no salió porque la escuela está en el chat: nadie va a contestar
+        // «¿a cuál cobro?». El comprobante pasa YA a «Por clasificar» (vía `cerrar`) con las opciones, en vez de quedar
+        // esperando una respuesta que no se pidió.
+        if ((salida as any)?.silenciado) {
+            preguntasSilenciadas.delete(fila.id);
+            await cerrar(fila.id, 'ignored', {
+                result_type: 'escalated', matched_parent_id: parentId,
+                error_message: motivoCualCobroConLaEscuela(match.opciones),
+            });
+            log?.info?.({ queueId: fila.id }, '[wa-queue] ¿a cuál cobro? con la escuela en el chat: a «Por clasificar», callado');
+            return;
+        }
         await esperarAlUsuario(fila.id, {
             opciones: match.opciones,
             ocr,
@@ -4188,6 +4283,15 @@ export function textoVariosCobros(monto: number, pagos: PagoPendiente[]): string
 }
 
 /** `error_message` de la fila (la pantalla «Comprobantes sin resolver» lo muestra). Pura. */
+/**
+ * `error_message` del comprobante que llegó con la escuela en el chat y no se sabe a qué cobro va (la pregunta no
+ * se hizo). Empieza con el motivo «la escuela tomó la conversación» (bandeja `escuela_tomo` → «Por clasificar»). Pura.
+ */
+export function motivoCualCobroConLaEscuela(opciones: PagoPendiente[]): string {
+    return `${MOTIVO_ESCUELA_TOMO_EN_BANDEJA} — no se preguntó a qué cobro va; opciones: ${opciones.map((p) => describirPago(p)).join(' | ')}`
+        .slice(0, 500);
+}
+
 export function motivoVariosCobros(pagos: PagoPendiente[]): string {
     return `varios_cobros: un comprobante cubre ${pagos.length} cobros (${pagos.map((p) => describirPago(p)).join(' | ')}): repartirlo a mano`
         .slice(0, 500);
@@ -6159,6 +6263,7 @@ async function procesarFilaInterna(
     const responder = async (texto: string, paso: string, botones?: BotonInteractivo[], linea?: LineaDeMotivo,
         payload?: Record<string, unknown>) => {
         if (tomada) {
+            if (PASOS_PREGUNTA.has(paso)) preguntasSilenciadas.add(fila.id);
             log?.info?.({ queueId: fila.id, paso }, '[wa-queue] conversación tomada: no se le escribe a la familia');
             return { ok: true, silenciado: true };
         }
@@ -6242,8 +6347,11 @@ async function procesarFilaInterna(
     // no se le escribe a la familia: ella está en la charla y confirma a su modo
     // (Dynasty 10-06: «Quedo septiembre al día» y el bot, encima, «octubre al día» ×3).
     // El modo de ESA escuela (B6): con «no», la escuela escribiendo no calla al bot.
-    if (!tomada && conversationId && await modoDiscretoEfectivo(fila.school_id, modoDiscreto())
-        && await escuelaActiva(conversationId)) tomada = true;
+    // (2026-12-01, Monster: `wa_modo_discreto='no'`) Para los COMPROBANTES el silencio de 12 h vale en todas las
+    // escuelas: Iván escribió 09:54, la foto llegó 09:55 y el bot soltó «¿a cuál cobro?» con 3 botones a las 09:57
+    // encima del club. Con la escuela en el chat el comprobante se registra callado (en revisión en el cobro si es
+    // exacto; si no, «Por clasificar») y la conversación queda del club. Misma lectura de siempre (`escuelaActiva`).
+    if (!tomada && conversationId && await escuelaActiva(conversationId)) tomada = true;
 
     // Solo se pregunta si administra la escuela cuando la respuesta puede
     // cambiar algo: familias que también son dueñas (ver `decidirAdjunto`).

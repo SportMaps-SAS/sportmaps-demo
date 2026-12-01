@@ -37,6 +37,8 @@ import { inferirServicio, ventaCerradaDeItem, type ItemConFicha } from './whatsa
 
 /** Cuántos días hacia atrás cuenta una señal de venta. */
 export const DIAS_CONTEXTO_VENTA = 7;
+/** (Caso 14) Horas sin actividad de la venta tras las que, en el turno del bot, ya no retiene mensajes. */
+export const HORAS_VENTA_VIVA = 72;
 
 /** Marca que TODO saliente de la venta de un servicio lleva en el payload (id del ítem). */
 export const MARCA_VENTA = 'venta_servicio_id';
@@ -199,6 +201,15 @@ export function ventaActiva(
          * queda cerrada: «¿cuánto cuesta?» es de la convocatoria, no del vacacional. La cola de comprobantes no lo usa.
          */
         cerrarConConvocatoria?: boolean;
+        /**
+         * (2026-12-01, Monster caso 14: venta del Vacacional del 19-nov que 12 días después retuvo «quiero que mi hijo
+         * participe… mediados de enero») Para el turno del bot, la venta tiene que estar VIVA:
+         *  · su última señal, de hace ≤ HORAS_VENTA_VIVA;
+         *  · ningún mensaje de una PERSONA del club después de esa señal (el club cambió de tema), y
+         *  · el respaldo del lead del teléfono no vale si el club le escribió en la ventana.
+         * La cola de comprobantes no lo usa (un pago del servicio se reconoce aunque el club haya escrito).
+         */
+        turnoDelBot?: boolean;
     } = {},
 ): VentaActiva | null {
     if (!items.length) return null;
@@ -214,6 +225,9 @@ export function ventaActiva(
     let senal: VentaActiva | null = null;
     let debil: VentaActiva | null = null;
     let clubDespues = false;
+    let clubEscribio = false;
+    /** La señal la puso la escuela (ficha pegada, plantilla, campaña): vale los 7 días; la del bot o un nombre, 72 h. */
+    let senalDeLaEscuela = false;
     for (const f of orden) {
         const texto = textoDe(f);
         if (o.cerrarConConvocatoria && !senal && !debil) {
@@ -243,9 +257,16 @@ export function ventaActiva(
         // presentaciones sin que cambie el tema.
         const esPersona = f.ai_generated !== true && f.type !== 'template' && !f.payload?.campana_id && !f.payload?.[MARCA_VENTA];
         if (!senal && esPersona && pideElClub(texto) && !itemNombradoEn(texto, items)) { clubDespues = true; continue; }
+        // (Caso 14) Turno del bot: CUALQUIER mensaje escrito por una persona del club después de la última señal (sin
+        // nombrar el servicio) suelta la venta. Los automáticos de la app no cuentan.
+        if (o.turnoDelBot && esPersona && f.payload?.automatico !== true && f.payload?.automatico !== 'true'
+            && !f.payload?.step && texto.trim() && !itemNombradoEn(texto, items)) {
+            clubEscribio = true;
+            if (!senal) { clubDespues = true; continue; }
+        }
         const marcado = itemMarcadoEn(f, items);
         if (marcado && PASOS_DERIVADOS_DE_VENTA.has(String(f.payload?.step ?? ''))) continue;
-        if (marcado) { senal = { item: marcado, origen: 'marca', desde: iso(f) }; break; }
+        if (marcado) { senal = { item: marcado, origen: 'marca', desde: iso(f) }; senalDeLaEscuela = f.ai_generated !== true; break; }
         // Salientes del bot SIN marca no cuentan por el texto: el bot nombra la clínica en
         // su presentación («tenemos la clínica y el vacacional») sin que sea una venta. Sí
         // cuentan la escuela (ficha pegada a mano), las plantillas y la respuesta de campaña.
@@ -253,13 +274,17 @@ export function ventaActiva(
             || f.payload?.campana_id || f.payload?.step === 'campana_respuesta_si';
         if (deLaEscuelaOCampana && texto.length >= 60) {
             const it = itemNombradoEn(texto, items);
-            if (it) { senal = { item: it, origen: 'texto_saliente', desde: iso(f) }; break; }
+            if (it) { senal = { item: it, origen: 'texto_saliente', desde: iso(f) }; senalDeLaEscuela = true; break; }
         }
     }
     if (!senal && debil) senal = debil;
+    // (Caso 14) Turno del bot: una venta sin actividad en HORAS_VENTA_VIVA ya no retiene mensajes.
+    // Una ficha o campaña de la ESCUELA sigue valiendo sus 7 días (Nicolás, 308de503).
+    if (senal && o.turnoDelBot && !senalDeLaEscuela && senal.desde
+        && ahora - new Date(senal.desde).getTime() > HORAS_VENTA_VIVA * 3600_000) return null;
     if (senal) return clubDespues ? null : senal;
     if (clubDespues) return null;
-    if (o.leadServicioId) {
+    if (o.leadServicioId && !(o.turnoDelBot && clubEscribio)) {
         const it = items.find((x) => x.id === o.leadServicioId);
         if (it) return { item: it, origen: 'lead', desde: null };
     }

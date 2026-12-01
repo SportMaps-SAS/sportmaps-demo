@@ -124,7 +124,9 @@ describe('P9 pideALaPersona', () => {
     ])('con trámite o sin vocativo → null: «%s»', (t) => expect(pideALaPersona(t, EQUIPO)).toBeNull());
 
     it('«profe» sin nombres cargados', () => {
-        expect(pideALaPersona('profe la niña hoy no va', new Map())).toEqual({ tipo: 'vocativo', nombre: 'la profe' });
+        expect(pideALaPersona('profe la niña hoy no va', new Map())).toEqual({ tipo: 'vocativo', nombre: 'la escuela' });
+        // (2026-12-01, caso 13) «Profe pregunta» en Monster (atiende Iván Felipe): nunca «la profe».
+        expect(pideALaPersona('Profe pregunta', new Map())).toEqual({ tipo: 'vocativo', nombre: 'la escuela' });
     });
 });
 

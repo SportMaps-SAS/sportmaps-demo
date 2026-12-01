@@ -345,6 +345,70 @@ export function ofertasPorMonto(
     return out;
 }
 
+/** Palabras de un título de oferta que no la distinguen de otra («Convocatorias», «grupos», «sede»…). */
+const PALABRAS_COMUNES_DE_OFERTA = new Set(['convocatoria', 'convocatorias', 'grupos', 'grupo', 'equipos', 'equipo', 'sede',
+    'parque', 'pinar', 'de', 'del', 'la', 'las', 'los', 'el', 'y', 'para', 'formacion', 'proyeccion']);
+
+/** Palabras que distinguen el título de una oferta («mayores», «competencia», «superliga», «suba», «norte»). Pura. */
+function palabrasDeLaOferta(o: Pick<OfertaBot, 'titulo' | 'sede'>): string[] {
+    return [...new Set(sinTildes(`${o.titulo} ${o.sede ?? ''}`).split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 4 && !PALABRAS_COMUNES_DE_OFERTA.has(w)))];
+}
+
+/**
+ * (2026-12-01, Monster) Un comprobante cuyo monto coincide con VARIAS ofertas ($130.500 = Mayores o Suba con el 10 %):
+ * se desempata con la conversación, en este orden, y solo si queda UNA:
+ *  1. la oferta que se le mostró o eligió (`mostradas` / `ofertaId` del estado de la convocatoria, la más reciente);
+ *  2. la que nombran sus mensajes («Convocatoria equipo mayores de competencia», «superliga», «suba»), si es una;
+ *  3. su año de nacimiento («13-agosto-1996», «nací en 2011», «soy del 2009») dentro del rango de una sola.
+ * Si sigue ambiguo, devuelve las mismas (quien llama PREGUNTA, no afirma «X o Y»). Pura.
+ */
+export function desempatarOfertasPorConversacion<T extends { oferta: OfertaBot }>(
+    coincide: T[],
+    conv: { entrantes: string[]; salientes: { payload?: Record<string, any> | null }[]; hoy: string },
+): T[] {
+    const ids = [...new Set(coincide.map((c) => c.oferta.id))];
+    if (ids.length <= 1) return coincide;
+    const de = (id: string) => coincide.filter((c) => c.oferta.id === id);
+    // 1. Lo que se le mostró / eligió (salientes del más nuevo al más viejo).
+    for (const f of conv.salientes) {
+        const d = f.payload?.datos_puerta;
+        if (!d) continue;
+        const vistos = [d.ofertaId, ...(Array.isArray(d.mostradas) ? d.mostradas : [])].filter((x) => typeof x === 'string');
+        const enJuego = ids.filter((id) => vistos.includes(id));
+        if (enJuego.length === 1) return de(enJuego[0]);
+        if (enJuego.length > 1) break;
+    }
+    // 2. Lo que nombran sus mensajes (palabras propias del título o la sede de UNA oferta).
+    const texto = sinTildes(conv.entrantes.join(' \n '));
+    const palabras = new Set(texto.split(/[^a-z0-9]+/));
+    const nombradas = ids.filter((id) => {
+        const o = coincide.find((c) => c.oferta.id === id)!.oferta;
+        const propias = palabrasDeLaOferta(o).filter((w) => !ids.some((otro) => otro !== id
+            && palabrasDeLaOferta(coincide.find((c) => c.oferta.id === otro)!.oferta).includes(w)));
+        return propias.some((w) => palabras.has(w));
+    });
+    if (nombradas.length === 1) return de(nombradas[0]);
+    // 3. El año de nacimiento (el de una fecha completa «13-agosto-1996», o pegado a «nací / soy del»).
+    const anioHoy = Number(conv.hoy.slice(0, 4));
+    const anios = new Set<number>();
+    for (const t of conv.entrantes) {
+        const st = sinTildes(t);
+        for (const m of st.matchAll(/\b\d{1,2}\s*[-/. ]\s*(?:\d{1,2}|[a-z]{3,10})\s*[-/. ]\s*((?:19|20)\d\d)\b/g)) anios.add(Number(m[1]));
+        for (const a of aniosDeNacimiento(t, conv.hoy)) anios.add(a);
+    }
+    const validos = [...anios].filter((a) => a >= 1940 && a <= anioHoy);
+    if (validos.length === 1) {
+        const anio = validos[0];
+        const porAnio = ids.filter((id) => {
+            const o = coincide.find((c) => c.oferta.id === id)!.oferta;
+            return (o.anioDesde == null || anio >= o.anioDesde) && (o.anioHasta == null || anio <= o.anioHasta);
+        });
+        if (porAnio.length === 1) return de(porAnio[0]);
+    }
+    return coincide;
+}
+
 /**
  * El momento de un comprobante para la ventana de la promo: su fecha y hora (Bogotá) si el OCR
  * las leyó; solo la fecha → el mediodía de ese día (la ventana va por días completos); sin
@@ -1155,6 +1219,11 @@ export function aniosDeNacimiento(texto: string | null | undefined, hoy: string,
     const todos = aniosConPosicion(t, anioHoy).filter((a) => !a.negado);
     const unicos = (xs: number[]) => [...new Set(xs)];
     const corregir = (xs: number[]) => (xs.length > 1 && MARCA_CORRECCION.test(t) ? [xs[xs.length - 1]] : unicos(xs));
+    // (2026-12-01, primera retoma en prod) «soy del año 2009, … he competido en interclubes y torneos»: «soy del (año)
+    // 2009», en primera persona, es su año de nacimiento aunque hable de torneos («es del 2015» de un hijo sigue sin contar).
+    const propio = [...t.matchAll(/\b(?:yo )?soy del (?:ano )?((?:19|20)\d\d)\b/gi)]
+        .map((m) => Number(m[1])).filter((a) => a >= 1940 && a <= anioHoy);
+    if (propio.length && !todos.some((a) => pegadoANacimiento(t, a) && !propio.includes(a.anio))) return corregir(propio);
     if (!o.respuestaAlAnio && CONTEXTO_SIN_NACIMIENTO.test(t)) return [];
     const pegados = todos.filter((a) => pegadoANacimiento(t, a)).map((a) => a.anio);
     // (Auditoría 4) «nació 2015, perdón 2016»: el año DESPUÉS de la corrección manda, aunque no vaya pegado a «nació».
@@ -1224,6 +1293,17 @@ export function anioDeLosMensajes(
         if (l.edad != null) return anioPorEdad(estado, l.edad);
     }
     return null;
+}
+
+/**
+ * (2026-12-01, primera retoma) La oferta que le aplica por su año, entre las que tienen RANGO de año: si exactamente
+ * una lo contiene, esa (para contestar «qué incluye» con SU bloque); si no, null. Las ofertas sin rango no cuentan. Pura.
+ */
+export function ofertaPorAnio(ofertas: readonly OfertaBot[], anio: number | null): OfertaBot | null {
+    if (anio == null) return null;
+    const con = ofertas.filter((o) => (o.anioDesde != null || o.anioHasta != null)
+        && (o.anioDesde == null || anio >= o.anioDesde) && (o.anioHasta == null || anio <= o.anioHasta));
+    return con.length === 1 ? con[0] : null;
 }
 
 /** Lo que `datosDeTextoLibre` lee además de `DatosOferta`. */
