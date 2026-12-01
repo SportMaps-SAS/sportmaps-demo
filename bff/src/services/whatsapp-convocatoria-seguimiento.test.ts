@@ -88,6 +88,7 @@ function deps(convs: ConversacionCandidata[], salientes: Record<string, Saliente
             llamadas.lecturasDeMensajes++;
             return new Map(ids.map((id) => [id, salientes[id] ?? []]));
         },
+        conComprobante: async () => new Set<string>(),
         puedeHablar: async () => true,
         esProspecto: async () => true,
         reservar: async () => true,
@@ -170,6 +171,23 @@ describe('runSeguimientoConvocatorias', () => {
     it('B3 · si ya salió el seguimiento de 20 h de leads, este no se suma', () => {
         const lead: SalienteLigero = { created_at: hace(0.5), ai_generated: true, type: 'text', step: 'prospecto_seguimiento_20h', flujo: null, paso_puerta: null, ultimo_paso: null };
         expect(etapaQueToca(conv(20), [accion(19.999), lead], AHORA)).toMatchObject({ etapa: null, motivo: 'ya_hubo_seguimiento_de_lead' });
+    });
+
+    it('…0810: una conversación que alguna vez mandó un comprobante (imagen/documento) NO recibe el recordatorio; las demás sí', async () => {
+        const consultadas: string[][] = [];
+        const { d, llamadas } = deps([candidata('810', 2.5), candidata('2', 2.5)], { '810': [accion(2.499)], '2': [accion(2.499)] }, {
+            conComprobante: async (ids) => { consultadas.push(ids); return new Set(['810']); },
+        });
+        const r = await runSeguimientoConvocatorias({ ahora: AHORA, deps: d });
+        expect(llamadas.enviados).toEqual([{ id: '2', etapa: '2h' }]);
+        expect(r).toMatchObject({ enviados: 1, omitidos: 1 });
+        expect(consultadas).toEqual([['810', '2']]);   // UNA consulta por lote
+    });
+
+    it('si la lectura de comprobantes falla (devuelve todas), no se escribe a nadie', async () => {
+        const { d, llamadas } = deps([candidata('1', 2.5)], { '1': [accion(2.499)] }, { conComprobante: async (ids) => new Set(ids) });
+        await runSeguimientoConvocatorias({ ahora: AHORA, deps: d });
+        expect(llamadas.enviados).toEqual([]);
     });
 
     it('tope por corrida', async () => {
