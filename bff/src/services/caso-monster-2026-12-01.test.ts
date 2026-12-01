@@ -210,6 +210,8 @@ interface Escenario {
     vacacional?: boolean;
     /** Los mensajes de 7 días que lee la venta (`mensajesParaVenta`): la venta abierta. */
     ventaMensajes?: any[];
+    /** (Caso 16) Los entrantes que ve `hayEntranteMasNuevo` (wa_message_id, type, created_at). */
+    rafagaEntrantes?: any[];
 }
 
 function montar(e: Escenario = {}) {
@@ -233,6 +235,11 @@ function montar(e: Escenario = {}) {
         if (table === 'whatsapp_messages'
             && ops.some(([m, a]) => m === 'select' && String(a[0]).startsWith('direction, type, text_body'))) {
             return { data: e.ventaMensajes ?? [], error: null };
+        }
+        // (Caso 16) `hayEntranteMasNuevo`: los entrantes de la ráfaga, con su hora de ingesta.
+        if (e.rafagaEntrantes && table === 'whatsapp_messages'
+            && ops.some(([m, a]) => m === 'select' && String(a[0]).startsWith('wa_message_id, type, created_at'))) {
+            return { data: e.rafagaEntrantes, error: null };
         }
         if (e.recientes && table === 'whatsapp_messages'
             && ops.some(([m, a]) => m === 'select' && String(a[0]).startsWith('text_body, created_at'))) {
@@ -668,5 +675,78 @@ describe('caso 14 — una venta vieja y sin respuesta NO retiene mensajes en el 
         expect(ventaActiva(auto, items, { ahora: AHORA, turnoDelBot: true })?.item.id).toBe(VACACIONAL_ID);
         // La cola de comprobantes (sin `turnoDelBot`) no cambia.
         expect(ventaActiva(m, items, { ahora: AHORA })?.item.id).toBe(VACACIONAL_ID);
+    });
+});
+
+describe('caso 15 — el club escribió y la familia pide el servicio: el bot NO habla encima; la retoma contesta', () => {
+    const PIDE = 'Ok entonces realizo el pago por un valor de $200.000 y eso cubre entrenamientos de enero y vacacional';
+    const CLUB = 'Hola! Para enero la mensualidad es de $145.000 y el vacacional de diciembre tiene su valor aparte';
+    beforeEach(() => { process.env.WHATSAPP_MODO_DISCRETO = 'false'; });   // Monster: wa_modo_discreto='no'
+    afterEach(() => { delete process.env.WHATSAPP_MODO_DISCRETO; delete process.env.WHATSAPP_RETOMA_INTEGRACIONES; });
+
+    it('con la retoma prendida: club 12:03 → familia 12:11 → el bot calla (ni ficha ni datos de pago)', async () => {
+        process.env.WHATSAPP_RETOMA_INTEGRACIONES = 'int-m';
+        enFecha(DIA.dic02);
+        const recientes = [ecoDelClub(8, CLUB)];
+        const s = await turno({ familia: true, embudo: true, vacacional: true, recientes, ventaMensajes: recientes }, PIDE);
+        expect(s.texto, s.texto).not.toMatch(/Vacacional|Nequi|comprobante|afiliado/i);
+    });
+
+    it('control (reproduce el bug de hoy): SIN la retoma, la excepción manda la ficha encima del club', async () => {
+        enFecha(DIA.dic02);
+        const recientes = [ecoDelClub(8, CLUB)];
+        const s = await turno({ familia: true, embudo: true, vacacional: true, recientes, ventaMensajes: recientes }, PIDE);
+        expect(s.texto, s.texto).toMatch(/Vacacional/i);
+    });
+
+    it('sin la retoma (otras integraciones): idéntico a hoy, la excepción de Monster del 11-nov sigue', async () => {
+        const { puedeResponderServicioConEscuela } = await import('./whatsapp-bot.service');
+        expect(puedeResponderServicioConEscuela({ discreto: false, texto: PIDE, botonId: null })).toBe(true);
+        expect(puedeResponderServicioConEscuela({ discreto: false, texto: PIDE, botonId: null, retomaConClubActivo: true })).toBe(false);
+    });
+
+    it('nadie del club contestó en 15 min: la retoma SÍ responde el servicio', async () => {
+        process.env.WHATSAPP_RETOMA_INTEGRACIONES = 'int-m';
+        enFecha(DIA.dic02);
+        const recientes = [ecoDelClub(25, CLUB), entrante(16, PIDE)];
+        invalidarCacheOfertas(); _olvidarReservasDePaso(); _limpiarCacheVocativos();
+        montar({ familia: true, embudo: true, vacacional: true, recientes, ventaMensajes: recientes });
+        await correrComoRetoma({ waMessageId: 'wamid.in16', entranteMs: Date.now() - 16 * 60_000, minutos: 15 },
+            () => runBotTurn(INTEG(), CONV, '573209998877', PIDE, 'wamid.in16', false, null, { origen: 'texto' } as any));
+        const s = salidas();
+        expect(s.textos.filter((t) => t.trim()).length, s.texto).toBeGreaterThan(0);
+        expect(s.texto, s.texto).not.toMatch(/aprobad/i);
+    });
+});
+
+describe('caso 16 — ráfaga de 3 mensajes en 8 s de un desconocido nuevo: UNA respuesta, al último', () => {
+    const T = ['Hola', 'Me interesa ser parte del equipo de competencia', 'Me podrías dar más información por favor'];
+    it('los dos primeros se retiran (los absorbe el más nuevo) y el último contesta con todo, sin repetir', async () => {
+        enFecha(DIA.dic02);
+        const base = Date.now() - 20_000;
+        const filas = T.map((t, i) => ({ wa_message_id: `wamid.r${i}`, type: 'text', text_body: t, direction: 'inbound',
+            ai_generated: false, payload: {}, created_at: new Date(base + i * 4000).toISOString(), wa_timestamp: new Date(base + i * 4000).toISOString() }));
+        invalidarCacheOfertas(); _olvidarReservasDePaso(); _limpiarCacheVocativos();
+        const e = { embudo: true, recientes: filas, rafagaEntrantes: filas };
+        const porTurno: number[] = [];
+        for (let i = 0; i < 3; i++) {
+            const antes = salidas().textos.filter((x) => x.trim()).length;
+            montar(e);
+            await handleBotTurn(req, INTEG(), CONV, mensaje({ type: 'text', textBody: T[i], waMessageId: `wamid.r${i}` }));
+            porTurno.push(salidas().textos.filter((x) => x.trim()).length - antes);
+        }
+        const s = salidas();
+        const err = `\n${JSON.stringify(porTurno)}\n${s.texto}`;
+        expect(porTurno[0], err).toBe(0);
+        expect(porTurno[1], err).toBe(0);
+        expect(porTurno[2], err).toBeGreaterThan(0);
+        // Nada sale dos veces.
+        const textos = s.textos.filter((x) => x.trim());
+        expect(new Set(textos).size, err).toBe(textos.length);
+    });
+    it('recordarEmbudoTrasEntregas (pura): si ya se le preguntó algo, no va el menú de sedes encima', async () => {
+        const { recordarEmbudoTrasEntregas } = await import('./whatsapp-bot.service');
+        expect(recordarEmbudoTrasEntregas(['¡Qué bueno que te interese! ¿En qué año naciste?'])).toBe(false);
+        expect(recordarEmbudoTrasEntregas(['Esa pregunta se la pasé a la escuela 🙌'])).toBe(true);
     });
 });

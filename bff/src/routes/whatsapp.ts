@@ -32,7 +32,7 @@ import {
     type ParsedInboundMessage,
 } from '../services/whatsapp.service';
 import {
-    runBotTurn, deliver, atenderDesconocido, mensajesRecientes, SILENCIO_HUMANO_MIN,
+    runBotTurn, deliver, atenderDesconocido, rafagaDelDesconocido, mensajesRecientes, SILENCIO_HUMANO_MIN,
     TEXTO_MIME_RECHAZADO, vocativosDeEscuela, revisarEscalacionesVencidas, revisarRetomas,
     reservarPasoUnaVez, enviarRespuestaStaff, abrirEnBuzon, mensajeConContenido, hablaDeLaEscuela,
     atenderRespuestaDeFormularioEnBot, seguirPorChatTrasFormularioFallido, iniciarConvocatoriaDeCampana,
@@ -766,29 +766,45 @@ async function handleBotTurn(
             return;
         }
         if (puertaDelDesconocido) {
-            // `botonId`: los botones de la clase de cortesía (sm_cc_*) se deciden por id.
-            const resultado = await atenderDesconocido(integration, conversationId, msg.contactWaId, msg.textBody,
-                msg.botonId ?? null)
-                .catch((err) => {
-                    req.log?.error({ err: err?.message || err, conversationId }, 'WhatsApp: atenderDesconocido falló');
-                    return 'error' as const;
+            // (2026-12-01, Monster «-h-c») UN turno por RÁFAGA también para el desconocido: «Hola» + «Me interesa ser
+            // parte del equipo de competencia» + «Me podrías dar más información» en 8 s recibían 5 respuestas (la
+            // bienvenida, la convocatoria dos veces y el menú de sedes dos veces): este camino no pasaba por
+            // `correrTurnoAgrupado`. Ahora espera la ráfaga como `lanzarTurno`, se retira si llegó un mensaje más nuevo
+            // y el último contesta con TODO lo que se dijo. Un botón no espera (es una elección explícita).
+            const atender = async (): Promise<void> => {
+                let resultado: string = 'absorbido';
+                const turno = await correrTurnoAgrupado({
+                    conversationId, waMessageId: msg.waMessageId, inmediato: Boolean(msg.botonId), log: req.log as any,
+                    correr: async () => {
+                        // `botonId`: los botones de la clase de cortesía (sm_cc_*) se deciden por id.
+                        const rafaga = msg.botonId ? null : await rafagaDelDesconocido(conversationId, msg.textBody, msg.waMessageId);
+                        resultado = await atenderDesconocido(integration, conversationId, msg.contactWaId, msg.textBody,
+                            msg.botonId ?? null, rafaga)
+                            .catch((err) => {
+                                req.log?.error({ err: err?.message || err, conversationId }, 'WhatsApp: atenderDesconocido falló');
+                                return 'error' as const;
+                            });
+                    },
                 });
-            req.log?.info({ conversationId, resultado }, 'WhatsApp: desconocido');
-            // Salvaguarda (apagada por defecto, por escuela): un turno mudo ante un mensaje con intención avisa a la escuela.
-            // No le escribe al cliente ni guarda su texto (Monster 2026-11-11, @Andrey_0630: 17 h sin respuesta).
-            if (salvaguardaHabilitada(integration.school_id)) {
-                const d = decidirSalvaguarda({
-                    resultado: String(resultado), texto: msg.textBody, botonId: msg.botonId ?? null,
-                    conContenido: (t) => mensajeConContenido(t),
-                    conSenal: (t) => hablaDeLaEscuela(t) || intencionDeProspecto(t),
-                });
-                if (d === 'avisar') {
-                    req.log?.warn?.({ conversationId, resultado }, 'WhatsApp: desconocido sin respuesta; se avisa a la escuela');
-                    await avisarSilencio({ schoolId: integration.school_id, conversationId,
-                        contactWaId: msg.contactWaId, contactName: msg.contactName ?? null })
-                        .catch((err: any) => req.log?.error({ err: err?.message || err, conversationId }, 'WhatsApp: salvaguarda falló'));
+                req.log?.info({ conversationId, resultado, turno }, 'WhatsApp: desconocido');
+                if (turno !== 'corrido') return;
+                // Salvaguarda (apagada por defecto, por escuela): un turno mudo ante un mensaje con intención avisa a la escuela.
+                // No le escribe al cliente ni guarda su texto (Monster 2026-11-11, @Andrey_0630: 17 h sin respuesta).
+                if (salvaguardaHabilitada(integration.school_id)) {
+                    const d = decidirSalvaguarda({
+                        resultado: String(resultado), texto: msg.textBody, botonId: msg.botonId ?? null,
+                        conContenido: (t) => mensajeConContenido(t),
+                        conSenal: (t) => hablaDeLaEscuela(t) || intencionDeProspecto(t),
+                    });
+                    if (d === 'avisar') {
+                        req.log?.warn?.({ conversationId, resultado }, 'WhatsApp: desconocido sin respuesta; se avisa a la escuela');
+                        await avisarSilencio({ schoolId: integration.school_id, conversationId,
+                            contactWaId: msg.contactWaId, contactName: msg.contactName ?? null })
+                            .catch((err: any) => req.log?.error({ err: err?.message || err, conversationId }, 'WhatsApp: salvaguarda falló'));
+                    }
                 }
-            }
+            };
+            await enSegundoPlano(msg.botonId ? 0 : ESPERA_RAFAGA_MS, atender, req.log, 'atenderDesconocido');
             return;
         }
         req.log?.info(

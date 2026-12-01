@@ -132,7 +132,7 @@ import {
 import { atenderAusenciaEnBot } from './whatsapp-ausencias.service';
 import { clasificarMensajeFamilia } from './gemini-decisions.service';
 import { modoDiscreto, escuelaActiva, escuelaActivaEn, revisarPendientesSinRespuesta } from './whatsapp-modo-discreto';
-import { retomaEnCurso, clubSigueEnLaCharla } from './whatsapp-retoma-silencio';
+import { retomaEnCurso, clubSigueEnLaCharla, integracionesConRetoma } from './whatsapp-retoma-silencio';
 import {
     ajustesWhatsAppDeEscuela, atencionPresencialDeEscuela, embudoActivo, modoDiscretoDeEscuela, temasAPersonaDeEscuela,
     modoDiscretoEfectivo, type AjustesWhatsAppEscuela,
@@ -276,6 +276,8 @@ interface EscuelaDelTurno {
     pasoSoltado?: { flujo: 'cortesia'; estado: EstadoCortesia } | { flujo: 'embudo'; estado: EstadoEmbudo };
     /** Pasos (`step`) de lo que `deliver` mandó o dejó en borrador en este turno. */
     entregas?: string[];
+    /** (2026-12-01, caso 16) Los textos que salieron en el turno (¿ya se le hizo una pregunta?). */
+    textosEntregados?: string[];
     /** Lo que la escuela ofrece hoy por el bot (bot-ofertas.service), leído UNA vez por turno. */
     ofertas?: Promise<EstadoOfertas>;
 }
@@ -1024,6 +1026,24 @@ export async function mensajesRecientes(conversationId: string): Promise<FilaRec
 }
 
 const VENTANA_RAFAGA_MS = 3 * 60_000;
+
+/**
+ * (2026-12-01, caso 16) La ráfaga del desconocido para su turno agrupado: los textos que mandó desde la última
+ * respuesta, más el actual. null si es solo el actual. Una lectura (la de `mensajesRecientes`). Nunca lanza.
+ */
+export async function rafagaDelDesconocido(conversationId: string, texto: string | null, waMessageId: string | null): Promise<string | null> {
+    const actual = (texto ?? '').trim();
+    if (!actual) return null;
+    try {
+        // El mismo texto repetido (o el actual guardado con otro id) no hace ráfaga.
+        const lineas = [...new Set(textoDeRafaga(await mensajesRecientes(conversationId), actual, waMessageId).split('\n')
+            .map((l) => l.trim()).filter(Boolean))];
+        const r = [...lineas.filter((l) => l !== actual), actual].join('\n');
+        return r !== actual ? r : null;
+    } catch {
+        return null;
+    }
+}
 
 /**
  * Los textos de la familia desde la última respuesta (del bot o de la escuela),
@@ -3372,8 +3392,15 @@ async function atenderAnuncioEnBot(
  * Sí, salvo en modo discreto (la escuela pidió que el bot calle), sin texto, con botón o con el interruptor
  * `WHATSAPP_RESPONDER_SERVICIO_CON_ESCUELA=0`. La conversación TOMADA desde el buzón no pasa por acá: sigue callada. Pura.
  */
-export function puedeResponderServicioConEscuela(p: { discreto: boolean; texto: string; botonId: string | null; interruptor?: string | undefined }): boolean {
-    if (p.interruptor === '0') return false;
+export function puedeResponderServicioConEscuela(p: {
+    discreto: boolean; texto: string; botonId: string | null; interruptor?: string | undefined;
+    /**
+     * (2026-12-01, Monster caso 15) La integración tiene la retoma de 15 min y el club escribió en las últimas 12 h:
+     * el bot NO habla encima del club (la retoma contesta si nadie del club lo hace). Sin retoma, como antes.
+     */
+    retomaConClubActivo?: boolean;
+}): boolean {
+    if (p.interruptor === '0' || p.retomaConClubActivo) return false;
     return !p.discreto && !p.botonId && !!p.texto.trim();
 }
 
@@ -3387,7 +3414,11 @@ async function servicioAunqueAtiendaLaEscuela(
     integration: WhatsAppIntegration, conversationId: string, contactWaId: string,
     text: string, botonId: string | null, recientes: FilaReciente[],
 ): Promise<boolean> {
-    if (!puedeResponderServicioConEscuela({ discreto: discretoEnBot(), texto: text, botonId, interruptor: process.env.WHATSAPP_RESPONDER_SERVICIO_CON_ESCUELA })) return false;
+    const retomaConClubActivo = integracionesConRetoma().includes(integration.id) && escuelaActivaEn(recientes);
+    if (!puedeResponderServicioConEscuela({
+        discreto: discretoEnBot(), texto: text, botonId, interruptor: process.env.WHATSAPP_RESPONDER_SERVICIO_CON_ESCUELA,
+        retomaConClubActivo,
+    })) return false;
     try {
         const ajustes = await ajustesDeLaEscuela(integration.school_id);
         if (!embudoActivo(ajustes) && !ajustes.ventasHabilitadas) return false;
@@ -6817,6 +6848,11 @@ function conEstadoDelFlujoSoltado(context: Record<string, unknown>): Record<stri
  * (6 veces en 4 minutos) o tomaba la pregunta como el nombre. En la cortesía, si nadie contestó, la pregunta
  * pasa a la escuela con un acuse (el embudo ya tiene el suyo, `acuseDelEmbudo`). Nunca lanza.
  */
+/** (Caso 16) ¿Va el recordatorio del embudo después de lo que salió en el turno? No si ya se le preguntó algo. Pura. */
+export function recordarEmbudoTrasEntregas(textos: readonly string[]): boolean {
+    return !textos.some((t) => /\?/.test(String(t ?? '')));
+}
+
 async function recordarPasoPendiente(
     integration: WhatsAppIntegration, conversationId: string, contactWaId: string,
     inboundText: string | null, resultado: string,
@@ -6856,6 +6892,10 @@ async function recordarPasoPendiente(
         }
         // Embudo: su estado sobrevive a las respuestas sueltas; solo falta el recordatorio.
         if (!entregas.length) return;
+        // (2026-12-01, caso 16) Si lo que salió en el turno ya le hizo una pregunta (año, género, experiencia…), el menú
+        // «Elige la sede» encima sobra; y el mismo recordatorio no sale dos veces en 60 s.
+        if (!recordarEmbudoTrasEntregas(s.textosEntregados ?? [])) return;
+        if (await pasoReciente(conversationId, PASO_EMBUDO.RECORDATORIO, 1 / 60)) return;
         const rec = recordatorioDePasoEmbudo(await ajustesDeLaEscuela(integration.school_id), suelto.estado);
         if (!rec) return;
         await deliver(integration, conversationId, contactWaId, rec.texto,
@@ -8235,7 +8275,10 @@ export async function deliver(
     context = conEstadoDelFlujoSoltado(context);
     const anotarEntrega = () => {
         const st = escuelaDelTurno.getStore();
-        if (st) (st.entregas ??= []).push(String((context as any)?.step ?? ''));
+        if (st) {
+            (st.entregas ??= []).push(String((context as any)?.step ?? ''));
+            (st.textosEntregados ??= []).push(proposedText);
+        }
     };
     const sim = simulacion.getStore();
     if (sim) {
