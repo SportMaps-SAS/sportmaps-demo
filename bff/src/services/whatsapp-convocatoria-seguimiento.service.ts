@@ -99,6 +99,11 @@ export interface DepsSeguimientoConvocatoria {
     conversaciones: (desde: string, hasta: string) => Promise<ConversacionCandidata[]>;
     /** Salientes de las últimas 24 h de TODAS esas conversaciones, en UNA consulta. */
     salientes: (conversationIds: string[]) => Promise<Map<string, SalienteLigero[]>>;
+    /**
+     * De estas conversaciones, las que ALGUNA VEZ mandaron un comprobante o un pago (cualquier entrante imagen o
+     * documento en los últimos 45 días), en UNA consulta. Ante un error, TODAS (no se escribe).
+     */
+    conComprobante: (conversationIds: string[]) => Promise<Set<string>>;
     puedeHablar: (integrationId: string, conversationId: string, waId: string) => Promise<boolean>;
     integracion: (integrationId: string) => Promise<WhatsAppIntegration | null>;
     /** ¿Es un prospecto (desconocido)? Excluye staff, proveedores y contactos personales. Solo se llama a los finalistas. */
@@ -151,6 +156,18 @@ const DEPS: DepsSeguimientoConvocatoria = {
         }
         return mapa;
     },
+    async conComprobante(ids) {
+        const con = new Set<string>();
+        if (!ids.length) return con;
+        const desde = new Date(Date.now() - 45 * 24 * 3600_000).toISOString();
+        const { data, error } = await supabase.from('whatsapp_messages')
+            .select('conversation_id')
+            .in('conversation_id', ids).eq('direction', 'inbound').in('type', ['image', 'document'])
+            .gte('created_at', desde).limit(2000);
+        if (error || !Array.isArray(data)) return new Set(ids);
+        for (const f of data as any[]) con.add(String(f.conversation_id));
+        return con;
+    },
     async puedeHablar(integrationId, conversationId, waId) {
         const [atencion, { conversacionTomada }, { estaDadoDeBaja }] = await Promise.all([
             import('./whatsapp-atencion.service'), import('./whatsapp-tomada.service'), import('./whatsapp-optin.service'),
@@ -199,11 +216,16 @@ export async function runSeguimientoConvocatorias(
         r.candidatas = convs.length;
         if (!convs.length) return r;
         const salientes = await d.salientes(convs.map((c) => c.id));
+        // Una persona que alguna vez mandó un comprobante o un pago no recibe recordatorios de la convocatoria
+        // (…0810 el 2026-12-01). Una sola consulta, solo de las que tocan.
+        const tocan = convs.filter((c) => etapaQueToca(c, salientes.get(c.id) ?? [], ahora).etapa).map((c) => c.id);
+        const conPago = tocan.length ? await d.conComprobante(tocan) : new Set<string>();
         for (const conv of convs) {
             if (r.enviados >= TOPE_POR_CORRIDA) break;
             try {
                 const { etapa } = etapaQueToca(conv, salientes.get(conv.id) ?? [], ahora);
                 if (!etapa) { r.omitidos++; continue; }
+                if (conPago.has(conv.id)) { r.omitidos++; continue; }
                 if (!(await d.puedeHablar(conv.integrationId, conv.id, conv.contactWaId))) { r.omitidos++; continue; }
                 const integ = await d.integracion(conv.integrationId);
                 if (!integ) { r.omitidos++; continue; }
