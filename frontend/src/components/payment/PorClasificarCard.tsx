@@ -28,6 +28,7 @@ import {
 } from '@/components/ui/dialog';
 import { FileText, Inbox, Loader2 } from 'lucide-react';
 import { detalleLegible } from '@/lib/whatsapp/motivosLegibles';
+import { convocatoriaSugerida } from './porClasificarConvocatoria';
 
 export interface FilaPorClasificar {
     id: string;
@@ -218,12 +219,17 @@ function CrearCobroDialog({ schoolId, fila, servicios, onClose, onListo }: {
     schoolId: string; fila: FilaPorClasificar; servicios: ServicioDelCatalogo[];
     onClose: () => void; onListo: () => void | Promise<void>;
 }) {
-    const [servicioId, setServicioId] = useState<string>('');
-    const [opcion, setOpcion] = useState<string>('');
+    // (2026-12-01) «Llegó el pago de convocatoria»: si el detalle dice «coincide con Convocatorias…», arranca con el
+    // ítem de convocatoria, la opción que cuadra con el monto y el prospecto de ese teléfono (todo se puede cambiar).
+    const [sugerida] = useState(() => convocatoriaSugerida(fila, servicios));
+    const [servicioId, setServicioId] = useState<string>(sugerida?.servicioId ?? '');
+    const [opcion, setOpcion] = useState<string>(sugerida?.opcion ?? '');
     // Si el contacto ya tiene ficha de prospecto, la búsqueda arranca con su nombre (se puede cambiar).
     const [q, setQ] = useState(fila.prospecto?.nombre ?? '');
     const [resultados, setResultados] = useState<Dueno[]>([]);
-    const [dueno, setDueno] = useState<Dueno | null>(null);
+    const [dueno, setDueno] = useState<Dueno | null>(() => (sugerida && fila.prospecto
+        ? { tipo: 'lead', id: fila.prospecto.id, nombre: fila.prospecto.nombre, detalle: 'prospecto con este teléfono' }
+        : null));
     const [enviando, setEnviando] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const servicio = servicios.find((s) => s.id === servicioId) ?? null;
@@ -269,6 +275,11 @@ function CrearCobroDialog({ schoolId, fila, servicios, onClose, onListo }: {
                     </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-4">
+                    {sugerida && (
+                        <p className="rounded border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200" data-testid="pc-sugerencia-convocatoria">
+                            El comprobante coincide con una convocatoria: dejé elegidos el servicio{sugerida.opcion ? ', la opción' : ''}{fila.prospecto ? ' y el prospecto de este teléfono' : ''}. Revísalo antes de crear.
+                        </p>
+                    )}
                     <div className="space-y-2">
                         <Label>Servicio</Label>
                         <div className="grid gap-2">

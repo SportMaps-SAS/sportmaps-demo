@@ -20,6 +20,7 @@
 import { supabase } from '../config/supabase';
 import { MOTIVO, type Motivo } from './motivos-de-cobro';
 import { esMigracionPendiente } from './ventas-servicios.service';
+import { sinServiciosSoloDeLaEscuela } from './servicio-solo-escuela';
 import { categoriaDelCobro } from './tipo-de-cobro';
 import { buildVerdictContext } from './receipt-context.service';
 import { normalizeDestination, classifyDestinationMatch } from './receipt-verdict';
@@ -643,7 +644,8 @@ export async function itemsDeServicio(schoolId: string): Promise<ItemDeServicio[
         if (error && esMigracionPendiente(error)) ({ data, error } = await leer(COLUMNAS_SERVICIO_M2));
         if (error && esMigracionPendiente(error)) ({ data, error } = await leer(COLUMNAS_SERVICIO));
         if (error || !Array.isArray(data)) return [];
-        return data as unknown as ItemDeServicio[];
+        // Los ítems solo de la escuela (convocatorias) no se cotizan ni se reconocen por el monto (servicio-solo-escuela).
+        return sinServiciosSoloDeLaEscuela(data as unknown as ItemDeServicio[]);
     } catch {
         return [];
     }

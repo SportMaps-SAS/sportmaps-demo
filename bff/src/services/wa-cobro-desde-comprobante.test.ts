@@ -293,6 +293,21 @@ describe('lecturas y la RPC', () => {
         expect(familia).toEqual([{ motivo: 'inscripcion', monto: 310000, fuente: 'registration_fee', fuenteId: 'plan-1', etiqueta: 'Inscripción' }]);
     });
 
+    it('convocatorias (solo de la escuela): no entran a los precios; $145.000 de una familia no se cruza con ellas', async () => {
+        const op = (clave: string, precio: number) => ({ clave, etiqueta: clave, precio, solo_escuela: true });
+        h.state.tablas = {
+            school_tournament_items: [
+                { id: 'conv-suba', school_id: 's1', active: true, event_id: null, name: 'Convocatoria Sede Suba', kind: 'otro', price: 145000,
+                    ends_at: '2099-01-31T00:00:00Z', opciones: [op('pago_completo', 145000), op('cyber_lunes', 130500)] },
+                { id: 'it-1', school_id: 's1', active: true, event_id: null, name: 'Clínica', kind: 'clase_extra', price: 300000, starts_at: '2099-11-21T13:00:00Z' },
+            ],
+        };
+        const precios = await preciosDeMotivos('s1', { childId: 'c1' });
+        expect(precios.map((p) => p.fuenteId)).toEqual(['it-1']);
+        expect(motivoPorMonto(145000, precios)).toEqual({ tipo: 'ninguno' });
+        expect(motivoPorMonto(130500, precios)).toEqual({ tipo: 'ninguno' });
+    });
+
     it('inscripción: si los planes tienen valores distintos y el deportista no tiene plan, no se adivina', async () => {
         h.state.tablas.offering_plans = [
             { id: 'p1', school_id: 's1', is_active: true, registration_fee: 310000 },

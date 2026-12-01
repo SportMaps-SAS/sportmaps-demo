@@ -120,12 +120,12 @@ export function pagosPorValidarActivo(env: NodeJS.ProcessEnv = process.env): boo
 // ─── Tipo de cobro (espejo de frontend/src/lib/tipoDeCobro.ts) ───────────────
 
 export type ClaveTipo =
-    | 'mensualidad' | 'inscripcion' | 'clase_prueba' | 'clinica' | 'clase_extra' | 'torneo'
+    | 'mensualidad' | 'inscripcion' | 'clase_prueba' | 'convocatoria' | 'clinica' | 'clase_extra' | 'torneo'
     | 'vacacional' | 'articulos' | 'seguro' | 'viaje' | 'excedente' | 'reserva' | 'otro';
 
 /** Orden del filtro de Gestión de pagos: lo de todos los meses primero, «Otro» al final. */
 export const ORDEN_TIPOS: readonly ClaveTipo[] = [
-    'mensualidad', 'inscripcion', 'clase_prueba', 'clinica', 'clase_extra', 'torneo',
+    'mensualidad', 'inscripcion', 'clase_prueba', 'convocatoria', 'clinica', 'clase_extra', 'torneo',
     'vacacional', 'articulos', 'seguro', 'viaje', 'excedente', 'reserva', 'otro',
 ];
 
@@ -134,6 +134,7 @@ export const ETIQUETA_TIPO: Record<ClaveTipo, string> = {
     mensualidad: 'Mensualidad',
     inscripcion: 'Inscripción / Matrícula',
     clase_prueba: 'Clase de prueba',
+    convocatoria: 'Convocatoria',
     clinica: 'Clínica',
     clase_extra: 'Clase extra',
     torneo: 'Torneo',
@@ -148,7 +149,7 @@ export const ETIQUETA_TIPO: Record<ClaveTipo, string> = {
 
 /** Etiqueta del desglose = la del filtro (`etiquetaDeFiltro`): la cortesía comparte clave con la clase de prueba. */
 export const etiquetaDeDesglose = (clave: ClaveTipo): string =>
-    clave === 'clase_prueba' ? 'Clase de prueba / cortesía' : ETIQUETA_TIPO[clave];
+    clave === 'clase_prueba' ? 'Clase de prueba / cortesía' : clave === 'convocatoria' ? 'Convocatorias' : ETIQUETA_TIPO[clave];
 
 const normalizar = (s: string): string =>
     s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -179,6 +180,8 @@ export function tipoDeCobro(p: { payment_category?: string | null; concept?: str
         if (cat === 'clase_extra') return nombraClinica(texto) ? 'clinica' : 'clase_extra';
         return esMotivo(cat) ? cat : 'otro';
     }
+    // (2026-12-01) Pago de convocatoria: cobro 'otro' del ítem «Convocatoria …» (igual que el frontend).
+    if (/^convocatorias?\b/.test(texto)) return 'convocatoria';
     const porConcepto = claveDesdeConcepto(texto);
     if (porConcepto) return porConcepto;
     const vieja = categoriaDeCobro(cat, p.concept ?? null);
