@@ -604,6 +604,12 @@ export function initMaintenanceJobs() {
             if (r.enviados || r.fallidos) {
                 console.log(`[CRON] WhatsApp: seguimiento 20 h — ${r.enviados} enviado(s), ${r.fallidos} con error.`);
             }
+            // (2026-12-01) Y a quien recibió la convocatoria y no contestó (2 h y 20 h, horario de la Ley 2300).
+            const { runSeguimientoConvocatorias } = await import('../services/whatsapp-convocatoria-seguimiento.service');
+            const c = await runSeguimientoConvocatorias();
+            if (c.enviados || c.fallidos) {
+                console.log(`[CRON] WhatsApp: seguimiento de convocatorias — ${c.enviados} enviado(s), ${c.fallidos} con error.`);
+            }
         } catch (err: any) {
             Sentry.captureException(err);
             console.error('[CRON] Error en el seguimiento de 20 h de prospectos:', err?.message || err);

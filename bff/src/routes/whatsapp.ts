@@ -773,19 +773,32 @@ async function handleBotTurn(
             // y el último contesta con TODO lo que se dijo. Un botón no espera (es una elección explícita).
             const atender = async (): Promise<void> => {
                 let resultado: string = 'absorbido';
-                const turno = await correrTurnoAgrupado({
-                    conversationId, waMessageId: msg.waMessageId, inmediato: Boolean(msg.botonId), log: req.log as any,
-                    correr: async () => {
-                        // `botonId`: los botones de la clase de cortesía (sm_cc_*) se deciden por id.
-                        const rafaga = msg.botonId ? null : await rafagaDelDesconocido(conversationId, msg.textBody, msg.waMessageId);
-                        resultado = await atenderDesconocido(integration, conversationId, msg.contactWaId, msg.textBody,
-                            msg.botonId ?? null, rafaga)
-                            .catch((err) => {
-                                req.log?.error({ err: err?.message || err, conversationId }, 'WhatsApp: atenderDesconocido falló');
-                                return 'error' as const;
-                            });
-                    },
+                // (2026-12-01, auditoría del caso 16) Anotado en la base mientras espera la ráfaga y corre: si el BFF se
+                // reinicia en esa espera, el barrido (`whatsapp-turnos-pendientes`) relanza el turno del desconocido
+                // por su puerta. Antes solo las familias se anotaban y el mensaje del desconocido quedaba sin contestar.
+                await anotarTurno({
+                    waMessageId: msg.waMessageId, conversationId, integrationId: integration.id,
+                    contactWaId: msg.contactWaId, texto: msg.textBody ?? null, optedOut: false,
+                    botonId: msg.botonId ?? null, origen: 'texto',
                 });
+                let turno: Awaited<ReturnType<typeof correrTurnoAgrupado>>;
+                try {
+                    turno = await correrTurnoAgrupado({
+                        conversationId, waMessageId: msg.waMessageId, inmediato: Boolean(msg.botonId), log: req.log as any,
+                        correr: async () => {
+                            // `botonId`: los botones de la clase de cortesía (sm_cc_*) se deciden por id.
+                            const rafaga = msg.botonId ? null : await rafagaDelDesconocido(conversationId, msg.textBody, msg.waMessageId);
+                            resultado = await atenderDesconocido(integration, conversationId, msg.contactWaId, msg.textBody,
+                                msg.botonId ?? null, rafaga)
+                                .catch((err) => {
+                                    req.log?.error({ err: err?.message || err, conversationId }, 'WhatsApp: atenderDesconocido falló');
+                                    return 'error' as const;
+                                });
+                        },
+                    });
+                } finally {
+                    await soltarTurno(msg.waMessageId);
+                }
                 req.log?.info({ conversationId, resultado, turno }, 'WhatsApp: desconocido');
                 if (turno !== 'corrido') return;
                 // Salvaguarda (apagada por defecto, por escuela): un turno mudo ante un mensaje con intención avisa a la escuela.

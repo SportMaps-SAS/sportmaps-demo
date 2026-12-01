@@ -67,7 +67,7 @@ import {
 } from './whatsapp-desconocido-reglas';
 import {
     FLUJO_PUERTA, atenderTurnoPuerta, iniciarPuerta, esBotonPuerta, PASO_PUERTA_MENU, BOTON_PUERTA,
-    iniciarConvocatoria, continuarConvocatoriaConTexto, pasarConvocatoriaALaPersona, continuarConElOtroDeportista,
+    iniciarConvocatoria, recordarConvocatoria, continuarConvocatoriaConTexto, pasarConvocatoriaALaPersona, continuarConElOtroDeportista,
     PASO_PUERTA_OFERTA, PASO_PUERTA_OFERTA_LISTA, type CtxPuerta, type EstadoPuerta,
 } from './whatsapp-puerta-desconocido';
 import {
@@ -113,7 +113,7 @@ import {
 import {
     estadoDeOfertas, estadoCerrado, reglasDeOfertasParaIa, textoOfertasParaIa, datosDeRespuesta, detectarGenero,
     fechaLegible as fechaDeOferta, sumarDias as sumarDiasOferta, type EstadoOfertas, type OfertaBot,
-    datosDeTextoLibre, sedesDeOfertas, variosDeportistas, resumenDeValores, bloqueComoPagar, bloqueQueIncluye, anioDeLosMensajes, ofertaPorAnio, type DatosOferta,
+    datosDeTextoLibre, sedesDeOfertas, variosDeportistas, resumenDeValores, bloqueComoPagar, CIERRE_COMO_PAGAR, bloqueQueIncluye, anioDeLosMensajes, ofertaPorAnio, type DatosOferta,
 } from './bot-ofertas.service';
 import { preguntaGrupoPorEdad, rangosDeEscuela, elegirGrupo, elegirGrupoEmbudo, textoGrupoParaEdad, tituloGrupo } from './grupos-por-edad.service';
 import {
@@ -2708,7 +2708,7 @@ async function handleIdentification(
         }
         const saludoEmbudo = await saludoDePresentacion(conversationId, await nombreDeEscuela(integration.school_id));
         if (await iniciarEmbudoEnBot(integration, conversationId, contactWaId,
-            { saludo: saludoEmbudo, step: PASO_DESCONOCIDO_ESCOLAR })) {
+            { saludo: saludoEmbudo, step: PASO_DESCONOCIDO_ESCOLAR, texto: todo })) {
             return 'resuelto';
         }
     }
@@ -2829,6 +2829,21 @@ export async function iniciarConvocatoriaDeCampana(
         return await iniciarConvocatoria(ctxPuerta(integration, conversationId, contactWaId), {}, { ofertas: of });
     } catch (e: any) {
         console.warn('[whatsapp-bot] no se pudo arrancar la convocatoria de la campaña', { conversationId, err: e?.message });
+        return false;
+    }
+}
+
+/**
+ * (2026-12-01) El recordatorio de ~2 h / ~20 h a quien recibió la convocatoria y no contestó
+ * (`whatsapp-convocatoria-seguimiento.service`). false = no aplica (estado o convocatoria ya no vigentes) o falló.
+ */
+export async function enviarRecordatorioDeConvocatoria(
+    integration: WhatsAppIntegration, conversationId: string, contactWaId: string, etapa: '2h' | '20h',
+): Promise<boolean> {
+    try {
+        return await recordarConvocatoria(ctxPuerta(integration, conversationId, contactWaId), etapa);
+    } catch (e: any) {
+        console.warn('[whatsapp-bot] no se pudo enviar el recordatorio de la convocatoria', { conversationId, err: e?.message });
         return false;
     }
 }
@@ -2989,6 +3004,15 @@ function ctxEmbudo(integration: WhatsAppIntegration, conversationId: string, con
         // Sin clase de prueba hoy, el embudo no manda nada: el encabezado lo dice («Por ahora no tenemos…»).
         pidioConvocatoria: async () => (await mensajesRecientes(conversationId))
             .some((m: any) => m.direction === 'inbound' && preguntaPorConvocatoria(m.text_body ?? '')),
+        // (2026-12-01, flujo único) El botón de sede de una bienvenida vieja: con ofertas vigentes, la convocatoria corta.
+        convocatoriaEnVezDeLasPreguntas: async (prefill) => {
+            const of = await ofertasDeLaEscuela(schoolId);
+            if (!of.preguntasOfertas || !of.ofertas.length) return false;
+            const entrantes = (await mensajesRecientes(conversationId))
+                .filter((m: any) => m.direction === 'inbound').map((m: any) => m.text_body);
+            if (pidioClaseOVacacional(entrantes)) return false;
+            return iniciarConvocatoria(ctxPuerta(integration, conversationId, contactWaId), prefill, { encabezado: '', ofertas: of });
+        },
         iniciarOfertas: async (prefill) => {
             const of = await ofertasDeLaEscuela(schoolId);
             // (2026-12-01) «Por ahora no tenemos clases de prueba…» solo a quien la PIDIÓ (antes abría el mensaje final
@@ -3026,10 +3050,53 @@ export function avisaSinClaseDePrueba(claseDisponible: boolean, pidioLaClase: bo
 /** Días hacia atrás en los que un mensaje de una persona del club hace del contacto alguien «con historia». */
 export const DIAS_HISTORIA_CON_LA_ESCUELA = 30;
 
-/** Primer mensaje del embudo. false = la escuela no lo tiene o falló (sigue lo de siempre). Nunca lanza. */
+/**
+ * (2026-12-01, flujo único) ¿Pidió la clase de prueba o el vacacional, por escrito? Esos caminos se respetan: no
+ * se le desvía a la convocatoria. Pura.
+ */
+const PIDE_MENSUALIDAD = /\b(mensualidad(es)?|clases? regulares?|academia regular)\b/; // sobre texto normalizado
+export function pidioClaseOVacacional(textos: ReadonlyArray<string | null | undefined>): boolean {
+    return textos.some((t) => !!t && (pideClaseDeCortesia(t) || /\bvacacional(es)?\b/i.test(t)));
+}
+
+/**
+ * (2026-12-01, flujo único; embudo de convocatorias: 244 personas, 7 comprobantes, 4 pagos) Con ofertas vigentes
+ * Y preguntas de ofertas (`preguntasOfertas`), TODA persona nueva —el texto del anuncio, «Hola», una pregunta suelta,
+ * un botón de sede— entra a la convocatoria guiada corta (género → año → trayectoria → la convocatoria que le
+ * aplica) y NO a las 5 preguntas del embudo viejo (67 no las contestaron). Los datos que faltan (nombre completo,
+ * fecha de nacimiento) se piden DESPUÉS, cuando elige [Quiero inscribirme]. Se respeta a quien pidió la clase de
+ * prueba o el vacacional. Sin ofertas vigentes o sin preguntas: false, y todo sigue como antes. Nunca lanza.
+ */
+export async function convocatoriaEnVezDelEmbudo(
+    integration: WhatsAppIntegration, conversationId: string, contactWaId: string,
+    opciones: { saludo?: string; step?: string; texto?: string | null },
+): Promise<boolean> {
+    try {
+        const of = await ofertasDeLaEscuela(integration.school_id);
+        if (!of.preguntasOfertas || !of.ofertas.length) return false;
+        const entrantes = (await mensajesRecientes(conversationId))
+            .filter((m) => m.direction === 'inbound').map((m) => m.text_body);
+        const textos = [opciones.texto, ...entrantes];
+        if (pidioClaseOVacacional(textos)) return false;
+        // La academia regular y la mensualidad no son la convocatoria: siguen su camino (como `conservarEmbudo`).
+        if (textos.some((t) => !!t && (pideAcademiaRegular(t) || PIDE_MENSUALIDAD.test(normalizarFrase(t))))) return false;
+        return await preguntarParaOfertasEnBot(integration, conversationId, contactWaId, {
+            ofertas: of, encabezado: (opciones.saludo ?? '').trim(), step: opciones.step ?? PASO_DESCONOCIDO_ESCOLAR,
+            texto: opciones.texto ?? null, contexto: { intencion: 'ofertas_flujo_unico' },
+        });
+    } catch (e: any) {
+        console.warn('[whatsapp-bot] no se pudo entrar a la convocatoria en vez del embudo', { conversationId, err: e?.message });
+        return false;
+    }
+}
+
+/**
+ * Primer mensaje del embudo. false = la escuela no lo tiene o falló (sigue lo de siempre). Nunca lanza.
+ * `conservarEmbudo`: quien llama ya sabe que pidió ESO (anuncio de la clase, pago de mensualidad): no se desvía.
+ */
 async function iniciarEmbudoEnBot(
     integration: WhatsAppIntegration, conversationId: string, contactWaId: string,
-    opciones: { saludo?: string; step?: string },
+    opciones: { saludo?: string; step?: string; texto?: string | null; conservarEmbudo?: boolean },
 ): Promise<boolean> {
     try {
         // (2026-12-01, caso Nasser de ProNet) Un contacto con HISTORIA con la escuela (una persona del club le escribió en
@@ -3041,7 +3108,11 @@ async function iniciarEmbudoEnBot(
             await abrirEnBuzon(integration, conversationId, contactWaId);
             return false;
         }
-        return await iniciarEmbudo(ctxEmbudo(integration, conversationId, contactWaId), opciones);
+        // (2026-12-01, flujo único) Con ofertas vigentes, la convocatoria corta en vez de las 5 preguntas.
+        if (!opciones.conservarEmbudo && embudoActivo(await ajustesDeLaEscuela(integration.school_id))
+            && await convocatoriaEnVezDelEmbudo(integration, conversationId, contactWaId, opciones)) return true;
+        return await iniciarEmbudo(ctxEmbudo(integration, conversationId, contactWaId),
+            { saludo: opciones.saludo, step: opciones.step });
     } catch (e: any) {
         console.warn('[whatsapp-bot] no se pudo iniciar el embudo del interesado', { conversationId, err: e?.message });
         return false;
@@ -3095,7 +3166,7 @@ function ctxAnuncio(
             { step: PASO_DESCONOCIDO_ESCOLAR, intencion: 'anuncio', ...contexto }, botones?.length ? { botones } : undefined),
         avisarEscuela: (detalle) => abrirEnBuzon(integration, conversationId, contactWaId, { motivo: 'puerta_otro', detalle }),
         iniciarEmbudo: async () => iniciarEmbudoEnBot(integration, conversationId, contactWaId,
-            { saludo: await saludo(), step: PASO_DESCONOCIDO_ESCOLAR }),
+            { saludo: await saludo(), step: PASO_DESCONOCIDO_ESCOLAR, conservarEmbudo: true }),
         ofrecerFormulario: ({ item, sinCuentas, datosDePagoEnviados }) =>
             mandarFormularioDeServicio(integration, conversationId, contactWaId, item, { sinCuentas, datosDePagoEnviados }),
     };
@@ -4173,7 +4244,7 @@ async function darBienvenidaDeEmbudo(
         if (await yaSeLeContestoEscolar(conversationId)) return false;
         if (!(await reservarPasoUnaVez(conversationId, PASO_DESCONOCIDO_ESCOLAR, 24))) return false;
         const arranco = await iniciarEmbudoEnBot(integration, conversationId, contactWaId,
-            { saludo: await saludoDePresentacion(conversationId, escuela), step: PASO_DESCONOCIDO_ESCOLAR });
+            { saludo: await saludoDePresentacion(conversationId, escuela), step: PASO_DESCONOCIDO_ESCOLAR, texto: text });
         if (arranco) await pedirConsentimientoDeSeguimiento(integration, conversationId, contactWaId, escuela);
         return arranco;
     } catch (err) {
@@ -4223,7 +4294,7 @@ async function aclararPagoDeMensualidad(
             if (!estado && via !== 'embudo') {
                 const saludo = await saludoDePresentacion(conversationId, await nombreDeEscuela(schoolId));
                 if (await iniciarEmbudoEnBot(integration, conversationId, contactWaId,
-                    { saludo, step: PASO_DESCONOCIDO_ESCOLAR })) {
+                    { saludo, step: PASO_DESCONOCIDO_ESCOLAR, conservarEmbudo: true })) {
                     return 'pago_mensualidad_inscribirme';
                 }
             }
@@ -5608,11 +5679,11 @@ async function atenderDesconocidoEnEscuela(
     if (embudoActivo(ajustesEscuela) && !botonId && preguntaConcreta(rafaga || text)
         && await responderProspectoConIa(integration, conversationId, contactWaId, (rafaga || text).trim(),
             await mensajesRecientes(conversationId), ajustesEscuela)) {
-        await iniciarEmbudoEnBot(integration, conversationId, contactWaId, { saludo: '', step: PASO_DESCONOCIDO_ESCOLAR });
+        await iniciarEmbudoEnBot(integration, conversationId, contactWaId, { saludo: '', step: PASO_DESCONOCIDO_ESCOLAR, texto: rafaga || text });
         return contestar('prospecto_ia');
     }
     if (embudoActivo(ajustesEscuela) && await iniciarEmbudoEnBot(integration, conversationId, contactWaId,
-        { saludo, step: PASO_DESCONOCIDO_ESCOLAR })) {
+        { saludo, step: PASO_DESCONOCIDO_ESCOLAR, texto: rafaga || text })) {
         return contestar('embudo');
     }
 
@@ -6285,7 +6356,7 @@ export function respuestaDeDineroDesdeDatos(
             const todos = [...new Set(d.ofertas.ofertas.filter((o) => o.requierePago).map((o) => bloqueComoPagar(o)))];
             bloque = todos.length === 1 ? todos[0] : null;
         }
-        if (bloque) partes.push(`${bloque}\n\nCuando pagues, mándame por aquí la foto del comprobante y la escuela lo revisa 🙌`);
+        if (bloque) partes.push(`${bloque}\n\n${CIERRE_COMO_PAGAR}`);
     }
     return partes.length ? partes.join('\n\n') : null;
 }

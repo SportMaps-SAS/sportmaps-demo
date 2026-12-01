@@ -345,6 +345,12 @@ export interface CtxEmbudo {
      */
     iniciarOfertas?: (prefill: Partial<DatosOferta>) => Promise<boolean>;
     /**
+     * (2026-12-01, flujo único) Quien toca una sede de una bienvenida vieja con ofertas vigentes entra a la convocatoria
+     * corta (con la sede ya elegida), no a las 5 preguntas. false = no aplica (sin ofertas o pidió la clase): sigue el
+     * embudo. Lo cablea el bot; sin él, como antes.
+     */
+    convocatoriaEnVezDeLasPreguntas?: (prefill: Partial<DatosOferta>) => Promise<boolean>;
+    /**
      * (Monster 2026-11-26) ¿La persona pidió una CONVOCATORIA en esta conversación? Con convocatorias guiadas vigentes,
      * el embudo termina en ellas aunque hoy haya clase de prueba: a quien pide una convocatoria no se le agenda (ni se
      * le cobra) una clase de prueba. Sin él, como antes.
@@ -1065,6 +1071,12 @@ async function elegirSede(ctx: CtxEmbudo, aj: AjustesWhatsAppEscuela, branchId: 
         ...datos, branchId: boton?.branchId ?? null, sedeTitulo: boton?.titulo ?? null,
         i: 0, respuestas: datos.respuestas ?? {}, intentos: 0,
     };
+    // (2026-12-01, flujo único) Aún sin respuestas y con ofertas vigentes: la convocatoria corta con su sede.
+    if (ctx.convocatoriaEnVezDeLasPreguntas && !Object.keys(d.respuestas ?? {}).length) {
+        const of = await ofertasDe(ctx);
+        if (of?.preguntasOfertas && of.ofertas.length
+            && await seguro(() => ctx.convocatoriaEnVezDeLasPreguntas!(prefillDeOfertas(d, preguntas, of, hoyDe(ctx))))) return true;
+    }
     const siguiente = siguientePendiente(preguntas, d.respuestas!, 0);
     const encabezado = [boton ? `¡Genial, ${boton.titulo}! 🙌` : '', introPreguntas(preguntas)].filter(Boolean).join('\n');
     if (siguiente == null) return terminarPreguntas(ctx, aj, d, encabezado);
