@@ -153,4 +153,23 @@ describe('generarPdfConstancia', () => {
         expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
         expect(pdf.length).toBeGreaterThan(2000);
     });
+
+    it('una constancia normal cabe en UNA página, con «Emitido con SportMaps» incluido', async () => {
+        const pdf = await generarPdfConstancia({
+            folio: 'PS-2026-00001',
+            titulo: 'PAZ Y SALVO',
+            cuerpo: 'Club X certifica que Ana Gómez se encuentra a paz y salvo por todo concepto.',
+            fechaEmision: '1 de diciembre de 2026',
+            escuela: 'Club X',
+            color: '#111111',
+            firmaNombre: 'Ana Pérez',
+            firmaCargo: 'Representante legal',
+            pie: 'Documento generado electrónicamente.',
+            verifyUrl: 'https://app.sportmaps.co/cert/00000000-0000-0000-0000-000000000000',
+            marcaSportMaps: true,
+            incluirLineaFecha: false,
+        });
+        const paginas = pdf.toString('latin1').match(/\/Type\s*\/Page[^s]/g) ?? [];
+        expect(paginas).toHaveLength(1);
+    });
 });

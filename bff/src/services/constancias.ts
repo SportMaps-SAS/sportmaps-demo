@@ -348,6 +348,9 @@ export async function generarPdfConstancia(o: ConstanciaPdfInput): Promise<Buffe
             .text(`Folio único: ${o.folio}`, M + 106, doc.y + 6, { width: W - 2 * M - 106 });
 
         // ── Pie ──
+        // El pie y la marca van por debajo del margen inferior (60): sin quitarlo,
+        // PDFKit abre una 2.ª página en blanco solo con «Emitido con SportMaps».
+        doc.page.margins.bottom = 0;
         if (o.pie) {
             doc.fontSize(8).fillColor('#6b7280').font('Helvetica')
                 .text(o.pie, M, pageH - 72, { width: W - 2 * M, align: 'center' });
