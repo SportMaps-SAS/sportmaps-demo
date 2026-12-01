@@ -579,6 +579,21 @@ export function initMaintenanceJobs() {
         }
     });
 
+    // Retoma tras el silencio por la escuela (Monster 2026-12-01): la familia preguntó, el bot calló porque el club
+    // había escrito, y nadie del club contestó en 15 min. Cada 2 min (sale entre los 15 y los 17 min). Solo las
+    // integraciones de WHATSAPP_RETOMA_INTEGRACIONES; sin la env no lee nada. Mismo interruptor: solo prod.
+    cron.schedule('*/2 * * * *', async () => {
+        if (process.env.DISABLE_WHATSAPP_QUEUE_CRON === 'true') return;
+        try {
+            const { revisarRetomasTrasSilencio } = await import('../services/whatsapp-retoma-silencio');
+            const r = await revisarRetomasTrasSilencio();
+            if (r.retomadas) console.log(`[CRON] WhatsApp: ${r.retomadas} conversación(es) retomada(s) tras el silencio.`);
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en la retoma tras el silencio de WhatsApp:', err?.message || err);
+        }
+    });
+
     // Seguimiento de ~20 h al interesado que dejó de escribir (ventana abierta,
     // sin plantilla). Mismo interruptor: solo prod. De 8 a 20 h lo filtra el job.
     cron.schedule('7,22,37,52 * * * *', async () => {

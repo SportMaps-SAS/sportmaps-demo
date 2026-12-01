@@ -15,7 +15,8 @@
 import {
     atenderRespuestaDeReferido, preguntarPorReferido, responderPreguntaDeReferidos, type CtxReferidos,
 } from './whatsapp-referidos-bot';
-import { equipoEstaAtendiendo } from './whatsapp-silencio-conversacion';
+import { equipoEstaAtendiendo, leerFilasDeDialogo } from './whatsapp-silencio-conversacion';
+import { retomaEnCurso, clubSigueEnLaCharla } from './whatsapp-retoma-silencio';
 import {
     atenderAdjuntoDeSoporte, atenderRespuestaDeSoporte, type AdjuntoEntrante, type CtxSoportes,
 } from './whatsapp-soportes-bot';
@@ -67,7 +68,14 @@ export async function atenderOleada1Desconocido(
     io: IoDelBot,
 ): Promise<ResultadoOleada1Desconocido | null> {
     // 1. El equipo ya está en diálogo con esta persona (72 h): el bot no le habla.
-    if (await equipoEstaAtendiendo(t.conversationId)) return 'escuela_atendiendo';
+    //    En el turno de una retoma (whatsapp-retoma-silencio) solo cuenta si el club escribió después del
+    //    entrante o en los últimos minutos; sin poder leer, callar.
+    if (await equipoEstaAtendiendo(t.conversationId)) {
+        const retoma = retomaEnCurso();
+        if (!retoma) return 'escuela_atendiendo';
+        const filas = await leerFilasDeDialogo(t.conversationId);
+        if (!filas || clubSigueEnLaCharla(filas, retoma)) return 'escuela_atendiendo';
+    }
     const ctx = ctxReferidos(t, io);
     // 2. Respuesta a «¿Te refirió alguien del club?».
     if (await atenderRespuestaDeReferido(ctx, t.text, t.recientes, undefined, t.botonId)) return 'referido';
