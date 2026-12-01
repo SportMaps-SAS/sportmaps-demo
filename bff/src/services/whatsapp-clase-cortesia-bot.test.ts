@@ -37,6 +37,8 @@ const h = vi.hoisted(() => {
         botEncendido: vi.fn(),
         chatWithTools: vi.fn(),
         sendToUser: vi.fn(),
+        /** (2026-11-30, A1) Con texto, el modelo del prospecto «contesta» eso: así una regresión que lo llame se VE. */
+        iaFija: null as string | null,
     };
 });
 
@@ -71,7 +73,16 @@ vi.mock('./whatsapp-horario.service', () => ({
 }));
 vi.mock('./push.service', () => ({ sendToUser: h.sendToUser }));
 vi.mock('./whatsapp-medios-de-pago.service', () => ({ mediosDePago: vi.fn() }));
-vi.mock('./whatsapp-info-escuela.service', () => ({ infoDeEscuela: vi.fn(), fallbackInfoEscuela: vi.fn() }));
+// (2026-11-30, A1) `infoDeEscuela: vi.fn()` devolvía undefined y `.catch` reventaba DENTRO del try de la respuesta del
+// modelo: el error se tragaba y el test de Dynasty pasaba por accidente. Ahora resuelve null como la base sin ficha.
+vi.mock('./whatsapp-info-escuela.service', () => ({
+    infoDeEscuela: vi.fn(async () => null), fallbackInfoEscuela: vi.fn(() => null),
+    horariosDelDia: vi.fn(async () => null), textoHorarioDeHoy: vi.fn(() => ''),
+}));
+vi.mock('./whatsapp-prospecto-ia.service', async () => {
+    const real: any = await vi.importActual('./whatsapp-prospecto-ia.service');
+    return { ...real, redactarRespuestaDeProspecto: async (...a: any[]) => h.iaFija ?? real.redactarRespuestaDeProspecto(...a) };
+});
 vi.mock('./whatsapp-respuesta-de-cobro.service', () => ({ resolverRespuestaDeCobro: vi.fn(async () => false) }));
 vi.mock('../utils/emailClient', () => ({ emailClient: { send: vi.fn() } }));
 vi.mock('./avisos-correo.service', () => ({
@@ -145,6 +156,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     h.state.inserts = [];
     h.state.rpcCalls = [];
+    h.iaFija = null;
 });
 
 describe('desconocido (prospecto) pregunta por la clase de cortesía', () => {
@@ -304,6 +316,7 @@ describe('auditoría Dynasty 2026-10-07: correo en la ráfaga y saludo con el no
         _limpiarCacheVocativos();
         base();
         conEquipo();
+        h.iaFija = 'RESPUESTA_IA';   // (A1) si algo los manda al modelo, se ve como borrador
         for (const t of ['noooo', 'De comida', 'No puedo pasar!', 'como estas??', 'Profe no tienen respuesta aún si se arranca este fin de semana']) {
             await runBotTurn(INTEGRATION, `conv-ch-${t.length}`, '573209998877', t, `wamid.ch-${t.length}`);
         }
@@ -331,6 +344,7 @@ describe('auditoría Dynasty 2026-10-07: correo en la ráfaga y saludo con el no
         _limpiarCacheVocativos();
         base();
         conEquipo();
+        h.iaFija = 'RESPUESTA_IA';   // (A1) nunca al modelo: sigue siendo el pedido del correo
         await runBotTurn(INTEGRATION, 'conv-c', '573209998877', 'mile voy tenemos entreno?', 'wamid.c1');
         expect(borradores().map((b) => b.row.tool_context?.step)).toEqual(['ask_email']);
     });
@@ -559,11 +573,26 @@ describe('convocatoria guiada con botones para el desconocido (Monster 2026-11-2
     /** Lo que el bot fue dejando (tool_context de cada borrador): el último es el estado del flujo. */
     let historial: any[] = [];
     let n = 0;
-    function montar(op: { preguntas?: boolean; bloqueo?: boolean; embudo?: boolean } = {}) {
+    function montar(op: { preguntas?: boolean; bloqueo?: boolean; embudo?: boolean; adjunto?: boolean } = {}) {
         const ultimo = historial.at(-1) ?? null;
         base({ franjas: FRANJAS, ultimoSaliente: ultimo, pasos: historial.map((c) => c?.step) });
         const previo = h.state.resolve;
         h.state.resolve = (table, ops) => {
+            // (2026-11-30) Los salientes de 7 días (`convocatoriaEnCursoDe`): el historial, el más nuevo primero.
+            if (table === 'whatsapp_messages' && ops.some(([m, a]) => m === 'select' && String(a[0]).startsWith('direction, type, payload'))) {
+                const t0 = Date.now() - 60_000;
+                return { data: [...historial].reverse().map((p, i) => ({
+                    direction: 'outbound', type: 'text', payload: p, ai_generated: true, created_at: new Date(t0 - i * 1000).toISOString(),
+                })), error: null };
+            }
+            // La foto del comprobante en la ráfaga (llegó después de la última respuesta del bot).
+            if (op.adjunto && table === 'whatsapp_messages' && ops.some(([m, a]) => m === 'select' && String(a[0]).startsWith('wa_message_id, direction'))) {
+                return { data: [
+                    { wa_message_id: 'wamid.img', direction: 'inbound', type: 'image', text_body: null, payload: {}, created_at: new Date().toISOString() },
+                    { wa_message_id: 'wamid.out', direction: 'outbound', type: 'text', text_body: 'x', payload: historial.at(-1) ?? {}, ai_generated: true,
+                        created_at: new Date(Date.now() - 60_000).toISOString() },
+                ], error: null };
+            }
             if (table === 'bot_oferta_bloqueos') return { data: op.bloqueo ? [BLOQUEO] : [], error: null };
             if (table === 'bot_ofertas') return { data: OFERTAS, error: null };
             if (table === 'bot_oferta_sesiones') return { data: SESIONES, error: null };
@@ -634,6 +663,9 @@ describe('convocatoria guiada con botones para el desconocido (Monster 2026-11-2
         r = await turno('Quiero inscribirme', 'of_inscribirme');
         expect(r.at(-1).proposed_text).toContain('*nombre completo* del deportista');
         r = await turno('Sofía Gómez Uribe');
+        // (Auditoría 2) Solo con el Sí a «¿El deportista se llama…?» se inscribe.
+        expect(r.at(-1).proposed_text).toContain('¿El deportista se llama *Sofía Gómez Uribe*?');
+        r = await turno('Sí', 'of_n_si');
         // (2026-11-26) Sin elegir fecha: la inscripción es a TODAS las fechas de la convocatoria, en orden.
         const fin = r.at(-1);
         expect(fin.proposed_text).toContain('*Fechas:*');
@@ -649,6 +681,9 @@ describe('convocatoria guiada con botones para el desconocido (Monster 2026-11-2
         let r = await turno('Hola, ¿cuándo son las convocatorias masculinas?');
         expect(r[0].tool_context.datos_puerta).toMatchObject({ ultimoPaso: 'anio', oferta: { genero: 'masculino' } });
         r = await turno('2008 o antes', 'of_a_x_2008');
+        // (2026-11-30) El botón abierto pide el año exacto (fuera de 4–50 no hay convocatoria).
+        expect(r.at(-1).proposed_text).toContain('exactamente');
+        r = await turno('1998');
         expect(titulosDe(r.at(-1))).toEqual(['Sí', 'No']);
         r = await turno('Sí', 'of_t_si');
         expect(r.at(-1).proposed_text).toContain('en qué clubes o torneos');
@@ -660,6 +695,8 @@ describe('convocatoria guiada con botones para el desconocido (Monster 2026-11-2
         expect(todo).not.toMatch(/sede Suba|sede norte/);
         await turno('Quiero inscribirme', 'of_inscribirme');
         r = await turno('Juan Pérez');
+        expect(r.at(-1).proposed_text).toContain('¿El deportista se llama *Juan Pérez*?');
+        r = await turno('Sí', 'of_n_si');
         expect(r.at(-1).proposed_text).toContain('*Fechas:*');
         expect(r.at(-1).proposed_text).toContain('Valor: *$50.000*. La escuela te indica cómo pagar.');
     });
@@ -698,6 +735,44 @@ describe('convocatoria guiada con botones para el desconocido (Monster 2026-11-2
         expect(r[0].proposed_text).toContain('¿La convocatoria es para *femenino* o *masculino*?');
         expect(r[0].proposed_text).not.toMatch(/Sub-15|gratis/);
         expect(r[0].tool_context).toMatchObject({ paso_puerta: 'oferta', step: 'desconocido_tema_escolar' });
+    });
+
+    it('C2 · «Listo ya pagué» con la foto en la ráfaga después de otra respuesta: NUNCA se inscribe como nombre', async () => {
+        await turno('Hola, ¿cuándo son las convocatorias?');
+        await turno('Femenino', 'of_g_femenino');
+        let r = await turno('2013 a 2014', 'of_a_2013_2014');
+        await turno('Sede Suba', idPorTitulo(r.at(-1), 'Sede Suba'));
+        r = await turno('Quiero inscribirme', 'of_inscribirme');
+        expect(r.at(-1).proposed_text).toContain('*nombre completo* del deportista');
+        historial.push({ step: 'prospecto_ia' });   // el bot contestó otra cosa después de pedir el nombre
+        r = await turno('Listo ya pagué', null, { adjunto: true });
+        const todo = r.map((b) => b.proposed_text).join('\n');
+        expect(todo).not.toMatch(/Listo Ya Pagu|¡Listo! ✅|inscripción de/);
+        expect(todo).not.toMatch(/aprobad|confirmad/i);
+    });
+
+    it('C2 · «Mañana te confirmo» después de otra respuesta no es el nombre del deportista', async () => {
+        await turno('Hola, ¿cuándo son las convocatorias?');
+        await turno('Femenino', 'of_g_femenino');
+        let r = await turno('2013 a 2014', 'of_a_2013_2014');
+        await turno('Sede Suba', idPorTitulo(r.at(-1), 'Sede Suba'));
+        await turno('Quiero inscribirme', 'of_inscribirme');
+        historial.push({ step: 'prospecto_ia' });
+        r = await turno('Mañana te confirmo');
+        expect(r.map((b) => b.proposed_text).join('\n')).not.toMatch(/Mañana Te Confirmo|¡Listo! ✅/);
+    });
+
+    it('A1 · con ofertas vigentes, «Profe no tienen respuesta…» / «tenemos entreno?» no van al modelo; «¿tienen natación?» sí', async () => {
+        _limpiarCacheVocativos();
+        h.iaFija = 'RESPUESTA_IA';
+        for (const t of ['Profe no tienen respuesta aún si se arranca este fin de semana', 'voy tenemos entreno?']) {
+            historial = [];
+            const r = await turno(t);
+            expect(r.map((b) => b.proposed_text)).not.toContain('RESPUESTA_IA');
+        }
+        historial = [];
+        const r = await turno('Buenas tardes, ¿tienen natación?');
+        expect(r.map((b) => b.proposed_text)).toContain('RESPUESTA_IA');
     });
 
     it('regresión: escuela SIN preguntas → las ofertas de una vez, como antes (sin flujo)', async () => {

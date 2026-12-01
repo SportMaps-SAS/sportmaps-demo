@@ -31,7 +31,7 @@ vi.mock('./plataforma-wa.service', () => ({
 
 import {
     CONFIG_COMERCIAL, promoVigente, promptDeLeads, verificarRespuesta, pidePersona, debeAtenderLead, leadsMapiActivo,
-    evaluarTopes, atenderLeadPlataforma, TOPE_POR_DIA, TOPE_POR_HORA, MARCA_ESCALAR, PASO_LEAD, PASO_LEAD_ESCALADO,
+    evaluarTopes, atenderLeadPlataforma, TOPE_POR_DIA, TOPE_POR_HORA, MARCA_ESCALAR, PASO_LEAD, PASO_LEAD_ESCALADO, MARCA_PLANES, textoDePlanes, preguntaPorPlanes,
     type ConfigComercial,
 } from './plataforma-wa-leads.service';
 
@@ -66,9 +66,17 @@ describe('configuración y promo', () => {
 });
 
 describe('verificarRespuesta (guardarraíles)', () => {
-    it('deja pasar precios de la configuración', () => {
+    // (2026-11-30, decisión del dueño: lista blanca por TEMA) El modelo no escribe precios ni nada de dinero: los
+    // planes los manda el código (`textoDePlanes`, desde CONFIG_COMERCIAL). Antes salían los precios del modelo.
+    it('un precio de la configuración tampoco sale del modelo: motivo «dinero» (el código manda los planes)', () => {
         const v = verificarRespuesta('Escuela Pro cuesta $159.000 al mes y Start $69.000. Más info en https://sportmaps.co', CONFIG_COMERCIAL, AHORA);
-        expect(v.texto).toContain('$159.000');
+        expect(v).toMatchObject({ texto: null, motivo: 'dinero' });
+        expect(verificarRespuesta(MARCA_PLANES, CONFIG_COMERCIAL, AHORA)).toMatchObject({ texto: null, motivo: 'planes' });
+        const planes = textoDePlanes(CONFIG_COMERCIAL, AHORA);
+        for (const p of CONFIG_COMERCIAL.planes) expect(planes).toContain(p.nombre);
+        expect(planes).toContain(CONFIG_COMERCIAL.enlaces[0]);
+        expect(preguntaPorPlanes('¿Cuánto vale el plan Pro?')).toBe(true);
+        expect(preguntaPorPlanes('ya pagué, ¿les llegó?')).toBe(false);
     });
     it('un monto inventado no sale', () => {
         expect(verificarRespuesta('Te queda en $120.000 al mes', CONFIG_COMERCIAL, AHORA)).toMatchObject({ texto: null, motivo: 'monto' });
@@ -90,8 +98,9 @@ describe('verificarRespuesta (guardarraíles)', () => {
         expect(verificarRespuesta(MARCA_ESCALAR, CONFIG_COMERCIAL, AHORA)).toMatchObject({ texto: null, motivo: 'escalar' });
         expect(verificarRespuesta('', CONFIG_COMERCIAL, AHORA)).toMatchObject({ texto: null, motivo: 'vacio' });
     });
-    it('Free Start gratis es válido (monto 0)', () => {
-        expect(verificarRespuesta('Free Start es gratis ($0) hasta 20 alumnos.', CONFIG_COMERCIAL, AHORA).texto).toBeTruthy();
+    it('Free Start gratis: sin monto sale; con «($0)» es un monto y lo pone el código', () => {
+        expect(verificarRespuesta('Free Start es gratis hasta 20 alumnos.', CONFIG_COMERCIAL, AHORA).texto).toBeTruthy();
+        expect(verificarRespuesta('Free Start es gratis ($0) hasta 20 alumnos.', CONFIG_COMERCIAL, AHORA)).toMatchObject({ texto: null, motivo: 'dinero' });
     });
 });
 
@@ -158,6 +167,23 @@ describe('atenderLeadPlataforma', () => {
         h.state.llm = 'Te queda en $50.000';
         expect(await atenderLeadPlataforma({ ...base, texto: 'cuánto?' })).toBe('lead_escalado');
         expect(h.state.enviados.map((e) => e.texto).join()).not.toContain('50.000');
+    });
+    it('(2026-11-30) precios: el modelo no los escribe; salen los planes desde la configuración (respaldo determinista)', async () => {
+        h.state.llm = 'Escuela Pro cuesta $159.000 al mes.';
+        expect(await atenderLeadPlataforma({ ...base, texto: '¿Cuánto vale el plan Pro?' })).toBe('lead_respondido');
+        expect(h.state.enviados).toEqual([{ texto: textoDePlanes(CONFIG_COMERCIAL, AHORA), paso: PASO_LEAD }]);
+        h.state.enviados = [];
+        h.state.llm = MARCA_PLANES;
+        expect(await atenderLeadPlataforma({ ...base, texto: '¿qué planes tienen?' })).toBe('lead_respondido');
+        expect(h.state.enviados[0].texto).toBe(textoDePlanes(CONFIG_COMERCIAL, AHORA));
+    });
+    it('(2026-11-30) «ya pagué, ¿les llegó?»: un acuse del modelo («Lo recibimos») no sale; escala a una persona', async () => {
+        for (const llm of ['Lo recibimos 🙌', 'Ya se reflejó tu pago', 'Nos llegó, gracias']) {
+            h.state.enviados = []; h.state.salidas = [];
+            h.state.llm = llm;
+            expect(await atenderLeadPlataforma({ ...base, texto: 'ya pagué, ¿les llegó?' })).toBe('lead_escalado');
+            expect(h.state.enviados.map((e) => e.texto).join()).not.toMatch(/recib|reflej|lleg/i);
+        }
     });
     it('falla del modelo: escala', async () => {
         h.state.llm = new Error('sin llave');

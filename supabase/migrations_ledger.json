@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
-  "count": 986,
-  "head": "20261127155727",
+  "count": 988,
+  "head": "20261130122313",
   "migrations": [
     {"v":"20260217000001","file":"20260217000001_schema_refactored.sql","sha256":"efc763aeafd8e73e55d3800e7211e9a89f32c7bfc29ffaa4eae56e2147e1455c","added":"","by":""},
     {"v":"20260218000002","file":"20260218000002_rls_policies_and_indexes.sql","sha256":"592345d79c471f8282e501f07c92b9eb378974ccf50fd2bbd8c3ed7bd1449981","added":"","by":""},
@@ -989,6 +989,8 @@
     {"v":"20261127130504","file":"20261127130504_pagos_aprobacion_abono_saldo_a_favor_y_auditoria.sql","sha256":"447642e245d08ac083d383d4fa5efa66e57ce227ef0cdc4bc77d1e98ed4469a8","added":"2026-11-27","by":"Brayan Steven Lopez"},
     {"v":"20261127130507","file":"20261127130507_wa_identidades_del_telefono.sql","sha256":"ec0e9b95cbd6264537a931ce621ca2eba4d16a69da89a59d73c068634e799aa9","added":"2026-11-27","by":"Brayan Steven Lopez"},
     {"v":"20261127130509","file":"20261127130509_mover_comprobante_a_otro_cobro_y_ratificar_libera.sql","sha256":"262a3495c479b17718009b4363f0f72e5f656507bb5a42704c30bdcf27db07e4","added":"2026-11-27","by":"Brayan Steven Lopez"},
-    {"v":"20261127155727","file":"20261127155727_seguridad_storage_bucket_y_cobro_paid_coach.sql","sha256":"ae764ff9330ca77bacb1edf0bd0ed6a73b3ffb7cf90c8d06a5d1a418e9fcd792","added":"2026-11-27","by":"Brayan Steven Lopez"}
+    {"v":"20261127155727","file":"20261127155727_seguridad_storage_bucket_y_cobro_paid_coach.sql","sha256":"ae764ff9330ca77bacb1edf0bd0ed6a73b3ffb7cf90c8d06a5d1a418e9fcd792","added":"2026-11-27","by":"Brayan Steven Lopez"},
+    {"v":"20261130115217","file":"20261130115217_monster_cyber_lunes_enero_obsequio.sql","sha256":"9976cb6bf77238827610ed7f9c8ca3ffabe3d70fd86d1adc3905a9f1848095e8","added":"2026-11-30","by":"Brayan Steven Lopez"},
+    {"v":"20261130122313","file":"20261130122313_monster_precio_unico_y_edades.sql","sha256":"b2256bc5b8648af2225a34f81a309a830c6db5a882bdf516a125f7203d286174","added":"2026-11-30","by":"Brayan Steven Lopez"}
   ]
 }

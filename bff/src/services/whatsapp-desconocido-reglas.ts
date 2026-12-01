@@ -119,7 +119,35 @@ const EXTERNO: RegExp[] = [
     /\binvitacion (a|al|para) (un |el |la |nuestro |nuestra )?(torneo|festival|amistoso|cuadrangular|triangular|copa|evento|encuentro)\b/,
     // proveedores
     /\b(cotizacion|cotizaciones|portafolio de (productos|servicios)|(les|le|te) (ofrecemos|ofrezco)|proveedor(es)?|propuesta comercial|alianza comercial)\b/,
+    // (2026-11-30, Monster: NestSport entró por un anuncio) «te contacto de <empresa>, una plataforma …». Exige una
+    // señal comercial PROPIA (A2): «Les escribo desde Chía, ¿qué servicios tienen?», «desde la app, no me deja
+    // entrar», «la marca de los uniformes» o «¿clases para empresa?» son prospectos: un lugar nunca basta.
+    /\b(les|le|te|los|las) (contacto|contactamos|escribo|escribimos) (de|desde) (?!parte\b)[a-z0-9]+\b.*\b(somos una?|ofrecemos|ofrezco|nuestr[oa]s? (empresa|plataforma|marca|software|solucion(es)?|aplicacion|app|servicios?|productos?)|una (plataforma|empresa|startup|solucion|marca|aplicacion|app|herramienta) (tecnologica|digital|de|que|para|lider|colombiana|especializada))\b/,
+    // (Auditoría 4) «somos / soy de una empresa» solo con señal comercial PROPIA: «soy de la empresa Bavaria, quiero
+    // info de clases» es un cliente. «represento a» ya no cuenta solo («represento a un jugador / a un grupo de padres»).
+    /\b(somos|soy) (una|de la|de una) (empresa|plataforma|startup|marca|agencia)\b.*\b(ofrecemos|ofrezco|ofrecer\w*|nuestr[oa]s? (plataforma|servicios|productos)|cotiz\w*|alianza|proveedor\w*|convenio)\b/,
+    /\b(plataforma|software|aplicacion|herramienta|solucion) (tecnologica |digital |de gestion )?(disenad[oa] |creada |hecha )?para (ayudar a )?(los |las )?(clubes|escuelas|academias)\b/,
+    /\b(ayudamos|ayudar) a (los |las )?(clubes|escuelas|academias) (deportiv[oa]s )?a\b/,
 ];
+
+/**
+ * (2026-11-30) Insulto o grosería (Monster: «Ustedes son unos ladrones hp»): el bot no contesta; la conversación
+ * queda para la escuela. Pura.
+ */
+export function esInsulto(texto: string | null | undefined): boolean {
+    const t = normalizarFrase(texto);
+    if (!t) return false;
+    if (/\b(hijueputa|hijueputas|hijo de puta|malparid[oa]s?|gonorrea|careverga)\b/.test(t)) return true;
+    // (Auditoría 2) «hp» suelto es muletilla («qué hp frío», «jajaja hp»): solo dirigido («hp ustedes», «son unos hp»).
+    if (/\b(ustedes|uds|usted)\b(\s+\w+){0,3}\s+(son|es|eres)\s+(unos?\s+|unas?\s+)?(hp|hpta)\b|\b(son|eres|es usted)\s+(unos?\s+|unas?\s+)?(hp|hpta)\b|\b(hp|hpta)\s+(ustedes|uds)\b|\b(ustedes|uds)\s+(hp|hpta)\b|\bperr[oa]s hp\b/.test(t)) return true;
+    // (M3) Las palabras fuertes pero comunes («¿eso es una estafa?», «qué mierda de lluvia, ¿se cancela el entreno?»)
+    // solo cuentan DIRIGIDAS a la escuela: «ustedes son unos ladrones», «son una estafa», «qué estafa son».
+    const DURA = '(mierda|ladron(es|as)?|estafador(es|as)?|estafa|imbeciles?|idiotas?|pendej[oa]s?|rateros?|ratas)';
+    return new RegExp(`\\b(ustedes|uds|usted)\\b(\\s+\\w+){0,3}\\s+(son|es|eres)\\s+(unos?\\s+|unas?\\s+|una\\s+|la\\s+|el\\s+)?${DURA}\\b`).test(t)
+        || new RegExp(`\\b(son|eres|es usted)\\s+(unos?\\s+|unas?\\s+|una\\s+)?${DURA}\\b`).test(t)
+        || new RegExp(`\\bque\\s+${DURA}\\s+(son|es este club|es esta escuela|de (club|escuela|gente))\\b`).test(t)
+        || new RegExp(`\\b(ustedes|uds)\\s+${DURA}\\b|\\b${DURA}\\s+(de ustedes|de club|de escuela)\\b`).test(t);
+}
 
 /** Señales de que SÍ es familia o prospecto: con esto no se descarta. */
 const ES_FAMILIA = /\b(mi|mis|nuestr[oa]s?) (hij[oa]s?|nin[oa]s?|nen[ea]s?|sobrin[oa]s?|niet[oa]s?)\b|\bsoy (la |el )?(mama|papa|madre|padre|acudiente|abuel[oa]|ti[oa])\b|\b(inscrib\w*|inscripcion|matricul\w*|mensualidad|comprobante)\b/;
@@ -133,6 +161,9 @@ export function seIdentificaComoExterno(...textos: (string | null | undefined)[]
     const t = normalizarFrase(textos.filter(Boolean).join(' '));
     if (!t) return false;
     if (ES_FAMILIA.test(t)) return false;
+    // (Auditoría 2) «Te escribo desde la empresa donde trabajo, quiero clases para empleados»: un cliente, no un proveedor.
+    if (/\b(donde|en (la )?que) trabaj\w+\b|\b(clases?|entrenamientos?|actividad|planes?) (para|de) (los |mis |nuestros |sus )?(empleados|trabajadores|colaboradores|companeros)\b/.test(t)
+        && !/\b(ofrecemos|ofrezco|somos una?|nuestr[oa]s? (plataforma|software|productos?|servicios?)|cotizacion|proveedor\w*|propuesta comercial)\b/.test(t)) return false;
     return EXTERNO.some((re) => re.test(t));
 }
 

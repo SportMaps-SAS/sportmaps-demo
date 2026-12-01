@@ -42,7 +42,7 @@ import type { FilaReciente } from './whatsapp-reglas-turno';
 import type { ItemConFicha } from './whatsapp-anuncio-destino';
 import type { CuentaDePagoEmbudo } from './whatsapp-embudo-prospecto';
 import { chatWithTools, type LlmMessage } from './llm.service';
-import { enlacesNoPermitidos, filtrarSalidaDelModelo } from './whatsapp-salida-segura';
+import { afirmaEstadoDePago, enlacesNoPermitidos, filtrarSalidaDelModelo, prohibidoParaProspecto } from './whatsapp-salida-segura';
 import { enUnaLinea, transcripcion, MODELO_PROSPECTO_DEFAULT } from './whatsapp-prospecto-ia.service';
 import { fichaDeServicioParaIa, hoyLegibleDe, type CobroPrevioParaIa } from './whatsapp-catalogo-para-ia';
 import { permitidosDeTextoLibre } from './whatsapp-coherencia-ficha';
@@ -69,6 +69,11 @@ export interface PreguntaDeServicio {
     comprobanteRecibido?: boolean;
     /** (2026-11-19) El cobro que esta persona ya tiene de este servicio: con abono, su saldo manda sobre el precio de hoy. */
     cobroPrevio?: CobroPrevioParaIa | null;
+    /**
+     * (2026-11-30, ronda 4) Escuela con ofertas vigentes o embudo activo: el modelo no habla de dinero (lista blanca por
+     * TEMA, regla DINERO del prompt). Sin él (o false): exactamente como develop (HEAD).
+     */
+    estricto?: boolean;
 }
 
 export type RespuestaDeServicio =
@@ -123,11 +128,21 @@ function enlacesDe(texto: string | null | undefined): string[] {
  * Lo que devolvió el modelo, listo para WhatsApp; null si no sirve (filtro de
  * salida del bot, enlaces que no están en la descripción, vacío). Pura.
  */
-export function limpiarRespuestaServicio(texto: string | null | undefined, enlacesPermitidos: readonly string[]): string | null {
+export function limpiarRespuestaServicio(
+    texto: string | null | undefined, enlacesPermitidos: readonly string[],
+    /** (Ronda 4) false = como develop (HEAD): sin los filtros de dinero de esta rama. */
+    estricto = true,
+): string | null {
     const filtrado = filtrarSalidaDelModelo(texto);
     let t = String(filtrado.texto ?? '').trim();
     if (!t) return null;
     if (enlacesNoPermitidos(t, enlacesPermitidos).length) return null;
+    // (2026-11-30, auditoría 2) El estado de un pago («llegó», «recibido», «aprobado», «a favor») lo dice la escuela:
+    // con eso el texto no sale (quien llama manda «eso te lo confirma la escuela»).
+    if (estricto && afirmaEstadoDePago(t)) return null;
+    // (2026-11-30, decisión del dueño) Lista blanca por TEMA: el modelo no habla de dinero (valores, pagos, abonos,
+    // cuentas, comprobantes, acuses como «lo recibimos»). El valor y los medios los manda el código (textoDePagoDeServicio).
+    if (estricto && prohibidoParaProspecto(t)) return null;
     t = t.replace(/\*\*(.+?)\*\*/g, '*$1*')
         .replace(/^#+\s*/gm, '')
         .replace(/^(Escuela|Asistente|Respuesta|Mapi)\s*:\s*/i, '')
@@ -136,7 +151,7 @@ export function limpiarRespuestaServicio(texto: string | null | undefined, enlac
 }
 
 /** El prompt del sistema: reglas + SOLO los datos del ítem y las cuentas. Pura. */
-export function promptDeServicio(p: Pick<PreguntaDeServicio, 'item' | 'afiliado' | 'cuentas' | 'hoy' | 'comprobanteRecibido' | 'cobroPrevio'>): string {
+export function promptDeServicio(p: Pick<PreguntaDeServicio, 'item' | 'afiliado' | 'cuentas' | 'hoy' | 'comprobanteRecibido' | 'cobroPrevio' | 'estricto'>): string {
     const datos = fichaDeServicioParaIa(p.item, { hoy: p.hoy, afiliado: p.afiliado, cuentas: p.cuentas, cobroPrevio: p.cobroPrevio });
     return [
         `Eres el asistente AUTOMÁTICO del WhatsApp de una escuela deportiva. La persona que te escribe está comprando UN servicio: «${enUnaLinea(p.item.name, 200)}». Hoy es ${hoyLegibleDe(p.hoy)} (hora de Colombia).`,
@@ -152,6 +167,7 @@ export function promptDeServicio(p: Pick<PreguntaDeServicio, 'item' | 'afiliado'
         ] : []),
         '',
         'CÓMO RESPONDER',
+        ...(p.estricto ? ['- DINERO: NO escribas valores, montos, pagos, abonos, cuentas, medios de pago ni comprobantes, ni digas que algo se recibió o llegó: esos datos los manda el sistema aparte, desde el catálogo (esta regla manda sobre las de abajo). Si preguntan SOLO eso, responde únicamente: NO_SE.'] : []),
         '- Responde SOLO con los datos de <servicio>. Con ellos puedes contestar: edad y a quién va dirigido (si es para hombres, mujeres o ambos; si un menor o un principiante puede ir), qué incluye, días, horario, lugar, valor de hoy y por fecha, abono para separar el cupo, cuentas y a nombre de quién están.',
         '- Si la escuela da UN solo valor para el evento, ese valor incluye todas las jornadas que describe. Pagar solo una parte, ir un solo día, descuentos, becas o cambios de fecha NO están en los datos salvo que <servicio> lo diga: en ese caso responde NO_SE.',
         '- «¿Con el pago ya tengo el cupo?»: sí; cuando envía por este chat el comprobante con el nombre completo de quien asiste, la escuela lo valida y le confirma el cupo por aquí.',
@@ -198,12 +214,17 @@ type Evaluacion =
     | { tipo: 'no_se'; motivo: string }
     | { tipo: 'viola'; violaciones: Violacion[] };
 
-function evaluar(crudo: string | null | undefined, permitidos: Permitidos, enlaces: readonly string[], hoy: string): Evaluacion {
+function evaluar(crudo: string | null | undefined, permitidos: Permitidos, enlaces: readonly string[], hoy: string, estricto = false): Evaluacion {
     // La parte que no está («FALTA: …») se separa ANTES: lo que queda es la respuesta con lo que sí está.
     const partes = separarFalta(crudo);
     if (!partes.texto || esNoSe(partes.texto)) return { tipo: 'no_se', motivo: 'no_esta_en_los_datos' };
-    const texto = limpiarRespuestaServicio(partes.texto, enlaces);
-    if (!texto) return { tipo: 'no_se', motivo: 'respuesta_descartada_por_el_filtro' };
+    const texto = limpiarRespuestaServicio(partes.texto, enlaces, estricto);
+    if (!texto) {
+        if (estricto && prohibidoParaProspecto(partes.texto)) {
+            console.warn('[whatsapp-servicio-ia] el modelo habló de dinero: no sale (lo manda el código)', { muestra: partes.texto.slice(0, 160) });
+        }
+        return { tipo: 'no_se', motivo: 'respuesta_descartada_por_el_filtro' };
+    }
     const v = verificarSalida(texto, permitidos, { hoy });
     if (!v.ok) return { tipo: 'viola', violaciones: v.violaciones };
     return { tipo: 'ok', texto, ...(partes.pendiente ? { pendiente: partes.pendiente } : {}) };
@@ -234,7 +255,7 @@ export async function responderPreguntaDeServicio(p: PreguntaDeServicio): Promis
 
         const mensajes: LlmMessage[] = [{ role: 'user', content: contenido }];
         const primero = await llamar(mensajes);
-        let r = evaluar(primero, permitidos, enlaces, p.hoy);
+        let r = evaluar(primero, permitidos, enlaces, p.hoy, p.estricto === true);
         if (r.tipo !== 'viola') return r.tipo === 'ok' ? respuestaDe(r) : r;
 
         // Una sola corrección: si vuelve a traer un monto o una fecha que no está, no sale.
@@ -242,7 +263,7 @@ export async function responderPreguntaDeServicio(p: PreguntaDeServicio): Promis
             schoolId: p.schoolId, conversationId: p.conversationId, servicio: p.item.id, violaciones: describirViolaciones(r.violaciones),
         });
         const segundo = await llamar([...mensajes, { role: 'assistant', content: primero }, { role: 'user', content: correccionPorViolaciones(r.violaciones) }]);
-        r = evaluar(segundo, permitidos, enlaces, p.hoy);
+        r = evaluar(segundo, permitidos, enlaces, p.hoy, p.estricto === true);
         if (r.tipo === 'ok') return respuestaDe(r);
         if (r.tipo === 'no_se') return r;
         const motivo = `verificador: ${describirViolaciones(r.violaciones)}`;

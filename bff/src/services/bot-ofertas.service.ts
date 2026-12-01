@@ -101,6 +101,11 @@ export interface EstadoOfertas {
     bloqueos: BloqueoOferta[];
     claseDePrueba: EstadoClaseDePrueba;
     mensajeSinOfertas: string | null;
+    /**
+     * (2026-11-30, M4) Límite de edad de las convocatorias SOLO si la escuela lo configuró; sin él (lo normal),
+     * mandan los rangos de año de cada oferta (`anio_nacimiento_desde/hasta`). Nunca un límite fijo para todas.
+     */
+    edadesOfertas?: { min: number | null; max: number | null } | null;
     /** Lo que el bot pregunta ANTES de mostrar ofertas (texto de la escuela). null = las muestra de una vez. */
     preguntasOfertas: string | null;
     /** Texto común que acompaña a las ofertas elegidas (texto de la escuela). */
@@ -568,11 +573,24 @@ export async function claseDePruebaDisponible(schoolId: string, ahora: number = 
 /** Género pedido en un texto libre ('convocatoria femenina de mayores' → femenino). */
 export function detectarGenero(texto: string): Exclude<GeneroOferta, 'mixto'> | null {
     const t = texto.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
-    const fem = /\b(femenin\w*|mujer(es)?|nina(s)?|chicas|damas|ellas)\b/.test(t);
-    const mas = /\b(masculin\w*|hombre(s)?|nino(s)?|chicos|varon(es)?|caballeros)\b/.test(t);
+    // (2026-11-30) «mi hija» / «mi hijo» también dicen el género, pero SOLO si es el deportista («para mi hija», «mi
+    // hija tiene 9 / nació / es de / quiere jugar»): «mi hija me recomendó» lo dice otra persona (B1, auditoría 2).
+    const fem = /\b(femenin\w*|mujer(es)?|nina(s)?|chicas|damas|ellas)\b/.test(t) || hijoDeportista('a').test(t);
+    const mas = /\b(masculin\w*|hombre(s)?|nino(s)?|chicos|varon(es)?|caballeros)\b/.test(t) || hijoDeportista('o').test(t);
     if (fem && !mas) return 'femenino';
     if (mas && !fem) return 'masculino';
     return null;
+}
+
+/**
+ * (Auditoría 2) Solo frases donde el hijo o la hija ES el deportista: «para mi hija», «inscribir a mi hija», «mi hija
+ * tiene / nació / es de / quiere jugar». «Mi hija me recomendó», «a mi hijo le dije que yo quiero jugar» o «hija de 9»
+ * no dicen el género de quien va a jugar.
+ */
+function hijoDeportista(g: 'a' | 'o'): RegExp {
+    const h = g === 'a' ? 'hija' : 'hijo';
+    return new RegExp(`\\b(para|inscribir a|inscribirl[ao]s? a|matricular a) (mi|nuestr[oa]) ${h}\\b`
+        + `|\\b(mi|nuestr[oa]) ${h} (tiene|nacio|es de|es del|quiere jugar|quiere entrenar|quiere entrar|quiere inscribirse)\\b`);
 }
 
 /** Deja solo las sesiones (y ofertas) que sirven para ese género. Mixto sirve a ambos. */
@@ -741,9 +759,17 @@ export function aniosEnTexto(texto: string | null | undefined): [number, number]
  *      así, se le mandan SOLO esas («si por sus datos aplica a mayores»).
  * Si nada aplica, todas las de su género (que la escuela decida). Pura.
  */
-export function elegirOfertas(estado: Pick<EstadoOfertas, 'ofertas'>, datos: DatosDePersona): { ofertas: OfertaBot[]; porDatos: boolean } {
+export function elegirOfertas(
+    estado: Pick<EstadoOfertas, 'ofertas'> & Partial<Pick<EstadoOfertas, 'edadesOfertas'>>, datos: DatosDePersona,
+    /** Con `hoy` y el límite de edad que la escuela configuró (`edadesOfertas`), fuera de él no aplica ninguna. */
+    hoy?: string,
+): { ofertas: OfertaBot[]; porDatos: boolean } {
     const base = filtrarPorGenero(estado.ofertas, datos.genero);
     const anio = datos.anio;
+    // (2026-11-30, Monster) Con el año conocido y ninguna oferta para él: NINGUNA (antes, todas las de su género:
+    // a 1970, «tengo 51 años», 2023 o «tiene 3 años» se les mostraban las tres convocatorias). El límite de edad,
+    // solo si la escuela lo configuró (M4); si no, los rangos de cada oferta (abajo).
+    if (anio != null && hoy && fueraDeEdades(estado.edadesOfertas, anio, hoy)) return { ofertas: [], porDatos: true };
     const conAnio = base
         .filter((o) => anio == null
             || ((o.anioDesde == null || anio >= o.anioDesde) && (o.anioHasta == null || anio <= o.anioHasta)))
@@ -763,6 +789,7 @@ export function elegirOfertas(estado: Pick<EstadoOfertas, 'ofertas'>, datos: Dat
     if (competitivas.length) return { ofertas: porEdad(competitivas), porDatos: true };
     const resto = conAnio.filter((o) => !o.requiereTrayectoria);
     if (resto.length) return { ofertas: porEdad(resto), porDatos: true };
+    if (anio != null && !conAnio.length && base.length) return { ofertas: [], porDatos: true };
     return { ofertas: base, porDatos: false };
 }
 
@@ -789,6 +816,11 @@ export interface OpcionOferta { id: string; titulo: string; descripcion?: string
 
 export interface PreguntaDeOferta {
     paso: PasoOferta;
+    /**
+     * (2026-11-30) 'lista' sin ofertas porque su año de nacimiento queda fuera de las edades de las convocatorias
+     * (4–50 años) o de las de cada oferta: se le dice claro, nunca se le invita a una que no le aplica.
+     */
+    fueraDeRango?: boolean;
     /** La pregunta (vacía en 'lista'). */
     texto: string;
     /** Botones/filas; [] en 'detalle' (texto libre) y en 'lista'. */
@@ -838,6 +870,18 @@ export function rangosDeAnio(ofertas: OfertaBot[], hoy: string): { desde: number
     if (sinTope && maxCub != null && maxCub + 1 <= anioHoy - 4 && ![...tramos.values()].some((t) => t.hasta == null)) {
         tramos.set(`${maxCub + 1}-`, { desde: maxCub + 1, hasta: null });
     }
+    // (Auditoría 3) Nunca dos «X o antes» (ni dos «X o después»): queda uno, el más amplio (el año abierto pide el
+    // exacto después, y con él se filtran las ofertas).
+    const abiertosAbajo = [...tramos.entries()].filter(([, t]) => t.desde == null);
+    if (abiertosAbajo.length > 1) {
+        const tope = Math.max(...abiertosAbajo.map(([, t]) => t.hasta!));
+        for (const [k, t] of abiertosAbajo) if (t.hasta !== tope) tramos.delete(k);
+    }
+    const abiertosArriba = [...tramos.entries()].filter(([, t]) => t.hasta == null);
+    if (abiertosArriba.length > 1) {
+        const piso = Math.min(...abiertosArriba.map(([, t]) => t.desde!));
+        for (const [k, t] of abiertosArriba) if (t.desde !== piso) tramos.delete(k);
+    }
     return [...tramos.values()]
         .sort((a, b) => (b.hasta ?? 9999) - (a.hasta ?? 9999))
         .slice(0, 10);
@@ -866,8 +910,15 @@ const mismaSede = (a: string, b: string) => slug(a) === slug(b) || slug(a).inclu
  * la exige le puede aplicar) → detalle (si dijo que sí) → sede (si quedan ofertas
  * de sedes distintas) → 'lista'. Solo pregunta lo que distingue entre ofertas.
  */
-export function siguientePreguntaOferta(estado: Pick<EstadoOfertas, 'ofertas' | 'hoy'>, datos: DatosOferta): PreguntaDeOferta {
+export function siguientePreguntaOferta(
+    estado: Pick<EstadoOfertas, 'ofertas' | 'hoy'> & Partial<Pick<EstadoOfertas, 'edadesOfertas'>>, datos: DatosOferta,
+): PreguntaDeOferta {
     const todas = estado.ofertas;
+    const edades = estado.edadesOfertas ?? null;
+    // (2026-11-30) «Tengo 55 años»: si su año no tiene ninguna oferta (de ningún género), se le dice de una vez.
+    if (datos.anio != null && !anioConOferta(todas, datos.anio, estado.hoy, edades)) {
+        return { paso: 'lista', texto: '', opciones: [], ofertas: [], fueraDeRango: true };
+    }
     const hayGenero = todas.some((o) => (o.genero && o.genero !== 'mixto') || o.sesiones.some((s) => s.genero && s.genero !== 'mixto'));
     if (datos.genero == null && hayGenero) {
         return {
@@ -884,6 +935,10 @@ export function siguientePreguntaOferta(estado: Pick<EstadoOfertas, 'ofertas' | 
             opciones: rangosDeAnio(porGenero, estado.hoy).map((r) => ({ id: idDeRango(r), titulo: tituloDeRango(r) })),
             ofertas: porGenero,
         };
+    }
+    // (2026-11-30) Año fuera de los rangos de todas las ofertas de su género: no hay convocatoria para él.
+    if (datos.anio != null && !anioConOferta(porGenero, datos.anio, estado.hoy, edades)) {
+        return { paso: 'lista', texto: '', opciones: [], ofertas: [], fueraDeRango: true };
     }
     // ¿Alguna oferta que exige trayectoria le aplica por género y año?
     const conTrayectoria = elegirOfertas({ ofertas: porGenero }, { anio: datos.anio, genero: datos.genero, trayectoria: true })
@@ -943,8 +998,10 @@ export function aplicarRespuestaOferta(
             // También la fila elegida por su título («2013 a 2014») o un año/edad escrito.
             const fila = pregunta.opciones.find((o) => o.titulo.toLowerCase() === t);
             if (fila) return aplicarRespuestaOferta(pregunta, datos, { botonId: fila.id }, hoy);
-            const d = texto ? datosDeRespuesta(texto, hoy) : null;
-            return d?.anio != null ? { ...datos, anio: d.anio, genero: datos.genero ?? d.genero } : null;
+            // (Auditoría 2) La respuesta directa a «¿en qué año nació?»: UN año («2015», «en el 2015», «nació en 2015»,
+            // «del 15»). Dos años distintos o solo una edad: null (quien llama pregunta con cuál seguir o el año exacto).
+            const d = texto ? datosDeTextoLibre(texto, hoy, [], { respuestaAlAnio: true }) : null;
+            return d?.anio != null ? { ...datos, anio: d.anio, genero: datos.genero ?? d.genero ?? null } : null;
         }
         case 'trayectoria': {
             if (id === 'of_t_si') return { ...datos, trayectoria: true };
@@ -970,6 +1027,319 @@ export function aplicarRespuestaOferta(
         default:
             return datos;
     }
+}
+
+// ─── Edades y datos dichos en texto libre (2026-11-30, Monster: el bot no era fluido) ─────
+
+/** Edad (en años) que cumple en el año de `hoy` quien nació en `anio`. Pura. */
+export function edadEnElAnio(anio: number, hoy: string): number {
+    return Number(hoy.slice(0, 4)) - anio;
+}
+
+/**
+ * ¿Queda fuera del límite de edad que la escuela configuró? Sin límite configurado, nunca (M4, 2026-11-30: antes
+ * era 4–50 fijo para TODAS las escuelas; Monster lo tiene en los rangos de sus ofertas, 1976–2022). Pura.
+ */
+export function fueraDeEdades(
+    edades: { min: number | null; max: number | null } | null | undefined, anio: number, hoy: string,
+): boolean {
+    if (!edades) return false;
+    const edad = edadEnElAnio(anio, hoy);
+    return (edades.min != null && edad < edades.min) || (edades.max != null && edad > edades.max);
+}
+
+/**
+ * ¿Alguna oferta le sirve a quien nació en `anio`? Fuera del límite de edad de la escuela (si lo configuró), no.
+ * Dentro, la oferta lo admite por su rango (`anioDesde..anioHasta`) y, si sus sesiones nombran años, alguna sesión
+ * es para su año. Pura.
+ */
+export function anioConOferta(
+    ofertas: OfertaBot[], anio: number, hoy: string, edades: EstadoOfertas['edadesOfertas'] = null,
+): boolean {
+    if (fueraDeEdades(edades, anio, hoy)) return false;
+    return ofertas.some((o) => (o.anioDesde == null || anio >= o.anioDesde) && (o.anioHasta == null || anio <= o.anioHasta)
+        && (!o.sesiones.length || o.sesiones.some((s) => {
+            const r = aniosEnTexto(s.publico);
+            return !r || (anio >= r[0] && anio <= r[1]);
+        })));
+}
+
+/**
+ * Mensaje claro para quien no tiene convocatoria por su año: el de la escuela si lo escribió; si configuró un
+ * límite de edad y queda fuera, ese límite; si no, uno genérico SIN cifras (M4: nunca «4 a 50» si nadie lo
+ * escribió). Pura.
+ */
+export function mensajeSinOfertaPorEdad(
+    estado: Pick<EstadoOfertas, 'mensajeSinOfertas' | 'hoy'> & Partial<Pick<EstadoOfertas, 'edadesOfertas'>>, anio: number | null,
+): string {
+    const propio = (estado.mensajeSinOfertas ?? '').trim();
+    if (propio) return propio;
+    const e = estado.edadesOfertas;
+    const fuera = anio != null && e?.min != null && e?.max != null && fueraDeEdades(e, anio, estado.hoy);
+    return (fuera
+        ? `Las convocatorias son para deportistas de ${e!.min} a ${e!.max} años, así que por ahora no hay una para nacidos en ${anio} 🙏`
+        : `Por ahora no tenemos una convocatoria para nacidos en ${anio ?? 'ese año'} 🙏`)
+        + '\n\nLe pasé tu mensaje a la escuela para que te cuente si hay otra opción.';
+}
+
+// ─── Año y edad dichos por la persona (2026-11-30, auditoría 2: ANTE LA DUDA, PREGUNTAR) ───────────────────────
+//
+// La primera versión infería el año de cualquier texto con anclas cada vez más finas («es del», «la niña de», «para
+// los nacidos en»…) y cada auditoría encontró contraejemplos («el torneo 2025», «la categoría 2012», «¿hay
+// convocatorias para 2026?», «tengo 30 años y mi hijo 9»). Ahora se infiere poco y se confirma:
+//  - RESPUESTA DIRECTA a «¿en qué año nació?» (`respuestaAlAnio`): un único año de 4 dígitos (o «del 15», «2k15») se
+//    toma; dos años distintos son DOS deportistas (quien llama pregunta con cuál seguir).
+//  - TEXTO LIBRE: solo un año pegado a «nació / nacida / nacido / nací / año de nacimiento», y nunca si el mensaje
+//    habla de torneo, categoría, temporada, «convocatoria(s) para», «juega con» o «entrena con».
+//  - EDAD («tiene 9 años», «tengo 51 años»): se devuelve aparte (`edad`); quien llama solo la usa cuando queda
+//    claramente fuera de TODAS las ofertas de la escuela (`anioPorEdad`). Si no, pregunta el año exacto.
+
+const POSICIONES = /\b(armador(a)?|colocador(a)?|punta|puntas|central(es)?|libero|opuest[oa]|receptor(a)?|atacante|levantador(a)?)\b/;
+const sinTildes = (t: string) => String(t ?? '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+
+/** Palabra de nacimiento («nació», «nacida», «nací», «año de nacimiento»). */
+const PALABRA_NACIMIENTO = /\b(naci|nacio|nacida|nacido|nacidas|nacidos|nacimiento)\b/g;
+/** Contexto que hace que ningún año del mensaje sea de nacimiento (texto libre). */
+const CONTEXTO_SIN_NACIMIENTO = /\b(torneo\w*|campeonato\w*|categoria\w*|temporada\w*|convocatorias? (para|de|del)|(juega|juegan|jugo|jugaba|entrena|entrenan|entreno|entrenaba) con|liga\w*|copa|festival\w*|intercolegiad\w*)\b/;
+/** Corrección explícita: entre varios años, vale el último no negado. */
+const MARCA_CORRECCION = /\b(perdon|corrijo|corrige|me equivoque|mejor dicho|en realidad|quise decir|digo)\b/;
+/** Lo que va antes de un año y lo vuelve un año que NO es de nacimiento, aun en la respuesta directa. */
+const ANTES_NO_NACIMIENTO = /(?:\bdesde|\bhasta|\bhace|\btorneo\w*|\bcampeonato\w*|\bliga\w*|\btemporada\w*|\bcategoria\w*|\bsub|\bcopa|\bfestival|\bintercolegiad\w*|\bconvocatorias?(?:\s+(?:de|del|para))?|\bpara(?:\s+(?:el|la|los|las))?)\s+(?:(?:el|del?|ano)\s+)?$/;
+/** Una pregunta (cuándo, cuánto, dónde, hay, a qué hora…): en la respuesta directa, un año suelto ya no se toma. */
+const ES_PREGUNTA = /\b(cuando|cuanto|cuanta|cuantos|donde|hay|horario|horarios|a que hora|que dia|que dias|puede|pueden|aplica)\b/;
+
+interface AnioEnTexto { anio: number; inicio: number; negado: boolean; antes: string }
+
+/** Los años (1940..hoy) de un texto ya sin tildes, con su posición y si van negados («no 2016», «no es 2016»). */
+function aniosConPosicion(t: string, anioHoy: number): AnioEnTexto[] {
+    const out: AnioEnTexto[] = [];
+    for (const m of t.matchAll(/(\bno\s+(?:es\s+|era\s+|fue\s+)?(?:el\s+|del\s+|en\s+)?)?\b(19[4-9]\d|20\d\d)\b/g)) {
+        const a = Number(m[2]);
+        if (a < 1940 || a > anioHoy) continue;
+        const inicio = (m.index ?? 0) + m[0].length - m[2].length;
+        out.push({ anio: a, inicio, negado: !!m[1], antes: t.slice(Math.max(0, inicio - 40), inicio) });
+    }
+    return out;
+}
+
+/** ¿El año va pegado a una palabra de nacimiento (mismo tramo, sin otro año ni punto en medio, ≤ 30 caracteres)? */
+function pegadoANacimiento(t: string, a: AnioEnTexto): boolean {
+    const previo = t.slice(Math.max(0, a.inicio - 45), a.inicio);
+    let ultimo = -1;
+    for (const m of previo.matchAll(PALABRA_NACIMIENTO)) ultimo = (m.index ?? 0) + m[0].length;
+    if (ultimo < 0) return false;
+    const entre = previo.slice(ultimo);
+    return entre.length <= 30 && !/[.!?;]|(19|20)\d\d/.test(entre.replace(/\d{1,2}[/.-]\d{1,2}[/.-]$/, ''));
+}
+
+/** «del 15», «el 15», «año 15», «2k15»: el año de 2 dígitos, si no es ambiguo (1940..hoy, un solo siglo posible). */
+function anioDeDosDigitos(t: string, anioHoy: number): number | null {
+    const m = t.match(/\b2k(\d{2})\b/) ?? t.match(/\b(?:del|el|ano|en el)\s+(\d{2})\b(?!\s*(?:de\s+[a-z]|[/.-]\d|anos?\b|anitos?\b))/);
+    if (!m) return null;
+    const yy = Number(m[1]);
+    const opciones = [2000 + yy, 1900 + yy].filter((a) => a >= 1940 && a <= anioHoy);
+    return opciones.length === 1 ? opciones[0] : null;
+}
+
+/**
+ * Años de NACIMIENTO de un texto, sin repetir, en orden. Texto libre: solo los pegados a «nació / nacida / nací / año
+ * de nacimiento», y ninguno si el mensaje habla de torneo, categoría, temporada, «convocatoria(s) para», «juega con»
+ * o «entrena con». Respuesta directa (`respuestaAlAnio`): además cualquier año que no sea de trayectoria («desde
+ * 2018», «el torneo 2025», «para 2026»), y «del 15» / «2k15»; si el mensaje es una pregunta, solo los pegados a
+ * «nació». Con una corrección («perdón», «me equivoqué») vale el último. Los negados nunca. Pura.
+ */
+export function aniosDeNacimiento(texto: string | null | undefined, hoy: string, o: { respuestaAlAnio?: boolean } = {}): number[] {
+    const t = sinTildes(String(texto ?? ''));
+    if (!t.trim()) return [];
+    const anioHoy = Number(hoy.slice(0, 4));
+    const todos = aniosConPosicion(t, anioHoy).filter((a) => !a.negado);
+    const unicos = (xs: number[]) => [...new Set(xs)];
+    const corregir = (xs: number[]) => (xs.length > 1 && MARCA_CORRECCION.test(t) ? [xs[xs.length - 1]] : unicos(xs));
+    if (!o.respuestaAlAnio && CONTEXTO_SIN_NACIMIENTO.test(t)) return [];
+    const pegados = todos.filter((a) => pegadoANacimiento(t, a)).map((a) => a.anio);
+    // (Auditoría 4) «nació 2015, perdón 2016»: el año DESPUÉS de la corrección manda, aunque no vaya pegado a «nació».
+    const marca = MARCA_CORRECCION.exec(t);
+    if (marca && pegados.length) {
+        const tras = todos.filter((a) => a.inicio > marca.index && !ANTES_NO_NACIMIENTO.test(a.antes));
+        if (tras.length) return [tras[tras.length - 1].anio];
+    }
+    if (pegados.length || !o.respuestaAlAnio) return corregir(pegados);
+    if (ES_PREGUNTA.test(t) || CONTEXTO_SIN_NACIMIENTO.test(t)) return [];
+    const sueltos = todos.filter((a) => !ANTES_NO_NACIMIENTO.test(a.antes)).map((a) => a.anio);
+    if (sueltos.length) return corregir(sueltos);
+    if (todos.length) return [];
+    const corto = anioDeDosDigitos(t, anioHoy);
+    return corto != null ? [corto] : [];
+}
+
+/** «tengo / tiene / tenía / cumple / de N años»; «de experiencia», «jugando», «en el club», «llevo», «hace» no. */
+const EDAD_DICHA = /(?<!\b(?:hace|llev\w+|durante|mas|experiencia|jugando|entrenando|juega|entrena|jugo|jugue|entreno)\s+)\b(?:tengo|tiene|tienen|tenia|cumple\w*|cumplir|de|con)\s+(\d{1,2})\s*(?:anos?|anitos?)\b(?!\s+(?:de\s+(?:experiencia|jugar|juego|entren\w*|practica\w*|trayectoria|carrera)|jugando|entrenando|practicando|en\s+(?:el|la|los|las|un|una)\b))/g;
+/** En la respuesta directa basta «12 años» o «tiene 12»; «hace / llevo 3 años» o «3 años de experiencia» no. */
+const EDAD_SUELTA = /(?<!\b(?:hace|llev\w+|durante|mas|experiencia|jugando|entrenando|juega|entrena|jugo|jugue|entreno)\s+)\b(?:(?:tiene|tengo|cumple\w*|cumplir)\s+(\d{1,2})\b(?!\s*(?:de\s+[a-z]|[/.-]))|(\d{1,2})\s*(?:anos?|anitos?)\b(?!\s+(?:de\s+(?:experiencia|jugar|juego|entren\w*|practica\w*|trayectoria|carrera)|jugando|entrenando|practicando|en\s+(?:el|la|los|las|un|una)\b)))/g;
+/** Quien escribe habla de SU edad y de la de otro («tengo 30 años y mi hijo 9»): ninguna se usa. */
+const OTRA_PERSONA = /\b(mi|mis|su|nuestr[oa]s?) (hij[oa]s?|nin[oa]s?|peques?|sobrin[oa]s?|niet[oa]s?|herman[oa]s?)\b|\b(el|la) (nin[oa]|peque)\b/;
+
+/**
+ * Edad que dice el texto («mi hijo tiene 9 años», «tengo 51 años»), o null. null también si habla de dos personas
+ * («tengo 30 años y mi hijo 9», «para mi hija y para mí») o dice dos edades. Pura.
+ */
+export function edadDicha(texto: string | null | undefined, o: { respuestaAlAnio?: boolean } = {}): number | null {
+    const t = sinTildes(String(texto ?? ''));
+    if (!t.trim()) return null;
+    const edades = [...t.matchAll(o.respuestaAlAnio ? EDAD_SUELTA : EDAD_DICHA)].map((m) => Number(m[1] ?? m[2]))
+        .filter((n) => n >= 1 && n <= 90);
+    if (edades.length !== 1) return null;
+    // «tengo N años» + un hijo nombrado: la edad es del adulto, no del deportista (o no se sabe de quién).
+    if (/\btengo\b/.test(t) && OTRA_PERSONA.test(t)) return null;
+    if (/\b(\d{1,2})\b[^\d]{1,25}\b(\d{1,2})\b/.test(t.replace(/\b(19|20)\d\d\b/g, ' ')) && /\by (mi|el|la|su)\b/.test(t)) return null;
+    if (variosDeportistas(texto, '2100-01-01')) return null;
+    return edades[0];
+}
+
+/**
+ * El año que corresponde a una edad SOLO si queda claramente fuera de todas las ofertas de la escuela (cualquier
+ * género, sus rangos y los años de sus sesiones): «tiene 3 años» o «tengo 60 años» en Monster → 2023 / 1966 y el
+ * mensaje claro sin ofertas. Dentro de algún rango, null: quien llama pregunta el año exacto. Pura.
+ */
+export function anioPorEdad(
+    estado: Pick<EstadoOfertas, 'ofertas' | 'hoy'> & Partial<Pick<EstadoOfertas, 'edadesOfertas'>>, edad: number | null | undefined,
+): number | null {
+    if (edad == null || !estado.ofertas.length) return null;
+    const anio = Number(estado.hoy.slice(0, 4)) - edad;
+    return anioConOferta(estado.ofertas, anio, estado.hoy, estado.edadesOfertas ?? null) ? null : anio;
+}
+
+/**
+ * (Auditoría 2, e) El año para arrancar la convocatoria con lo que escribió estos días: SOLO del ÚLTIMO mensaje que
+ * traiga un año o una edad (texto libre: el año pegado a «nació»; la edad, solo claramente fuera de todas las
+ * ofertas). Nunca el mínimo ni la unión de mensajes. null = se le pregunta. Pura.
+ */
+export function anioDeLosMensajes(
+    textos: readonly string[], estado: Pick<EstadoOfertas, 'ofertas' | 'hoy'> & Partial<Pick<EstadoOfertas, 'edadesOfertas'>>,
+): number | null {
+    for (const t of [...textos].reverse()) {
+        const l = datosDeTextoLibre(t, estado.hoy);
+        if (l.anio != null) return l.anio;
+        if (l.anios?.length) return null;
+        if (l.edad != null) return anioPorEdad(estado, l.edad);
+    }
+    return null;
+}
+
+/** Lo que `datosDeTextoLibre` lee además de `DatosOferta`. */
+export interface LecturaDeTexto extends Partial<DatosOferta> {
+    /** Edad dicha (ver `edadDicha`): no se vuelve año aquí. */
+    edad?: number;
+    /** Respuesta directa con dos o más años distintos: son varios deportistas (se pregunta con cuál seguir). */
+    anios?: number[];
+}
+
+/**
+ * Lo que un texto dice de la persona para la convocatoria guiada: año de nacimiento (ver `aniosDeNacimiento`; si son
+ * varios, `anios` y sin `anio`), edad aparte (`edad`), género, trayectoria (clubes, torneos o una posición) y sede (una
+ * de `sedes` nombrada por su palabra distintiva: «Norte», «Suba»). Solo lo que dice; nada se adivina. Pura.
+ */
+export function datosDeTextoLibre(
+    texto: string | null | undefined, hoy: string, sedes: string[] = [],
+    /** `respuestaAlAnio`: el texto contesta «¿en qué año nació?». */
+    o: { respuestaAlAnio?: boolean } = {},
+): LecturaDeTexto {
+    const crudo = String(texto ?? '');
+    const t = sinTildes(crudo);
+    if (!t.trim()) return {};
+    const out: LecturaDeTexto = {};
+    const anios = aniosDeNacimiento(crudo, hoy, o);
+    if (anios.length === 1) out.anio = anios[0];
+    else if (anios.length > 1) out.anios = anios;
+    else {
+        const edad = edadDicha(crudo, o);
+        if (edad != null) out.edad = edad;
+    }
+    const g = detectarGenero(crudo);
+    if (g) out.genero = g;
+    if (SIN_TRAYECTORIA.test(t)) out.trayectoria = false;
+    else if (CON_TRAYECTORIA.test(t) || POSICIONES.test(t)) {
+        out.trayectoria = true;
+        out.detalle = crudo.trim().slice(0, 300);
+    }
+    const palabras = new Set(t.split(/[^a-z0-9]+/).filter(Boolean));
+    const nombradas = sedes.filter((s) => {
+        const propias = sinTildes(s).split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && w !== 'sede' && w !== 'sedes');
+        return propias.length > 0 && propias.every((w) => palabras.has(w));
+    });
+    if (nombradas.length === 1) out.sede = nombradas[0];
+    return out;
+}
+
+/**
+ * ¿Habla de dos o más deportistas («tengo dos hijos», «un niño de 2012 y una niña de 2016», «para mi hija y para
+ * mí»)? Solo marca que son varios (se va uno a la vez); nunca toma un año. Pura.
+ */
+export function variosDeportistas(texto: string | null | undefined, hoy: string): boolean {
+    const t = sinTildes(String(texto ?? ''));
+    if (!t.trim()) return false;
+    if (/\b(dos|2|tres|3|mis) (hij[oa]s|nin[oa]s|chic[oa]s|peques|deportistas)\b/.test(t)) return true;
+    // (Auditoría 4) «para mi hijo y mi hija»: dos deportistas de distinto género.
+    if (/\b(un|el|mi) (nino|hijo)\b.*\b(una|la|mi) (nina|hija)\b|\b(una|la|mi) (nina|hija)\b.*\b(un|el|mi) (nino|hijo)\b/.test(t)) return true;
+    // «para mi hija y para mí», «mi hijo y yo»: el adulto también juega.
+    if (/\b(para )?(mi|mis) (hij[oa]s?|nin[oa]s?)\b[^.?!]{0,20}\b(y|e) (para )?(mi|yo)\b(?! (hij|nin|sobrin|niet|herman))/.test(t)) return true;
+    // Dos años con «de / del / es / nació» delante de cada uno, sin corrección ni negación: dos deportistas.
+    const anioHoy = Number(hoy.slice(0, 4));
+    const ANCLA = /(?:\bnac\w*|\bes|\bera|\bde|\bdel|\ben)\s+(?:el\s+|del\s+)?$/;
+    const anios = new Set(aniosConPosicion(t, anioHoy).filter((a) => !a.negado && ANCLA.test(a.antes)
+        && !ANTES_NO_NACIMIENTO.test(a.antes) && a.anio <= anioHoy - 1).map((a) => a.anio));
+    return anios.size >= 2 && !/\bno\s+(es\s+)?(el\s+)?(19|20)\d\d\b/.test(t) && !MARCA_CORRECCION.test(t)
+        && !CONTEXTO_SIN_NACIMIENTO.test(t) && !/\b(desde|hace)\b/.test(t);
+}
+
+/** Sedes distintas de las ofertas (para leerlas de un texto). Pura. */
+export function sedesDeOfertas(ofertas: OfertaBot[]): string[] {
+    return sedesDe(ofertas);
+}
+
+/**
+ * «Valores: Sede Suba $145.000 · Sede Norte $200.000 …» con la promo si está en su ventana, para contestar
+ * «¿cuánto cuesta?» al arrancar la convocatoria guiada. null si ninguna oferta tiene valor. Pura.
+ */
+export function resumenDeValores(
+    estado: Pick<EstadoOfertas, 'ofertas' | 'descuentoPromo' | 'hoy'>, ahora: Date | number = Date.now(),
+): string | null {
+    const lineas = new Map<string, string>();
+    for (const o of estado.ofertas) {
+        if (!o.requierePago || o.valor == null) continue;
+        const nombre = (o.sede && estado.ofertas.filter((x) => x.sede === o.sede).length === 1 ? o.sede : o.titulo).trim();
+        const promo = { descuentoPromo: estado.descuentoPromo ?? null, hoy: estado.hoy };
+        const valor = promoAplicaEn(promo, ahora) ? lineaDeValor(o.valor, promo, ahora).replace(/^Valor:\s*/i, '') : pesosCop(o.valor);
+        if (!lineas.has(nombre)) lineas.set(nombre, `• ${nombre}: ${valor}`);
+    }
+    return lineas.size ? `*Valores de las convocatorias:*\n${[...lineas.values()].join('\n')}` : null;
+}
+
+/** El bloque «*Cómo pagar*» del texto de una oferta (su `cta` o descripción), tal cual; null si no lo trae. Pura. */
+export function bloqueComoPagar(o: Pick<OfertaBot, 'cta' | 'descripcion'> | null | undefined): string | null {
+    for (const texto of [o?.cta, o?.descripcion]) {
+        const m = String(texto ?? '').replace(/\r\n/g, '\n').match(/\*?c[oó]mo pagar\*?[ \t]*\n([\s\S]*?)(?:\n[ \t]*\n|$)/i);
+        if (m && m[1].trim()) return `*Cómo pagar*\n${m[1].trim()}`;
+    }
+    return null;
+}
+
+/**
+ * (Ronda 4) El bloque «*Qué incluye…*» del texto de una oferta (su `cta` o descripción), tal cual; null si no lo trae.
+ * Con él, «¿enero también se paga?» se contesta con lo que la escuela escribió («enero, obsequio del club»). Pura.
+ */
+export function bloqueQueIncluye(o: Pick<OfertaBot, 'cta' | 'descripcion'> | null | undefined): string | null {
+    for (const texto of [o?.cta, o?.descripcion]) {
+        const m = String(texto ?? '').replace(/\r\n/g, '\n').match(/(\*?qu[eé] incluye[^\n*]*\*?)[ \t]*\n([\s\S]*?)(?:\n[ \t]*\n|$)/i);
+        if (m && m[2].trim()) return `${m[1].trim()}\n${m[2].trim()}`;
+    }
+    return null;
+}
+
+/** ¿El texto de la oferta ya le dice cómo pagar (cuentas, Nequi, llave)? Pura. */
+export function ofertaTraeComoPagar(o: Pick<OfertaBot, 'cta' | 'descripcion'> | null | undefined): boolean {
+    const t = sinTildes([o?.cta, o?.descripcion].filter(Boolean).join('\n'));
+    return /\bcomo pagar\b|\bnequi\b|\bdaviplata\b|\bllave\b|\bbre-?b\b|\bcuenta (de ahorros|corriente)\b/.test(t);
 }
 
 /** Filas para elegir la fecha (≤ 10): «Sáb 5 dic · 7:00 a. m.», con lugar y público en la descripción. */
