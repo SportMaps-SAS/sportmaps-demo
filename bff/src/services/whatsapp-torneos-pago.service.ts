@@ -24,6 +24,7 @@
 
 import { supabase } from '../config/supabase';
 import { normalizarFrase } from './whatsapp-reglas-turno';
+import { sinServiciosSoloDeLaEscuela } from './servicio-solo-escuela';
 import { conRecargoDeLink, ABONO_MINIMO_PCT, motivoConPropuesta } from './whatsapp-pago-esperado.service';
 
 export interface ItemDeTorneo {
@@ -158,10 +159,11 @@ export function motivoTorneo(e: {
 export async function cargarItemsDeTorneo(schoolId: string): Promise<ItemDeTorneo[]> {
     try {
         const { data, error } = await supabase.from('school_tournament_items')
-            .select('id, name, price, per_athlete, allow_installments, event_id, active')
+            .select('id, name, price, per_athlete, allow_installments, event_id, active, opciones')
             .eq('school_id', schoolId).eq('active', true).limit(200);
         if (error || !Array.isArray(data)) return [];
-        return (data as any[]).map((r) => ({
+        // Las convocatorias (solo de la escuela) no son torneos: un comprobante de $145.000 no se cruza con ellas.
+        return sinServiciosSoloDeLaEscuela(data as any[]).map((r) => ({
             id: r.id, name: String(r.name ?? ''), price: Number(r.price ?? 0),
             per_athlete: r.per_athlete === true, allow_installments: r.allow_installments === true,
             event_id: r.event_id ?? null, active: r.active !== false,

@@ -43,6 +43,7 @@ import { supabase } from '../config/supabase';
 import { normalizarFrase, type FilaReciente } from './whatsapp-reglas-turno';
 import { esMotivo, type Motivo } from './motivos-de-cobro';
 import { esMigracionPendiente, type TipoServicio } from './ventas-servicios.service';
+import { esServicioSoloDeLaEscuela, sinServiciosSoloDeLaEscuela } from './servicio-solo-escuela';
 import {
     cop, cuandoEs, numeroElegido, pideOQuiereServicio, tokensDistintivos,
 } from './whatsapp-venta-servicios.service';
@@ -261,7 +262,8 @@ export async function serviciosDeAnuncio(
         if (error && esMigracionPendiente(error)) ({ data, error } = await leer(COLUMNAS));
         if (error || !Array.isArray(data)) return [];
         const vigentes = await marcarCuposLlenos(schoolId,
-            (data as unknown as ItemConFicha[]).filter((it) => servicioVigente(it, ahora)), ahora);
+            // Los ítems solo de la escuela (convocatorias, servicio-solo-escuela) nunca se ofrecen ni se venden por el bot.
+            sinServiciosSoloDeLaEscuela(data as unknown as ItemConFicha[]).filter((it) => servicioVigente(it, ahora)), ahora);
         return vigentes.filter((it) => !(opciones.ventaAbierta && ventaCerradaDeItem(it, ahora)));
     } catch {
         return [];
@@ -301,6 +303,7 @@ export async function servicioDeAnuncioPorId(schoolId: string, id: string): Prom
         if (error && esMigracionPendiente(error)) ({ data, error } = await leer(COLUMNAS_M2));
         if (error && esMigracionPendiente(error)) ({ data, error } = await leer(COLUMNAS));
         if (error || !Array.isArray(data) || !data[0]) return null;
+        if (esServicioSoloDeLaEscuela(data[0] as unknown as ItemConFicha)) return null;
         return (await marcarCuposLlenos(schoolId, [data[0] as unknown as ItemConFicha]))[0];
     } catch {
         return null;

@@ -41,6 +41,7 @@ import {
 } from './whatsapp-plantillas.service';
 import { escuelaActivaEn, HORAS_SILENCIO_ESCUELA } from './whatsapp-modo-discreto';
 import { marcaPorNombre } from './whatsapp-tipo-contacto';
+import { sinServiciosSoloDeLaEscuela } from './servicio-solo-escuela';
 import { frenoDeCalidad, MOTIVO_LEGIBLE, type MotivoFreno } from './whatsapp-campanas-freno';
 import { leerOptinsDeContactos, sinPromociones } from './whatsapp-optin.service';
 import { cupoMetaDelNumero, inicioDelDiaCot } from './whatsapp-campanas-cupo';
@@ -1295,9 +1296,10 @@ export async function compradoresDeServicio(schoolId: string, servicioId: string
 export async function serviciosParaCampana(schoolId: string): Promise<{ id: string; nombre: string }[]> {
     try {
         const { data, error } = await supabase.from('school_tournament_items')
-            .select('id, name').eq('school_id', schoolId).eq('active', true).order('name').limit(100);
+            .select('id, name, opciones').eq('school_id', schoolId).eq('active', true).order('name').limit(100);
         if (error) return [];
-        return ((data as any[]) ?? []).map((i) => ({ id: String(i.id), nombre: String(i.name ?? '') }));
+        // Una convocatoria (solo de la escuela) no se vende con una campaña de servicio.
+        return sinServiciosSoloDeLaEscuela((data as any[]) ?? []).map((i) => ({ id: String(i.id), nombre: String(i.name ?? '') }));
     } catch {
         return [];
     }

@@ -37,7 +37,7 @@ import { blockPwaReload, unblockPwaReload } from '@/pwa/reloadGuard';
 import MercadoPagoBrick from '@/components/checkout/MercadoPagoBrick';
 import { resolvePaymentAccounts, resolvePaymentLink, accountDisplayLabel, existingChargeInfo, type PaymentChargeCategory } from '@/lib/payment-accounts';
 import { definicionDeMotivo } from '@/lib/motivosDeCobro';
-import { parseOpciones, precioDeServicio } from '@/lib/preciosDeServicio';
+import { parseOpciones, precioDeServicio, servicioSoloDeLaEscuela } from '@/lib/preciosDeServicio';
 import {
   camposDeCategoria,
   conceptoDeServicios,
@@ -237,7 +237,8 @@ export function PaymentCheckoutModal({
         pedir('id, name, price', true),
         pedir('id, name, price', false),
       ] as any);
-      setTournCatalog((items ?? []).map(itemDeServicio));
+      // Un ítem solo de la escuela (convocatorias: lo registra la escuela) no se ofrece a las familias.
+      setTournCatalog((items ?? []).filter((r) => !servicioSoloDeLaEscuela(r)).map(itemDeServicio));
       setTournLoaded(true);
     })();
   }, [open, schoolId, mode]);
