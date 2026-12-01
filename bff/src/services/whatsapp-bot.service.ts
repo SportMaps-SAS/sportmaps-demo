@@ -132,6 +132,7 @@ import {
 import { atenderAusenciaEnBot } from './whatsapp-ausencias.service';
 import { clasificarMensajeFamilia } from './gemini-decisions.service';
 import { modoDiscreto, escuelaActiva, escuelaActivaEn, revisarPendientesSinRespuesta } from './whatsapp-modo-discreto';
+import { retomaEnCurso, clubSigueEnLaCharla } from './whatsapp-retoma-silencio';
 import {
     ajustesWhatsAppDeEscuela, atencionPresencialDeEscuela, embudoActivo, modoDiscretoDeEscuela, temasAPersonaDeEscuela,
     modoDiscretoEfectivo, type AjustesWhatsAppEscuela,
@@ -283,6 +284,18 @@ function anotarPasoSoltado(p: NonNullable<EscuelaDelTurno['pasoSoltado']>): void
 /** Modo discreto efectivo: el de la escuela del turno; fuera de un turno, el global. */
 function discretoEnBot(): boolean {
     return escuelaDelTurno.getStore()?.discreto ?? modoDiscreto();
+}
+
+/**
+ * ¿Calla el bot porque la escuela está en la conversación? (P4 / modo discreto). En el turno de una RETOMA
+ * (whatsapp-retoma-silencio: el club escribió, la familia preguntó y nadie le contestó en 15 min) el silencio
+ * se relaja: solo calla si el club escribió DESPUÉS del entrante que se retoma o en los últimos minutos.
+ */
+function silencioPorLaEscuela(recientes: FilaReciente[]): boolean {
+    const base = discretoEnBot() ? escuelaActivaEn(recientes) : humanoReciente(recientes, SILENCIO_HUMANO_MIN);
+    if (!base) return false;
+    const retoma = retomaEnCurso();
+    return retoma ? clubSigueEnLaCharla(recientes, retoma) : true;
 }
 
 /**
@@ -509,7 +522,7 @@ async function cuerpoDelTurno(
     //     ya está ahí).
     //     Modo discreto (2026-10-29): la ventana es de 12 h y cuenta también sus
     //     respuestas rápidas («Bienvenidos a Dynasty…»), ver `escritoPorLaEscuela`.
-    if (discretoEnBot() ? escuelaActivaEn(recientes) : humanoReciente(recientes, SILENCIO_HUMANO_MIN)) {
+    if (silencioPorLaEscuela(recientes)) {
         // Excepción 2026-11-11 (Monster): quien pide un SERVICIO del catálogo («quiero inscribir a mi hijo para el
         // vacacional») recibe la ficha aunque la escuela haya escrito hace poco; para todo lo demás sigue el silencio.
         if (await servicioAunqueAtiendaLaEscuela(integration, conversationId, contactWaId, text, botonId, recientes)) return;
@@ -1089,7 +1102,11 @@ export function saludoSinContenido(texto: string | null | undefined, equipo: Rea
  */
 async function laEscuelaEstaEnLaCharla(conversationId: string, minutos: number = VENTANA_NO_INTERVENIR_MIN): Promise<boolean> {
     try {
-        return escuelaEscribioHace(await mensajesRecientes(conversationId), minutos);
+        const filas = await mensajesRecientes(conversationId);
+        // Retoma (whatsapp-retoma-silencio): el club ya tuvo sus minutos y no contestó.
+        const retoma = retomaEnCurso();
+        if (retoma) return escuelaEscribioHace(filas, minutos) && clubSigueEnLaCharla(filas, retoma);
+        return escuelaEscribioHace(filas, minutos);
     } catch {
         return false;
     }
@@ -3572,7 +3589,7 @@ async function avisarClubAparteDeLaVenta(
         if (yaDicho) return;
         // La escuela está escribiendo: la conversación es suya.
         const recientes = await mensajesRecientes(conversationId);
-        if (discretoEnBot() ? escuelaActivaEn(recientes) : humanoReciente(recientes, SILENCIO_HUMANO_MIN)) return;
+        if (silencioPorLaEscuela(recientes)) return;
         await deliver(integration, conversationId, contactWaId,
             // Sin clase de prueba hoy (bot-ofertas) el texto no la nombra.
             textoClubAparteDeLaVenta(venta.item, {
@@ -3605,7 +3622,7 @@ async function botonDelClubEnLaVenta(
         if (pidioElClubConTexto(despues)) return null;
         const recientes = await mensajesRecientes(conversationId);
         // La escuela está escribiendo: la conversación es suya (el botón tampoco avanza nada).
-        if (discretoEnBot() ? escuelaActivaEn(recientes) : humanoReciente(recientes, SILENCIO_HUMANO_MIN)) {
+        if (silencioPorLaEscuela(recientes)) {
             return 'escuela_atendiendo';
         }
         marcarVentaEnElTurno(v.venta.item);
@@ -3688,7 +3705,7 @@ async function atenderVentaCerradaEnBot(
         if (lead && await cobroPrevioDelServicio(schoolId, { leadId: lead.id }, item)) return null;
         const recientes = await mensajesRecientes(conversationId);
         // La escuela está escribiendo: la conversación es suya.
-        if (discretoEnBot() ? escuelaActivaEn(recientes) : humanoReciente(recientes, SILENCIO_HUMANO_MIN)) {
+        if (silencioPorLaEscuela(recientes)) {
             await marcarAbiertaSinAviso(conversationId);
             return 'escuela_atendiendo';
         }
@@ -3727,7 +3744,7 @@ async function atenderVentaDelDesconocido(
     const botonVenta = parsearBotonDeVenta(botonId);
     if (botonVenta) {
         const recientes = await mensajesRecientes(conversationId);
-        if (discretoEnBot() ? escuelaActivaEn(recientes) : humanoReciente(recientes, SILENCIO_HUMANO_MIN)) {
+        if (silencioPorLaEscuela(recientes)) {
             await marcarAbiertaSinAviso(conversationId);
             return 'escuela_atendiendo';
         }
@@ -3746,7 +3763,7 @@ async function atenderVentaDelDesconocido(
         if (!v) return null;
         const recientes = await mensajesRecientes(conversationId);
         // La escuela está escribiendo: la conversación es suya (modo discreto: 12 h).
-        if (discretoEnBot() ? escuelaActivaEn(recientes) : humanoReciente(recientes, SILENCIO_HUMANO_MIN)) {
+        if (silencioPorLaEscuela(recientes)) {
             await marcarAbiertaSinAviso(conversationId);
             return 'escuela_atendiendo';
         }
@@ -8111,7 +8128,18 @@ export async function deliver(
     // la base JUSTO antes de enviar: el turno revisa al empezar, pero el modelo
     // tarda segundos y Milena puede escribir en el medio. La confirmación de una
     // baja sí sale: es una instrucción al sistema, no una charla.
-    if (!PASOS_CON_LA_ESCUELA_ACTIVA.has(String((context as any)?.step ?? ''))
+    // Retoma (whatsapp-retoma-silencio): el silencio se relaja, pero si el club escribió DESPUÉS del entrante
+    // que se retoma (o en los últimos minutos) se aborta, con modo discreto o sin él.
+    const retoma = retomaEnCurso();
+    if (retoma && !PASOS_CON_LA_ESCUELA_ACTIVA.has(String((context as any)?.step ?? ''))) {
+        if (clubSigueEnLaCharla(await mensajesRecientes(conversationId), retoma)) {
+            console.info('[whatsapp-bot] retoma: el club volvió a escribir; no se envía',
+                { conversationId, step: (context as any)?.step ?? null });
+            await marcarAbiertaSinAviso(conversationId);
+            return;
+        }
+        if (!(context as any)?.retoma_de) context = { ...context, retoma_de: retoma.waMessageId };
+    } else if (!PASOS_CON_LA_ESCUELA_ACTIVA.has(String((context as any)?.step ?? ''))
         && await discretoParaEnviar(integration.school_id) && await escuelaActiva(conversationId)) {
         console.info('[whatsapp-bot] modo discreto: la escuela escribió hace poco; no se envía',
             { conversationId, step: (context as any)?.step ?? null });
