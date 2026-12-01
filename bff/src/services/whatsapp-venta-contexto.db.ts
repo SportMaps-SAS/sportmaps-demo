@@ -72,7 +72,7 @@ export interface ContextoDeVenta {
  */
 export async function contextoDeVenta(
     schoolId: string, conversationId: string | null, telefono: string,
-    o: { items?: ItemConFicha[]; mensajes?: FilaReciente[]; ahora?: number } = {},
+    o: { items?: ItemConFicha[]; mensajes?: FilaReciente[]; ahora?: number; cerrarConConvocatoria?: boolean } = {},
 ): Promise<ContextoDeVenta> {
     try {
         const items = o.items ?? await serviciosDeAnuncio(schoolId, o.ahora);
@@ -81,7 +81,7 @@ export async function contextoDeVenta(
             o.mensajes ? Promise.resolve(o.mensajes) : conversationId ? mensajesParaVenta(conversationId) : Promise.resolve([]),
             servicioDelLead(schoolId, telefono),
         ]);
-        return { venta: ventaActiva(mensajes, items, { ahora: o.ahora, leadServicioId }), items };
+        return { venta: ventaActiva(mensajes, items, { ahora: o.ahora, leadServicioId, cerrarConConvocatoria: o.cerrarConConvocatoria }), items };
     } catch {
         return { venta: null, items: [] };
     }

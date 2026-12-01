@@ -63,11 +63,12 @@ import { textoDeEleccion } from './whatsapp-comprobante-de-ficha.service';
 import { infoDeEscuela, fallbackInfoEscuela, horariosDelDia, textoHorarioDeHoy } from './whatsapp-info-escuela.service';
 import {
     esCierreDeCortesia, pideAlgo, seIdentificaComoExterno, preguntaHorarioDeHoy, mencionaCambioOCierre,
-    llamaAPersonaSinPedir,
+    llamaAPersonaSinPedir, esInsulto,
 } from './whatsapp-desconocido-reglas';
 import {
     FLUJO_PUERTA, atenderTurnoPuerta, iniciarPuerta, esBotonPuerta, PASO_PUERTA_MENU, BOTON_PUERTA,
-    iniciarConvocatoria, type CtxPuerta,
+    iniciarConvocatoria, continuarConvocatoriaConTexto, pasarConvocatoriaALaPersona, continuarConElOtroDeportista,
+    PASO_PUERTA_OFERTA, PASO_PUERTA_OFERTA_LISTA, type CtxPuerta, type EstadoPuerta,
 } from './whatsapp-puerta-desconocido';
 import {
     PASO_PAGO_ACLARACION, HORAS_FRENO_ACLARACION, BOTONES_PAGO_MENSUALIDAD, ENTEXTO_PAGO_MENSUALIDAD,
@@ -111,7 +112,8 @@ import {
 } from './whatsapp-clase-cortesia.service';
 import {
     estadoDeOfertas, estadoCerrado, reglasDeOfertasParaIa, textoOfertasParaIa, datosDeRespuesta, detectarGenero,
-    fechaLegible as fechaDeOferta, sumarDias as sumarDiasOferta, type EstadoOfertas,
+    fechaLegible as fechaDeOferta, sumarDias as sumarDiasOferta, type EstadoOfertas, type OfertaBot,
+    datosDeTextoLibre, sedesDeOfertas, variosDeportistas, resumenDeValores, bloqueComoPagar, bloqueQueIncluye, anioDeLosMensajes, type DatosOferta,
 } from './bot-ofertas.service';
 import { preguntaGrupoPorEdad, rangosDeEscuela, elegirGrupo, elegirGrupoEmbudo, textoGrupoParaEdad, tituloGrupo } from './grupos-por-edad.service';
 import {
@@ -2732,6 +2734,7 @@ function ctxPuerta(integration: WhatsAppIntegration, conversationId: string, con
                 : { motivo: motivo === 'club' ? 'puerta_club' : 'puerta_otro', ...(detalle ? { detalle } : {}) }),
         nombrePerfil: () => nombreDelContacto(conversationId),
         edadPrevia: async () => perfilReciente((await entrantesDeTexto(conversationId, 7)).join('\n'))?.edad ?? null,
+        textosPrevios: () => entrantesDeTexto(conversationId, 7),
         guardarLead: async (l) => {
             if (enSimulacion()) return;
             await registrarLeadDeProspecto({
@@ -2812,9 +2815,39 @@ async function preguntarParaOfertasEnBot(
 ): Promise<boolean> {
     if (!o.ofertas.preguntasOfertas || !o.ofertas.ofertas.length) return false;
     try {
-        const genero = o.texto ? detectarGenero(o.texto) : null;
-        return await iniciarConvocatoria(ctxPuerta(integration, conversationId, contactWaId), genero ? { genero } : {}, {
-            encabezado: o.encabezado, ofertas: o.ofertas, step: o.step, contexto: o.contexto,
+        // (2026-11-30, R8/R19) Lo que ya dijo en el mensaje (y en los de estos días) no se le vuelve a preguntar:
+        // género, año (o edad), trayectoria, sede. Con dos deportistas, se va uno a la vez sin perder el otro.
+        const textos = [...(await entrantesDeTexto(conversationId, 7).catch(() => [] as string[])), o.texto ?? '']
+            .filter((t) => t && t.trim());
+        const todo = textos.join('\n');
+        const varios = variosDeportistas(todo, o.ofertas.hoy);
+        // (Auditoría 2, e) Género, trayectoria y sede de lo que contó; el AÑO solo del último mensaje que traiga uno
+        // pegado a «nació / nacida / año de nacimiento» (nunca de la unión de mensajes ni el mínimo). Una edad, solo
+        // si queda claramente fuera de todas las ofertas (si no, se le pregunta el año).
+        const { anio: _a, anios: _as, edad: _e, ...resto } = datosDeTextoLibre(todo, o.ofertas.hoy, sedesDeOfertas(o.ofertas.ofertas));
+        void _a; void _as; void _e;
+        const anio = anioDeLosMensajes(textos, o.ofertas);
+        const leido: Partial<DatosOferta> = { ...resto, ...(anio != null ? { anio } : {}) };
+        const prefill: Partial<DatosOferta> = varios
+            ? {}
+            : Object.fromEntries(Object.entries(leido).filter(([, v]) => v != null)) as Partial<DatosOferta>;
+        if (!varios && !prefill.genero && o.texto) {
+            const g = detectarGenero(o.texto);
+            if (g) prefill.genero = g;
+        }
+        // «¿Cuánto cuesta?» al arrancar: los valores de una vez (de la base), y luego las preguntas para su fecha.
+        const pide = o.texto ?? '';
+        const valores = pidePrecio(pide) || /\bcu[aá]nto (cuesta|cuestan|vale|valen|es|son|sale|cobran)\b/i.test(pide)
+            ? resumenDeValores(o.ofertas) : null;
+        const encabezado = [
+            o.encabezado,
+            valores ? `${valores}\n\nPara decirte las fechas y el lugar exactos de tu grupo:` : '',
+            !valores && pide.split(/\s+/).length <= 25 ? mesesConJornadas(pide, o.ofertas) : '',
+            varios ? 'Vamos con un deportista a la vez 🙌 Empecemos con el primero; después te muestro la del otro.' : '',
+        ].filter((x) => x && x.trim()).join('\n\n');
+        return await iniciarConvocatoria(ctxPuerta(integration, conversationId, contactWaId), prefill, {
+            encabezado, ofertas: o.ofertas, step: o.step, contexto: o.contexto,
+            ...(varios ? { datos: { variosDeportistas: true } } : {}),
         });
     } catch (e: any) {
         console.warn('[whatsapp-bot] no se pudo arrancar la convocatoria guiada', { conversationId, err: e?.message });
@@ -3248,6 +3281,16 @@ async function atenderAnuncioEnBot(
         const iniciarConvocatoriaGuiada = async (): Promise<boolean> => {
             const of = await ofertasDeLaEscuela(integration.school_id);
             if (!of.preguntasOfertas || !of.ofertas.length) return false;
+            // (R9) La convocatoria no se presenta como la venta de otro servicio («Te ayudo con el Vacacional»).
+            marcarVentaEnElTurno(null);
+            // (2026-11-30) Un mensaje largo que pregunta varias cosas y nombra la convocatoria de pasada («…no me quedó
+            // claro si es lo mismo que la convocatoria»): primero se le CONTESTA con la ficha; el flujo, si quiere, después.
+            if (text.split(/\s+/).length > 35 && preguntaConcreta(text)
+                && await responderProspectoConIa(integration, conversationId, contactWaId, text, recientes,
+                    await ajustesDeLaEscuela(integration.school_id))) {
+                await abrirEnBuzon(integration, conversationId, contactWaId, { motivo: 'prospecto' });
+                return true;
+            }
             const saludo = await saludoDePresentacion(conversationId, await nombreDeEscuela(integration.school_id));
             if (!(await preguntarParaOfertasEnBot(integration, conversationId, contactWaId, {
                 ofertas: of, encabezado: saludo, step: PASO_DESCONOCIDO_ESCOLAR, texto: text,
@@ -3363,7 +3406,12 @@ function ventaDelTurno(integration: WhatsAppIntegration, conversationId: string,
             const items = await serviciosDelTurno(integration.school_id);
             if (!items.length) return null;
             const mensajes = await mensajesVentaDelTurno(conversationId);
-            const { venta } = await contextoDeVenta(integration.school_id, conversationId, contactWaId, { items, mensajes });
+            // (2026-11-30, R16) Una convocatoria mostrada después cierra la venta (solo para el turno del bot).
+            const { venta } = await contextoDeVenta(integration.school_id, conversationId, contactWaId, {
+                items, mensajes,
+                // (Auditoría 4) Solo con ofertas vigentes; sin ellas, como develop (incluido el respaldo del lead del servicio).
+                cerrarConConvocatoria: (await ofertasDeLaEscuela(integration.school_id)).ofertas.length > 0,
+            });
             return venta ? { venta, mensajes } : null;
         } catch {
             return null;
@@ -3458,7 +3506,12 @@ function ctxVentaServicio(
             leadId: async () => (await leadDeVenta(schoolId, contactWaId))?.id,
             cobro: (dueno, item) => cobroPrevioDelServicio(schoolId, dueno, item),
         }),
-        responderPregunta: (p) => responderPreguntaDeServicio(p),
+        // (Ronda 4) La lista blanca por TEMA de dinero solo con ofertas vigentes o embudo activo; si no, como develop.
+        responderPregunta: async (p) => responderPreguntaDeServicio({
+            ...p,
+            // (Auditoría 4) Familias identificadas: como develop.
+            estricto: !o.familia && ((await ofertasDeLaEscuela(schoolId)).ofertas.length > 0 || embudoActivo(await ajustesDeLaEscuela(schoolId))),
+        }),
         enviar: (texto, contexto, botones) => deliver(integration, conversationId, contactWaId, texto, contexto,
             botones?.length ? { botones } : undefined),
         avisarEscuela: (detalle) => abrirEnBuzon(integration, conversationId, contactWaId,
@@ -4428,6 +4481,11 @@ async function atenderDisputaDePago(
     texto: string, rafaga: string | null = null,
     /** Responde antes lo que el mismo mensaje pregunta aparte (p. ej. la clínica); true si contestó. */
     antes?: () => Promise<boolean>,
+    /**
+     * (Auditoría 4) true = un desconocido / prospecto. Solo ahí corre R12 («ya pagué» sin foto → se le pide). Familias
+     * (`debe_registrarse` o identificadas): como develop.
+     */
+    esDesconocido = false,
 ): Promise<boolean> {
     try {
         if (!esDisputaDePago(texto) && !esDisputaDePago(rafaga)) return false;
@@ -4439,6 +4497,18 @@ async function atenderDisputaDePago(
             return true;
         }
         if (antes) await antes().catch(() => false);
+        // (2026-11-30, R12) «Ya pagué / hice el pago» sin la foto (no un reclamo por una deuda): se le pide el
+        // comprobante. La escuela lo ve igual; el bot nunca dice «aprobado».
+        // (Auditoría 2) Se mira la ráfaga COMPLETA: un reclamo en otro mensaje + «ya pagué» es una disputa.
+        const otros = normalizarFrase(String(rafaga ?? '').replace(texto, ' '));
+        const reclamoEnLaRafaga = !!otros && (esDisputaDePago(otros) || RECLAMO_DE_PAGO.test(otros));
+        // (Auditoría 3, R12 acotado) Solo en escuelas con ofertas vigentes o embudo activo; en las demás, lo de develop.
+        const conVentaGuiada = async () => (await ofertasDeLaEscuela(integration.school_id)).ofertas.length > 0
+            || embudoActivo(await ajustesDeLaEscuela(integration.school_id));
+        if (esDesconocido && esAvisoDePagoSinReclamo(texto) && !reclamoEnLaRafaga && !adjuntoEnLaRafaga(await mensajesRecientes(conversationId))
+            && await conVentaGuiada()) {
+            return (await pedirFotoDelComprobante(integration, conversationId, contactWaId, texto)) !== null;
+        }
         await deliver(integration, conversationId, contactWaId, textoDisputaDePago(),
             { step: PASO_DISPUTA_DE_PAGO });
         await abrirEnBuzon(integration, conversationId, contactWaId, {
@@ -4577,6 +4647,8 @@ export type ResultadoDesconocido =
     | ResultadoAnuncio
     | ResultadoVenta
     | 'referido' | 'referidos_info'
+    /** (2026-11-30) «Ya pagué» sin la foto: se le pide el comprobante (nunca «aprobado»). */
+    | 'pide_comprobante'
     | 'frenado' | 'silencio';
 
 /**
@@ -4776,7 +4848,7 @@ async function atenderDesconocidoEnEscuela(
     // y la parte de la cuenta se avisa a la escuela (Monster 2026-11-05, 14:12).
     const cacheDisputa: { recientes?: FilaReciente[] } = {};
     if (!botonId && origen === 'texto' && await atenderDisputaDePago(integration, conversationId, contactWaId, text, rafaga,
-        async () => Boolean(await atenderAnuncioEnBot(integration, conversationId, contactWaId, text, botonId, 'texto', cacheDisputa)))) {
+        async () => Boolean(await atenderAnuncioEnBot(integration, conversationId, contactWaId, text, botonId, 'texto', cacheDisputa)), true)) {
         return 'disputa_de_pago';
     }
 
@@ -4789,6 +4861,20 @@ async function atenderDesconocidoEnEscuela(
     //         va antes de los demás flujos. Ver whatsapp-pagar-mensualidad.ts.
     const alPago = await aclararPagoDeMensualidad(integration, conversationId, contactWaId, text, botonId, 'responder');
     if (alPago) return alPago;
+
+    // 0a-quinquies. (2026-11-30, Monster: «si cambian de conversación o preguntan horarios, todo debe ser fluido») Con
+    //     la convocatoria guiada en curso (lo último del bot es ella: sus preguntas o su lista, 7 días), el texto libre
+    //     lo atiende ella: la respuesta al paso, los datos que traiga («¿para 2015?», «es 2014, no 2016», «mejor
+    //     Norte»), una persona si la pide, la foto si dice que ya pagó, y lo demás el modelo con la oferta que vio.
+    //     Nunca el silencio, nunca reiniciar la convocatoria, nunca la venta de otro servicio que ya quedó atrás.
+    const enConvocatoria = await atenderConvocatoriaEnCurso(integration, conversationId, contactWaId, text, botonId, rafaga);
+    if (enConvocatoria) return enConvocatoria;
+
+    // (2026-11-30, R13) Un proveedor u otra institución que llega por un anuncio no recibe la convocatoria.
+    if (!botonId && text && seIdentificaComoExterno(rafaga, text)) {
+        await abrirEnBuzon(integration, conversationId, contactWaId);
+        return 'externo';
+    }
 
     const cacheAnuncio: { recientes?: FilaReciente[] } = {};
     const porAnuncio = await atenderAnuncioEnBot(integration, conversationId, contactWaId, text, botonId, 'anuncio', cacheAnuncio);
@@ -5031,6 +5117,13 @@ async function atenderDesconocidoEnEscuela(
     }
     // «Ya no quiero entrenar vóley»: el tema «inscripción» tampoco abre la puerta si dijo que no (Monster 2026-11-12).
     if ((!tema && !prospecto) || (tema === 'inscripcion' && !prospecto && desisteDeProspecto(text))) {
+        // (2026-11-30, R1/R1b/R1c) Una pregunta concreta en frío («¿tienen natación?», «Hola cuánto vale», «¿clases para
+        // adultos los lunes?») se CONTESTA con la ficha antes de la bienvenida; «necesito hablar con alguien» va a una
+        // persona. Antes: silencio o la bienvenida con sedes que no contestaba nada.
+        if (!botonId && !desisteDeProspecto(text) && (await ajustesDeAtencion(integration.id)).responderProspectos) {
+            const enFrio = await contestarEnFrio(integration, conversationId, contactWaId, text, rafaga);
+            if (enFrio) return enFrio;
+        }
         // Escuela con embudo (B2, P4): el «Hola» de un número nuevo recibe SU bienvenida con sus sedes.
         if (await darBienvenidaDeEmbudo(integration, conversationId, contactWaId, text, botonId)) return 'bienvenida';
         // Bienvenida al saludo suelto del desconocido (apagada salvo en las escuelas de
@@ -5105,7 +5198,13 @@ async function atenderDesconocidoEnEscuela(
             // el bot acaba de contestar (10 min): ahí la respuesta está a la vista y repetirla es ruido.
             const preguntaNueva = pideInformacionDeLaEscuela(nuevo) && mensajeConContenido(nuevo)
                 && !embudoActivo(ajustesEscuela) && !botHabloHacePoco(recientes, 10 * 60_000);
-            if (seguimiento === 'frenado' && !preguntaNueva) return 'frenado';
+            if (seguimiento === 'frenado' && !preguntaNueva) {
+                // (Re-auditoría) Con ofertas o embudo, una pregunta real no queda en silencio (el freno evita repetir
+                // el MISMO texto, no callar una pregunta nueva). Sin ellas, como develop.
+                // Con embudo no: su propio acuse (embudo_pregunta_a_la_escuela) sale más abajo.
+                if (embudoActivo(ajustesEscuela)) return 'frenado';
+                return (await acuseDePreguntaSinRespuesta(integration, conversationId, contactWaId, nuevo)) ?? 'frenado';
+            }
             if (seguimiento && seguimiento !== 'frenado') {
                 if (!enSimulacion()) {
                     await registrarLeadDeProspecto({
@@ -5116,7 +5215,10 @@ async function atenderDesconocidoEnEscuela(
                 return seguimiento;
             }
             if (await pasoReciente(conversationId, PASO_PROSPECTO_SEGUIMIENTO, 24)) {
-                if (!preguntaNueva) return 'frenado';
+                if (!preguntaNueva) {
+                    if (embudoActivo(ajustesEscuela)) return 'frenado';
+                    return (await acuseDePreguntaSinRespuesta(integration, conversationId, contactWaId, nuevo)) ?? 'frenado';
+                }
                 // Ya se le dijo «pasé tu mensaje» hoy: el acuse corto (el mismo texto no sale dos veces en 30 min).
                 await deliver(integration, conversationId, contactWaId,
                     'Anotado 🙌 Esa pregunta también se la pasé a la escuela y te responde por aquí.',
@@ -5158,6 +5260,18 @@ async function atenderDesconocidoEnEscuela(
     // para quien ya es de la escuela, el enlace para quien no. Uno solo, no
     // dos: es el mismo freno de 30 días y dos mensajes seguidos a un número
     // desconocido ya parecen spam.
+    // (2026-11-30, R10) Un interesado que pregunta dónde, horarios, inscripción Y mensualidad recibe la respuesta (la
+    // ficha), no el pedido del correo. El correo, solo si dice que ya es del club.
+    // (Auditoría 2) Solo en escuelas con ofertas vigentes o embudo activo: en las demás (Dynasty), lo de antes.
+    if (tema === 'pagos' && prospecto && !botonId && !diceSerDelClub(todoDelProspecto(textosProspecto, text))
+        && preguntaMasQuePrecio(text)
+        && (embudoActivo(ajustesEscuela) || (await ofertasDeLaEscuela(integration.school_id)).ofertas.length > 0)) {
+        if (await responderProspectoConIa(integration, conversationId, contactWaId, (rafaga || text).trim(),
+            await mensajesRecientes(conversationId), ajustesEscuela)) {
+            await abrirEnBuzon(integration, conversationId, contactWaId, { motivo: 'prospecto' });
+            return 'prospecto_ia';
+        }
+    }
     if (tema === 'pagos' && preguntaPrecioComoProspecto(text)) {
         const enlaceCombinado = await enlaceDeInscripcion(integration.school_id);
         // Modo discreto: al interesado no se le pide el correo; va solo lo suyo.
@@ -5285,6 +5399,14 @@ async function atenderDesconocidoEnEscuela(
         return contestar('ofertas_vigentes');
     }
 
+    // (2026-11-30, R1c) «¿Tienen clases para adultos los lunes en la noche?»: primero la respuesta (ficha), después
+    // el embudo con sus sedes. Antes, solo la bienvenida con sedes, sin contestar nada.
+    if (embudoActivo(ajustesEscuela) && !botonId && preguntaConcreta(rafaga || text)
+        && await responderProspectoConIa(integration, conversationId, contactWaId, (rafaga || text).trim(),
+            await mensajesRecientes(conversationId), ajustesEscuela)) {
+        await iniciarEmbudoEnBot(integration, conversationId, contactWaId, { saludo: '', step: PASO_DESCONOCIDO_ESCOLAR });
+        return contestar('prospecto_ia');
+    }
     if (embudoActivo(ajustesEscuela) && await iniciarEmbudoEnBot(integration, conversationId, contactWaId,
         { saludo, step: PASO_DESCONOCIDO_ESCOLAR })) {
         return contestar('embudo');
@@ -5732,6 +5854,10 @@ async function responderProspectoConIa(
     nuevo: string,
     recientes: FilaReciente[],
     ajustesEscuela: AjustesWhatsAppEscuela,
+    /** (2026-11-30, R18) Lo que la convocatoria guiada ya sabe (no se le vuelve a preguntar). */
+    contexto: string | null = null,
+    /** (2026-11-30) La oferta que se le mostró (su bloque «Cómo pagar» manda sobre el de las demás). */
+    vista: OfertaBot | null = null,
 ): Promise<boolean> {
     if (!nuevo.trim()) return false;
     try {
@@ -5745,14 +5871,485 @@ async function responderProspectoConIa(
         const respuesta = await redactarRespuestaDeProspecto({
             schoolId, conversationId, escuela, nuevo, recientes,
             grupos: info ? fallbackInfoEscuela(info) : null,
-            precios, enlace,
+            precios, enlace, contexto,
         });
-        if (!respuesta) return false;
-        await deliver(integration, conversationId, contactWaId, respuesta, { step: PASO_PROSPECTO_IA });
+        // (2026-11-30, decisión del dueño) El modelo no habla de dinero con un interesado (lista blanca por tema en
+        // limpiarRespuesta). Lo de dinero que preguntó lo contesta el CÓDIGO con datos de la base: valores
+        // (resumenDeValores o los precios de la escuela), el bloque «Cómo pagar» de la oferta y, si dice que pagó o
+        // pregunta por su pago, «Recibido, la escuela lo revisa» (con comprobante) o el pedido de la foto. Solo en
+        // escuelas con ofertas vigentes o embudo activo: en las demás, lo de antes (el respaldo de quien llama).
+        const tema = temaDeDineroEntrante(nuevo);
+        let dinero: string | null = null;
+        if (tema.length) {
+            const of = await ofertasDeLaEscuela(schoolId);
+            if (of.ofertas.length || embudoActivo(ajustesEscuela)) {
+                const conComprobante = tema.includes('estado')
+                    && (adjuntoEnLaRafaga(recientes) || await comprobanteEnColaDe(integration, contactWaId));
+                dinero = respuestaDeDineroDesdeDatos(tema, { ofertas: of, vista, precios, conComprobante });
+                if (dinero && (tema.includes('estado') || tema.includes('otro_cobro'))) {
+                    await abrirEnBuzon(integration, conversationId, contactWaId, {
+                        motivo: 'puerta_otro', detalle: tema.includes('estado')
+                            ? `Pregunta por su pago (el bot no dice su estado): «${nuevo.slice(0, 300)}».`
+                            : `Pregunta por un valor que no es de la convocatoria: «${nuevo.slice(0, 300)}».`,
+                    });
+                }
+            }
+        }
+        const texto = [respuesta, dinero].filter((x): x is string => !!x && !!x.trim()).join('\n\n');
+        if (!texto) return false;
+        await deliver(integration, conversationId, contactWaId, texto,
+            { step: PASO_PROSPECTO_IA, ...(dinero ? { dinero_desde_datos: tema } : {}) });
         return true;
     } catch (err: any) {
         console.error('[whatsapp-bot] respuesta del modelo al prospecto falló', err?.message || err);
         return false;
+    }
+}
+
+// ─── Convocatoria guiada en curso y preguntas en frío (2026-11-30, Monster: fluidez) ───────────
+
+/** Días que la convocatoria guiada sigue siendo «de lo que se está hablando». */
+const DIAS_CONVOCATORIA_EN_CURSO = 7;
+/** step del pedido de la foto a quien dice que ya pagó. */
+export const PASO_PIDE_COMPROBANTE = 'pide_comprobante';
+
+/**
+ * ¿Avisa que YA PAGÓ («ya pagué», «ya hice el pago de la convocatoria por Nequi») sin reclamar por una deuda o un
+ * cobro (correo que dice que debe, «me siguen cobrando», «no aparece», saldo a favor, «ya envié el comprobante»)? Pura.
+ */
+export function esAvisoDePagoSinReclamo(texto: string | null | undefined): boolean {
+    const t = normalizarFrase(texto);
+    if (!t) return false;
+    if (!/\b(ya )?(pague|hice el pago|realice el pago|hice la transferencia|hice la consignacion|consigne|transferi)\b/.test(t)) return false;
+    return !/\b(debo|deuda|cobr\w+|correo|aparece|apareciendo|a favor|descuento|reflej\w+|envie|mande|adjunte|subi|mes pasado|semana pasada|ayer|anteayer|hace \w+ (dias|semanas|meses)|mensualidad)\b/.test(t);
+}
+const PIDE_PERSONA = /\b(asesor|asesora|una persona|humano|alguien (del club|de la escuela)|hablar con (alguien|una persona|la escuela|el club))\b/;
+/** ¿Pagó en efectivo / en mano (no hay comprobante que mandar)? Pura. */
+export function pagoEnEfectivo(texto: string | null | undefined): boolean {
+    return /\b(efectivo|en (la )?mano|personalmente|en persona|al profe|a la profe|al entrenador|a la entrenadora)\b/.test(normalizarFrase(texto));
+}
+/** Palabras de reclamo que, en otro mensaje de la ráfaga, vuelven disputa un «ya pagué». */
+const RECLAMO_DE_PAGO = /\b(debo|deuda|cobr\w+|correo|aparece|apareciendo|a favor|descuento|reflej\w+|mes pasado|semana pasada|no me (han|ha) (confirmado|respondido))\b/;
+const DE_PAGO = /\b(pag\w*|abon\w*|consign\w*|efectivo|nequi|daviplata|llave|transfer\w*|cuotas?|plazo|mitad)\b/;
+
+/** Pasos cuya respuesta escrita solo vale si su pregunta es la ÚLTIMA del bot (los botones siguen valiendo). */
+const PASOS_QUE_NO_REVIVEN: ReadonlySet<string> = new Set(['nombre', 'fecha', 'confirmar_nombre', 'confirmar_anio', 'cual_primero']);
+
+/**
+ * ¿La conversación está en la convocatoria guiada? Lee los salientes (más nuevo primero): el estado de la
+ * convocatoria (paso 'oferta') o su lista. null si antes aparece otro flujo del bot (embudo, cortesía…) o una
+ * persona de la escuela escribió después (la conversación es suya). La venta de un servicio no la tapa. Pura.
+ */
+export function convocatoriaEnCursoDe(salientes: FilaReciente[]): { estado: EstadoPuerta | null; datos?: EstadoPuerta['datos'] } | null {
+    let lista = false;
+    // (C2) ¿El bot escribió algo DESPUÉS del estado? Entonces la pregunta del nombre (o de la fecha) ya no es la última
+    // que se le hizo: lo que escriba no se toma como su respuesta («Listo ya pagué» no es un nombre).
+    let posterior = false;
+    // El cierre de la convocatoria (inscripción pasada, «la escuela te escribe», sin oferta para su edad) no lleva
+    // estado: lo que escriba después ya no es la respuesta a un paso («A nequi» no es un nombre), pero la
+    // conversación sigue siendo de la convocatoria (y lo que contó sirve de contexto).
+    let cerrada = false;
+    for (const f of salientes) {
+        if (f.direction !== 'outbound') continue;
+        const p = f.payload ?? {};
+        if (f.ai_generated === false && f.type !== 'template' && !p.campana_id && !p.step) return null;
+        if (p.flujo === FLUJO_PUERTA && p.paso_puerta === 'oferta') {
+            const estado: EstadoPuerta = { paso: 'oferta', datos: p.datos_puerta ?? {} };
+            const abierta = PASOS_QUE_NO_REVIVEN.has(String(estado.datos.ultimoPaso ?? ''));
+            return cerrada || (posterior && abierta) ? { estado: null, datos: estado.datos } : { estado };
+        }
+        posterior = true;
+        if (!p.flujo && (p.intencion === 'puerta_info' || p.pendiente_escuela)) { cerrada = true; continue; }
+        if (p.step === PASO_PUERTA_OFERTA || p.step === PASO_PUERTA_OFERTA_LISTA) { lista = true; continue; }
+        if (p.flujo && p.flujo !== 'venta' && p.flujo !== FLUJO_PUERTA && !lista && !cerrada) return null;
+    }
+    return lista ? { estado: null } : null;
+}
+
+/** Los salientes de la conversación de estos días (más nuevo primero), para `convocatoriaEnCursoDe`. Nunca lanza. */
+async function salientesDeConvocatoria(conversationId: string): Promise<FilaReciente[]> {
+    try {
+        const desde = new Date(Date.now() - DIAS_CONVOCATORIA_EN_CURSO * 24 * 3600_000).toISOString();
+        const { data } = await supabase.from('whatsapp_messages')
+            .select('direction, type, payload, ai_generated, created_at, wa_timestamp')
+            .eq('conversation_id', conversationId).eq('direction', 'outbound')
+            .gte('created_at', desde).order('created_at', { ascending: false }).limit(30);
+        const filas = (Array.isArray(data) ? data : []) as FilaReciente[];
+        const t = (f: FilaReciente) => new Date(f.wa_timestamp || f.created_at || 0).getTime();
+        return filas.slice().sort((a, b) => t(b) - t(a));
+    } catch {
+        return [];
+    }
+}
+
+/** Lo que la convocatoria ya sabe, para el modelo (R18): no se le vuelve a preguntar. Pura. */
+export function contextoDeConvocatoria(estado: EstadoPuerta | null, of: Pick<EstadoOfertas, 'ofertas'>): string | null {
+    const d = estado?.datos;
+    if (!d) return null;
+    const o = d.oferta;
+    const mostradas = (d.mostradas ?? []).map((id) => of.ofertas.find((x) => x.id === id)?.titulo).filter(Boolean);
+    const partes = [
+        o?.genero ? `género: ${o.genero}` : '',
+        o?.anio != null ? `año de nacimiento: ${d.anioTexto ?? o.anio}` : '',
+        o?.trayectoria === true ? `trayectoria: sí${o.detalle ? ` (${o.detalle.slice(0, 120)})` : ''}` : o?.trayectoria === false ? 'trayectoria: no' : '',
+        o?.sede ? `sede: ${o.sede}` : '',
+        o?.nombre ? `deportista: ${o.nombre}` : '',
+        mostradas.length ? `convocatoria que se le mostró (la última de la que se habló): ${mostradas.join(' · ')}` : '',
+        d.ultimoPaso === 'nombre' || d.ultimoPaso === 'fecha' || d.ultimoPaso === 'confirmar_nombre' ? 'ya pidió inscribirse' : '',
+    ].filter(Boolean);
+    return partes.length ? `Lo que ya sabemos: ${partes.join('; ')}.` : null;
+}
+
+/** De qué dinero pregunta el interesado (puede ser más de uno): su valor, cómo pagar, o el estado de SU pago. */
+export type TemaDineroEntrante = 'precio' | 'como_pagar' | 'estado' | 'incluye' | 'otro_cobro';
+
+/**
+ * «¿Cuánto vale?» → precio; «¿cómo pago?», «¿puedo abonar?», «¿por Nequi?» → como_pagar; «ya pagué», «¿ya les llegó
+ * mi pago?», «te mandé el comprobante» → estado. [] si no habla de dinero. Pura.
+ */
+export function temaDeDineroEntrante(texto: string | null | undefined): TemaDineroEntrante[] {
+    const crudo = String(texto ?? '');
+    const n = normalizarFrase(crudo);
+    if (!n) return [];
+    const out: TemaDineroEntrante[] = [];
+    // (Auditoría 4) «¿Cómo está el pago, se puede por Nequi?» o «¿el pago se confirma por aquí?» preguntan CÓMO, no por
+    // SU pago; «¿les llegó mi mensaje?» no es de dinero: el estado exige pago / comprobante / transferencia.
+    const preguntaComo = /\b(como|se puede|puedo|podemos|se confirma|se valida|se hace)\b/.test(n);
+    const estado = !!yaPagoYReclama(crudo) || !!anunciaComprobante(crudo) || esAvisoDePagoSinReclamo(crudo)
+        || /\b(ya )?(pague|pagamos|consigne|transferi|abone|hice (el|la) (pago|transferencia|consignacion|abono))\b/.test(n)
+        || (!preguntaComo && /\b(llego|llegaron|recibieron|recibiste|recibio|vieron|viste|aparece|reflej\w*|registraron|confirmaron|quedo)\b/.test(n)
+            && /\b(pago|comprobante|transferencia|consignacion|abono|plata|dinero)\b/.test(n));
+    if (estado) return ['estado'];
+    // (Auditoría 4) Mensualidad, matrícula, hermanos, uniformes (no la convocatoria): el resumen de convocatorias no
+    // contesta eso. Va «eso te lo confirma la escuela» y a la escuela (sin inventar).
+    if (/\b(mensualidad\w*|matricula|hermanos?|hermanas?|uniformes?)\b/.test(n) && !/\b(convocatori\w*|jornadas?|evaluacion|pruebas?)\b/.test(n)
+        && /\b(cuanto|cuesta|vale|valor|precio|descuento\w*|cobr\w*|pag\w*)\b/.test(n)) return ['otro_cobro'];
+    if (pidePrecio(crudo) || /\bcuanto (cuesta|cuestan|vale|valen|valia|es|son|era|eran|seria|serian|sale|cobran)\b|\b(descuentos?|promo\w*|cyber)\b/.test(n)) out.push('precio');
+    if (/\b(como|donde|por donde|a donde|a que|a cual|cual|por que medio|medios?)\b[^?]{0,40}\b(pag\w*|consign\w*|transfer\w*|nequi|daviplata|llave|cuenta)\b|\b(abon\w*|por partes|cuotas|mitad|efectivo|plazo|nequi|daviplata|llave|bre b|breb|pagar (despues|manana|luego|otro dia)|devuelv\w*|devolucion\w*|reembols\w*)\b/.test(n)) out.push('como_pagar');
+    // (Ronda 4, N10) Qué se paga / qué incluye / enero / devolución: el bloque «Qué incluye» de la oferta que vio.
+    if ((/\b(incluye|incluyen|incluido|incluida|cubre)\b/.test(n) && /\b(valor|precio|pago|inscripcion|cuesta|cobr\w*)\b/.test(n))
+        || /\b(tambien|aparte|adicional|extra)\b.{0,25}\b(se paga\w*|se cobra\w*|pag\w*|cobr\w*)\b|\b(se paga\w*|se cobra\w*|hay que pagar|toca pagar)\b.{0,25}\b(aparte|tambien|adicional|extra)\b/.test(n)
+        || (/\benero\b/.test(n) && /\b(pag\w*|cobr\w*|cuesta|vale|gratis|incluid\w*)\b/.test(n))
+        || /\b(devuelv\w*|devolucion\w*|reembols\w*)\b/.test(n)) out.push('incluye');
+    return out;
+}
+
+/**
+ * La respuesta de dinero que sale del CÓDIGO, con datos de la base (nunca del modelo). Precio: «Valores de las
+ * convocatorias» (resumenDeValores) o, sin ofertas con valor, los precios de la escuela. Cómo pagar: el bloque
+ * «Cómo pagar» de la oferta que vio o, si todas las ofertas que cobran traen el mismo, ese. Estado de su pago:
+ * «Recibido, la escuela lo revisa» si hay comprobante; si no, el pedido de la foto. Nunca «aprobado» ni
+ * «confirmado». null si no hay datos para contestar (quien llama sigue con lo de siempre). Pura.
+ */
+export function respuestaDeDineroDesdeDatos(
+    tema: readonly TemaDineroEntrante[],
+    d: { ofertas: Pick<EstadoOfertas, 'ofertas' | 'descuentoPromo' | 'hoy'>; vista?: OfertaBot | null; precios?: string | null; conComprobante?: boolean },
+    ahora: Date | number = Date.now(),
+): string | null {
+    if (tema.includes('otro_cobro')) return 'Eso te lo confirma la escuela por aquí 🙌 Ya le pasé tu pregunta.';
+    if (tema.includes('estado')) {
+        return d.conComprobante
+            ? 'Recibido 🙌 La escuela lo revisa y te responde por aquí.'
+            : 'Para que la escuela lo revise, mándame por aquí la foto o el PDF del comprobante 🙌 La escuela te responde por este chat.';
+    }
+    const partes: string[] = [];
+    // (Ronda 4, N10) «Qué incluye» de la oferta que vio (o el común a todas si no vio ninguna); sin el bloque, nada.
+    if (tema.includes('incluye')) {
+        let incluye = bloqueQueIncluye(d.vista ?? null);
+        if (!incluye && !d.vista) {
+            const todos = [...new Set(d.ofertas.ofertas.map((o) => bloqueQueIncluye(o)))];
+            incluye = todos.length === 1 ? todos[0] : null;
+        }
+        if (incluye) partes.push(incluye);
+    }
+    if (tema.includes('precio')) {
+        const valores = resumenDeValores(d.ofertas, ahora) ?? (d.precios?.trim() ? d.precios.trim() : null);
+        if (valores) partes.push(valores);
+    }
+    if (tema.includes('como_pagar')) {
+        let bloque = bloqueComoPagar(d.vista ?? null);
+        // Sin la oferta que vio: el bloque solo si TODAS las ofertas que cobran lo traen igual (si la que vio no lo trae,
+        // no se le presta el de otra).
+        if (!bloque && !d.vista) {
+            const todos = [...new Set(d.ofertas.ofertas.filter((o) => o.requierePago).map((o) => bloqueComoPagar(o)))];
+            bloque = todos.length === 1 ? todos[0] : null;
+        }
+        if (bloque) partes.push(`${bloque}\n\nCuando pagues, mándame por aquí la foto del comprobante y la escuela lo revisa 🙌`);
+    }
+    return partes.length ? partes.join('\n\n') : null;
+}
+
+/** Acuses ante una pregunta que no se pudo contestar (dos textos: el freno evita repetir el MISMO, no callar). */
+export const ACUSE_PREGUNTA = 'Esa pregunta se la pasé a la escuela 🙌 te responden por aquí.';
+export const ACUSE_PREGUNTA_OTRA = 'Anotado 🙌 Esa pregunta también se la pasé a la escuela y te responde por aquí.';
+const PASO_ACUSE_PREGUNTA = 'prospecto_pregunta_acuse';
+const PASO_ACUSE_PREGUNTA_OTRA = 'prospecto_pregunta_acuse_otra';
+
+/** ¿Es una pregunta real (concreta o que termina en «?»)? Pura. */
+export function esPreguntaReal(texto: string | null | undefined): boolean {
+    const t = String(texto ?? '').trim();
+    return !!t && (preguntaConcreta(t) || /\?\s*$/.test(t));
+}
+
+/**
+ * (Re-auditoría) En escuelas con ofertas o embudo, una pregunta real que nadie contestó (el modelo quedó bloqueado y no
+ * hubo respaldo del código) NUNCA queda en silencio: va el acuse (o el alterno si el primero salió en 24 h) y la
+ * conversación al buzón. Si una persona de la escuela está escribiendo, nada. null = no aplica. Nunca lanza.
+ */
+async function acuseDePreguntaSinRespuesta(
+    integration: WhatsAppIntegration, conversationId: string, contactWaId: string, texto: string,
+): Promise<ResultadoDesconocido | null> {
+    try {
+        if (!esPreguntaReal(texto)) return null;
+        const [of, ajustes] = await Promise.all([ofertasDeLaEscuela(integration.school_id), ajustesDeLaEscuela(integration.school_id)]);
+        if (!of.ofertas.length && !embudoActivo(ajustes)) return null;
+        if (humanoReciente(await mensajesRecientes(conversationId), SILENCIO_HUMANO_MIN)) return null;
+        await abrirEnBuzon(integration, conversationId, contactWaId, {
+            motivo: 'prospecto', detalle: `Pregunta sin respuesta automática: «${texto.slice(0, 300)}».`,
+        });
+        const otra = await pasoReciente(conversationId, PASO_ACUSE_PREGUNTA, 24);
+        await deliver(integration, conversationId, contactWaId, otra ? ACUSE_PREGUNTA_OTRA : ACUSE_PREGUNTA,
+            { step: otra ? PASO_ACUSE_PREGUNTA_OTRA : PASO_ACUSE_PREGUNTA, pregunta_nueva: true });
+        return 'prospecto_seguimiento';
+    } catch {
+        return null;
+    }
+}
+
+/** «Ya pagué» sin la foto: se le pide el comprobante (nunca «aprobado»); la escuela lo ve. Nunca lanza. */
+async function pedirFotoDelComprobante(
+    integration: WhatsAppIntegration, conversationId: string, contactWaId: string, texto: string,
+): Promise<ResultadoDesconocido> {
+    // (Auditoría 2) «Ya le pagué al profe en efectivo»: no hay foto que pedir; la escuela lo verifica.
+    if (pagoEnEfectivo(texto)) {
+        await abrirEnBuzon(integration, conversationId, contactWaId, {
+            motivo: 'puerta_otro', detalle: `Dice que pagó en efectivo (la escuela lo verifica): «${texto.slice(0, 300)}».`,
+        });
+        if (await pasoReciente(conversationId, PASO_PIDE_COMPROBANTE, 0.5)) return 'frenado';
+        await deliver(integration, conversationId, contactWaId,
+            '¡Gracias por avisar! 🙌 Le pasé tu mensaje a la escuela para que lo verifique y te responda por aquí.',
+            { step: PASO_PIDE_COMPROBANTE, intencion: 'pago_en_efectivo' });
+        return 'pide_comprobante';
+    }
+    await abrirEnBuzon(integration, conversationId, contactWaId, {
+        motivo: 'puerta_otro', detalle: `Dice que ya pagó; el bot le pidió la foto del comprobante: «${texto.slice(0, 300)}».`,
+    });
+    if (await pasoReciente(conversationId, PASO_PIDE_COMPROBANTE, 0.5)) return 'frenado';
+    await deliver(integration, conversationId, contactWaId,
+        '¡Gracias por avisar! 🙌 Mándame por aquí la foto o el PDF del comprobante y la escuela lo revisa.',
+        { step: PASO_PIDE_COMPROBANTE });
+    return 'pide_comprobante';
+}
+
+/**
+ * El texto libre de quien está en la convocatoria guiada (ver el paso 0a-quinquies). null = no está en ella (o la
+ * escuela está escribiendo): sigue el bot de siempre. Nunca lanza.
+ */
+async function atenderConvocatoriaEnCurso(
+    integration: WhatsAppIntegration, conversationId: string, contactWaId: string,
+    text: string, botonId: string | null, rafaga: string | null,
+): Promise<ResultadoDesconocido | null> {
+    if (botonId || !text.trim() || EMAIL_RE.test(text) || /^\s*\d{6}\s*$/.test(text)) return null;
+    try {
+        const of = await ofertasDeLaEscuela(integration.school_id);
+        if (!of.preguntasOfertas || !of.ofertas.length) return null;
+        const enCurso = convocatoriaEnCursoDe(await salientesDeConvocatoria(conversationId));
+        if (!enCurso) return null;
+        const recientes = await mensajesRecientes(conversationId);
+        if (humanoReciente(recientes, SILENCIO_HUMANO_MIN)) return null;
+        const estado = enCurso.estado;
+        const ctx: CtxPuerta = {
+            ...ctxPuerta(integration, conversationId, contactWaId),
+            leerEstado: async () => estado, leerEstadoDeOferta: async () => estado,
+        };
+        const n = normalizarFrase(text);
+        // 1. Una persona (R1b): lo mismo que el botón [Hablar con alguien].
+        if (pideLlamada(text) || PIDE_PERSONA.test(n)) {
+            await pasarConvocatoriaALaPersona(ctx, estado, text);
+            return 'puerta';
+        }
+        // 2. «Ya pagué» / «te mando el comprobante» (R12, C2). NUNCA sigue a los pasos 3/4: no es la respuesta a un
+        //    paso («Listo ya pagué» no es un nombre). Sin la foto, se le pide. Con la foto en la ráfaga o en la cola, el
+        //    libro de comprobantes la atiende (su acuse dice «recibido», jamás «aprobado»): aquí, silencio y la escuela
+        //    lo ve en el buzón.
+        if (yaPagoYReclama(text) || anunciaComprobante(text) || esAvisoDePagoSinReclamo(text)) {
+            if (!adjuntoEnLaRafaga(recientes) && !(await comprobanteEnColaDe(integration, contactWaId))) {
+                return pedirFotoDelComprobante(integration, conversationId, contactWaId, text);
+            }
+            await abrirEnBuzon(integration, conversationId, contactWaId, {
+                motivo: 'puerta_otro', detalle: `Dice que ya pagó y mandó el comprobante: «${text.slice(0, 300)}».`,
+            });
+            return 'silencio';
+        }
+        // 2b. (M1) La convocatoria del primero ya se cerró y pide la del OTRO («el otro», «mi otra hija», su año).
+        if (!estado && enCurso.datos && await continuarConElOtroDeportista(ctx, enCurso.datos, text)) return 'puerta';
+        // 3. La respuesta al paso («2015», «Suba», «quiero inscribirla»), aunque el bot haya contestado otra cosa después.
+        if (estado && await atenderTurnoPuerta(ctx, text, null)) return 'puerta';
+        // 4. Datos o correcciones en el texto (R8, R14, R17, R19).
+        if (estado && await continuarConvocatoriaConTexto(ctx, estado, text)) return 'puerta';
+        // 5. «Ok», «gracias», «👍»: nada que contestar. Insultos: a la escuela, sin respuesta.
+        const equipo = await vocativosDeEscuela(integration.school_id);
+        if (esCierreDeCortesia(text, equipo) || saludoSinContenido(text, equipo) || esCierreSuelto(text, equipo)) return 'silencio';
+        if (esInsulto(text)) {
+            await abrirEnBuzon(integration, conversationId, contactWaId, { motivo: 'puerta_otro', detalle: `Mensaje ofensivo: «${text.slice(0, 300)}».` });
+            return 'silencio';
+        }
+        // 6. Lo demás (R1, R2, R6, R14, R16, R18): el modelo con las ofertas y lo que ya se sabe.
+        const ajustes = await ajustesDeLaEscuela(integration.school_id);
+        const nuevo = (rafaga || text).trim();
+        const vistaDeLaConvocatoria = ((estado?.datos ?? enCurso.datos)?.mostradas ?? [])
+            .map((id) => of.ofertas.find((x) => x.id === id)).find(Boolean) ?? null;
+        if (await responderProspectoConIa(integration, conversationId, contactWaId, nuevo, recientes, ajustes,
+            contextoDeConvocatoria(estado ?? (enCurso.datos ? { paso: 'oferta', datos: enCurso.datos } : null), of),
+            vistaDeLaConvocatoria)) {
+            await abrirEnBuzon(integration, conversationId, contactWaId, { motivo: 'prospecto' });
+            return 'prospecto_ia';
+        }
+        // 7. Sin modelo: lo de la oferta que vio si pregunta por el pago; si no, el acuse (una vez al día) y la escuela.
+        await abrirEnBuzon(integration, conversationId, contactWaId, {
+            motivo: 'prospecto', detalle: `Pregunta sobre la convocatoria sin respuesta automática: «${text.slice(0, 300)}».`,
+        });
+        const vista = (estado?.datos.mostradas ?? []).map((id) => of.ofertas.find((x) => x.id === id)).find(Boolean) ?? null;
+        const comoPagar = DE_PAGO.test(n) ? bloqueComoPagar(vista) : null;
+        if (comoPagar && !(await pasoReciente(conversationId, PASO_PROSPECTO_SEGUIMIENTO, 1))) {
+            await deliver(integration, conversationId, contactWaId, `${comoPagar}\n\nLo demás te lo confirma la escuela por aquí 🙌`,
+                { step: PASO_PROSPECTO_SEGUIMIENTO, intencion: 'como_pagar_convocatoria' });
+            return 'prospecto_seguimiento';
+        }
+        if (await pasoReciente(conversationId, PASO_PROSPECTO_SEGUIMIENTO, 24)) {
+            // (Re-auditoría) Una pregunta nueva nunca queda en silencio por el freno del acuse.
+            return (await acuseDePreguntaSinRespuesta(integration, conversationId, contactWaId, nuevo)) ?? 'frenado';
+        }
+        await deliver(integration, conversationId, contactWaId,
+            'Anotado 🙌 Esa pregunta se la pasé a la escuela y te responde por aquí.', { step: PASO_PROSPECTO_SEGUIMIENTO });
+        return 'prospecto_seguimiento';
+    } catch (e: any) {
+        console.warn('[whatsapp-bot] convocatoria en curso falló; sigue el bot de siempre', { conversationId, err: e?.message });
+        return null;
+    }
+}
+
+const MESES_ES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+
+/**
+ * «¿En enero también hay convocatorias?» al arrancar: «¡Sí! Hay jornadas en enero 🙌» si alguna sesión vigente cae en
+ * ese mes; si no, «En febrero no hay jornadas por ahora». '' si no nombra un mes. Sale de la base. Pura.
+ */
+export function mesesConJornadas(texto: string | null | undefined, of: Pick<EstadoOfertas, 'ofertas'>): string {
+    const t = normalizarFrase(texto);
+    // (M1) Solo si PREGUNTA por jornadas / convocatorias / entrenos en ese mes («¿hay … en enero?», «¿y en
+    // diciembre?»): «mi hija nació en marzo de 2015» o «¿enero también se paga?» no.
+    const pedidos = MESES_ES.map((m, i) => ({ m, i })).filter(({ m }) => preguntaPorJornadasEn(t, m));
+    if (!pedidos.length) return '';
+    const meses = new Set(of.ofertas.flatMap((o) => o.sesiones.map((s) => Number(s.fecha.slice(5, 7)) - 1)));
+    // Un mes que las ofertas nombran en su texto («los entrenos de enero, obsequio del club») nunca es «no hay».
+    const nombrados = normalizarFrase(of.ofertas.flatMap((o) => [o.titulo, o.descripcion, o.cta, ...o.sesiones.map((s) => `${s.publico ?? ''} ${s.notas ?? ''}`)])
+        .filter(Boolean).join(' '));
+    const con = pedidos.filter(({ i }) => meses.has(i)).map(({ m }) => m);
+    const sin = pedidos.filter(({ i, m }) => !meses.has(i) && !new RegExp(`\\b${m}\\b`).test(nombrados)).map(({ m }) => m);
+    return [
+        con.length ? `¡Sí! Hay jornadas de convocatoria en ${con.join(' y ')} 🙌 Te muestro las de tu grupo:` : '',
+        sin.length ? `En ${sin.join(' y ')} no hay jornadas por ahora.` : '',
+    ].filter(Boolean).join(' ');
+}
+
+/**
+ * ¿Pregunta si hay jornadas / convocatorias / entrenos en el mes `mes`? «¿Hay convocatorias en enero?», «en enero
+ * también hay?», «¿y en diciembre?». Un mes de nacimiento («nació en marzo de 2015») o de pago («¿enero también se
+ * paga?») no (M1). `t` ya normalizado. Pura.
+ */
+function preguntaPorJornadasEn(t: string, mes: string): boolean {
+    if (!new RegExp(`\\b${mes}\\b`).test(t)) return false;
+    if (new RegExp(`\\b(naci\\w*|cumple\\w*)\\b[^.?!]{0,25}\\b${mes}\\b|\\b${mes} (de |del )?(19|20)\\d\\d\\b`).test(t)) return false;
+    // (Auditoría 2) Solo si nombra convocatorias / jornadas / evaluaciones / pruebas: «¿hay clases en enero?» o
+    // «¿y en diciembre?» no (las clases y los entrenos no son jornadas de convocatoria).
+    return /\b(jornadas?|convocatorias?|evaluaciones?|pruebas?)\b/.test(t);
+}
+
+/** ¿Una pregunta concreta (no solo «información», un saludo o un cierre)? Pura. */
+export function preguntaConcreta(texto: string | null | undefined): boolean {
+    const crudo = String(texto ?? '');
+    const t = normalizarFrase(crudo);
+    if (!t) return false;
+    if (/\b(cuanto|cuanta|cuantos|cuantas|cuando|donde|a que hora|que horario|que dias|tienen|hay|puedo|pueden|se puede|aceptan|incluye|sirve|aplica|como (hago|funciona|es|son))\b/.test(t)) return true;
+    return crudo.includes('?') && t.split(' ').filter((w) => !['hola', 'buenas', 'buenos', 'dias', 'tardes', 'noches', 'informacion', 'info', 'por', 'favor'].includes(w)).length >= 3;
+}
+
+/** ¿Dice que ya es del club / su deportista ya entrena ahí? (entonces sí va el pedido del correo). Pura. */
+export function diceSerDelClub(texto: string | null | undefined): boolean {
+    return /\b(ya (soy|somos|estoy|esta|estamos) (del club|inscrit\w*|en el club)|(mi|su) (hij[oa]|nin[oa]) (ya )?(entrena|esta) (con ustedes|en el club|en la escuela)|soy (del club|afiliad\w*)|ya entrena\w* con ustedes|cuanto debo|mi saldo)\b/
+        .test(normalizarFrase(texto));
+}
+
+/** ¿Pregunta algo más que el precio (dónde, horarios, días, inscripción)? Pura. */
+export function preguntaMasQuePrecio(texto: string | null | undefined): boolean {
+    return /\b(donde|horarios?|dias|que dias|sedes?|direccion|ubicacion|inscrip\w*|edades|categorias)\b/.test(normalizarFrase(texto));
+}
+
+function todoDelProspecto(previos: string[], text: string): string {
+    return [...previos, text].join('\n');
+}
+
+/**
+ * En frío y sin flujo abierto: «necesito hablar con alguien» → una persona; una pregunta concreta → el modelo
+ * con la ficha (y la escuela la ve). null = ni lo uno ni lo otro (bienvenida o silencio, como antes). Nunca lanza.
+ */
+/**
+ * (A1, 2026-11-30) ¿Un mensaje en frío que NO es de un interesado nuevo? Le habla al equipo («Profe no tienen
+ * respuesta…», «mile voy tenemos entreno?») o es de alguien que ya entrena («tenemos entreno», «mi hijo entrena»,
+ * «la clase de hoy»): eso nunca va al modelo (antes era silencio o el pedido del correo, y así sigue). Pura.
+ */
+/** Vocativos que dicen «le hablo a alguien del club» (sin «señor/señora»: así le habla cualquiera a quien atiende). */
+const VOCATIVOS_DE_LA_CASA = ['profe', 'profesora', 'profesor', 'entrenador', 'entrenadora', 'coach'];
+const INTENCION_DE_INSCRIBIR = /\b(inscrib\w*|inscripcion|matricul\w*|para mi (hij[oa]|nin[oa])|(tienen|hay) cupos?|cuanto (vale|cuesta|cobran|es la|es el)|precios?|convocatorias?)\b/;
+
+export function esDeAlguienDeLaCasa(texto: string | null | undefined, equipo: ReadonlyMap<string, string> = new Map()): boolean {
+    const t = normalizarFrase(texto);
+    if (!t) return false;
+    // (Auditoría 2) Con intención de inscribir o de familia nueva («quiero inscribir», «para mi hija», «tienen cupos»,
+    // «cuánto vale») es un interesado aunque diga «profe». «Señor/señora» y «entreno(s)» sueltos ya no cuentan.
+    if (INTENCION_DE_INSCRIBIR.test(t)) return false;
+    if (t.split(' ').some((w) => equipo.has(w) || VOCATIVOS_DE_LA_CASA.includes(w))) return true;
+    return /\b(tenemos entreno|entrenamos|entrenan hoy|(la )?clase de hoy|el entreno de hoy|(mi|mis|nuestr[oa]s?) (hij[oa]s?|nin[oa]s?|peques?) (ya )?(entrena\w*|esta en (el club|la escuela)|va a (la )?clase))\b/.test(t);
+}
+
+async function contestarEnFrio(
+    integration: WhatsAppIntegration, conversationId: string, contactWaId: string, text: string, rafaga: string | null,
+): Promise<ResultadoDesconocido | null> {
+    try {
+        // (A1) Solo en escuelas con ofertas vigentes o embudo de prospectos: en las demás (Dynasty) nada cambia.
+        const [of, ajustes] = await Promise.all([ofertasDeLaEscuela(integration.school_id), ajustesDeLaEscuela(integration.school_id)]);
+        if (!of.ofertas.length && !embudoActivo(ajustes)) return null;
+        const recientes = await mensajesRecientes(conversationId);
+        if (humanoReciente(recientes, SILENCIO_HUMANO_MIN)) return null;
+        const equipo = await vocativosDeEscuela(integration.school_id);
+        if (esInsulto(text) || esCierreDeCortesia(text, equipo)) return null;
+        if (esDeAlguienDeLaCasa(text, equipo) || (rafaga && esDeAlguienDeLaCasa(rafaga, equipo))) return null;
+        if (pideLlamada(text) || PIDE_PERSONA.test(normalizarFrase(text))) {
+            await abrirEnBuzon(integration, conversationId, contactWaId, {
+                motivo: 'prospecto', detalle: `Pide hablar con una persona: «${text.slice(0, 300)}».`,
+            });
+            if (await pasoReciente(conversationId, PASO_PROSPECTO_SEGUIMIENTO, 24)) return 'frenado';
+            const saludo = await saludoDePresentacion(conversationId, await nombreDeEscuela(integration.school_id));
+            await deliver(integration, conversationId, contactWaId,
+                `${saludo ? `${saludo}\n\n` : ''}Claro 🙌 Ya le pasé tu mensaje a la escuela y alguien te escribe por aquí.`,
+                { step: PASO_PROSPECTO_SEGUIMIENTO, intencion: 'pide_persona' });
+            return 'prospecto_seguimiento';
+        }
+        const nuevo = (rafaga || text).trim();
+        if (!preguntaConcreta(nuevo)) return null;
+        if (await responderProspectoConIa(integration, conversationId, contactWaId, nuevo, recientes, ajustes)) {
+            await abrirEnBuzon(integration, conversationId, contactWaId, { motivo: 'prospecto' });
+            return 'prospecto_ia';
+        }
+        // (Re-auditoría) Si el bot ya habló en esta conversación, una pregunta real no queda en silencio (en el primer
+        // contacto sigue la bienvenida de siempre).
+        if (recientes.some((f) => f.direction === 'outbound')) {
+            return await acuseDePreguntaSinRespuesta(integration, conversationId, contactWaId, nuevo);
+        }
+        return null;
+    } catch {
+        return null;
     }
 }
 
@@ -5853,7 +6450,8 @@ async function responderAlSeguimiento(
             return 'prospecto_ia';
         }
         await abrirEnBuzon(integration, conversationId, contactWaId, { motivo: 'prospecto' });
-        return 'frenado';
+        // (Re-auditoría) Con ofertas o embudo, una pregunta real no queda en silencio.
+        return (await acuseDePreguntaSinRespuesta(integration, conversationId, contactWaId, nuevo)) ?? 'frenado';
     } catch (err: any) {
         console.error('[whatsapp-bot] respuesta al seguimiento falló', err?.message || err);
         return null;
@@ -7864,6 +8462,13 @@ export async function saludoDePresentacion(
     /** La venta de un servicio: la presentación va sin la clase de prueba (si no, la del turno). */
     o: { servicio?: { name: string } | null } = {},
 ): Promise<string> {
+    // (2026-11-30, R9) Si el bot ya se presentó hoy en esta conversación (lo dicen los mensajes de 24 h), no vuelve a
+    // saludar a mitad de la conversación, venga del camino que venga.
+    try {
+        const recientes = await mensajesRecientes(conversationId);
+        if (recientes.some((f) => f.direction === 'outbound' && esPresentacion(f.text_body)
+            && ahora - new Date(f.wa_timestamp || f.created_at || 0).getTime() < VENTANA_PRESENTACION_H * 3600_000)) return '';
+    } catch { /* sigue con la consulta de siempre */ }
     try {
         const desde = new Date(ahora - VENTANA_PRESENTACION_H * 3600_000).toISOString();
         const [enviados, borradores] = await Promise.all([

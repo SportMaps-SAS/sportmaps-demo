@@ -191,7 +191,15 @@ export function ventaAntesDelPedidoDelClub(
 export function ventaActiva(
     mensajes: FilaReciente[],
     items: ItemConFicha[],
-    o: { ahora?: number; leadServicioId?: string | null; dias?: number } = {},
+    o: {
+        ahora?: number; leadServicioId?: string | null; dias?: number;
+        /**
+         * (2026-11-30, Monster R16) Para el turno del bot: si DESPUÉS de la última señal de venta el bot mostró una
+         * convocatoria (su lista o una pregunta de la convocatoria guiada) o la persona pidió la convocatoria, la venta
+         * queda cerrada: «¿cuánto cuesta?» es de la convocatoria, no del vacacional. La cola de comprobantes no lo usa.
+         */
+        cerrarConConvocatoria?: boolean;
+    } = {},
 ): VentaActiva | null {
     if (!items.length) return null;
     const ahora = o.ahora ?? Date.now();
@@ -208,6 +216,13 @@ export function ventaActiva(
     let clubDespues = false;
     for (const f of orden) {
         const texto = textoDe(f);
+        if (o.cerrarConConvocatoria && !senal && !debil) {
+            const p = f.payload ?? {};
+            const deConvocatoria = f.direction === 'outbound'
+                ? (p.step === 'puerta_oferta_lista' || (p.flujo === 'puerta_desconocido' && p.paso_puerta === 'oferta'))
+                : /\bconvocatorias?\b/.test(normalizarFrase(texto)) && !itemNombradoEn(texto, items);
+            if (deConvocatoria) return null;
+        }
         if (f.direction === 'inbound') {
             if (!senal && pideElClub(texto)) clubDespues = true;
             const it = itemNombradoEn(texto, items);

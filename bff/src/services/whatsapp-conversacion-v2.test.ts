@@ -598,6 +598,10 @@ describe('puerta única: motor', () => {
         expect(f.ultimo().texto).toContain('*nombre completo* del deportista');
         // (2026-11-26) Con el nombre se confirma: la inscripción es a TODAS sus fechas, en orden (sin elegir una).
         expect(await f.turno('Sofía Gómez Uribe')).toBe(true);
+        // (Auditoría 2) Nunca se inscribe desde texto libre: «¿El deportista se llama…?» y solo con el Sí.
+        expect(f.ultimo().texto).toBe('¿El deportista se llama *Sofía Gómez Uribe*?');
+        expect(f.ultimo().titulos).toEqual(['Sí', 'No, corregir']);
+        expect(await f.turno('Sí', 'of_n_si')).toBe(true);
         const fin = f.ultimo();
         expect(fin.texto).toContain('*Fechas:*');
         expect(fin.texto).not.toContain('¿A cuál fecha');
@@ -624,6 +628,7 @@ describe('puerta única: motor', () => {
         await iniciarConvocatoria(f.ctx, {});
         await f.turno('Masculino', 'of_g_masculino');
         await f.turno('2008 o antes', 'of_a_x_2008');
+        await f.turno('1998');   // (2026-11-30) el botón abierto pide el año exacto
         expect(f.ultimo().texto).toContain('¿Ha entrenado en algún club o jugado torneos?');
         expect(f.ultimo().titulos).toEqual(['Sí', 'No']);
         await f.turno('Sí', 'of_t_si');
@@ -640,6 +645,7 @@ describe('puerta única: motor', () => {
 
         await f.turno('Quiero inscribirme', 'of_inscribirme');
         await f.turno('Juan Pérez');
+        await f.turno('Sí', 'of_n_si');
         const fin = f.ultimo();
         expect(fin.texto).toContain('*Fechas:*');
         expect(fin.texto).toContain('Valor: *$50.000*. La escuela te indica cómo pagar.');
@@ -657,10 +663,12 @@ describe('puerta única: motor', () => {
         await iniciarConvocatoria(f.ctx, {});
         await f.turno('Masculino', 'of_g_masculino');
         await f.turno('2008 o antes', 'of_a_x_2008');
+        await f.turno('1998');   // (2026-11-30) el botón abierto pide el año exacto
         await f.turno('Sí', 'of_t_si');
         await f.turno('Club X y torneo departamental, opuesto');
         await f.turno('Quiero inscribirme', 'of_inscribirme');
         await f.turno('Juan Pérez');
+        await f.turno('Sí', 'of_n_si');
         await f.turno('', 'of_f_m2');
         return f.ultimo();
     }
@@ -698,10 +706,13 @@ describe('puerta única: motor', () => {
         await iniciarConvocatoria(f.ctx, {});
         await f.turno('Masculino', 'of_g_masculino');
         await f.turno('2008 o antes', 'of_a_x_2008');
+        await f.turno('1998');   // (2026-11-30) el botón abierto pide el año exacto
         await f.turno('Sí', 'of_t_si');
         await f.turno('Club X');
         await f.turno('Quiero inscribirme', 'of_inscribirme');
         await f.turno('Juan Pérez');
+        expect(f.leads).toHaveLength(0);   // sin el Sí todavía no hay inscripción
+        await f.turno('Sí', 'of_n_si');
         expect(f.leads).toHaveLength(1);
         expect(f.leads[0].convocatoria).toMatchObject({
             oferta_id: 'may', valor: 50000, valor_con_descuento: null, promo_pct: null,

@@ -25,7 +25,7 @@
  */
 import { supabase } from '../config/supabase';
 import { chatWithTools } from './llm.service';
-import { filtrarSalidaDelModelo, enlacesNoPermitidos } from './whatsapp-salida-segura';
+import { filtrarSalidaDelModelo, enlacesNoPermitidos, afirmaEstadoDePago, prohibidoParaProspecto } from './whatsapp-salida-segura';
 import {
     enviarTextoPlataforma, ventanaAbiertaCon, VENTANA_MS, type CanalPlataforma, type ClaseDeContacto,
 } from './plataforma-wa.service';
@@ -158,6 +158,8 @@ export function pidePersona(texto: string | null | undefined): boolean {
 }
 
 export const MARCA_ESCALAR = '[[ESCALAR]]';
+/** (2026-11-30) El modelo no escribe precios: con esta marca el sistema manda los planes desde CONFIG_COMERCIAL. */
+export const MARCA_PLANES = '[[PLANES]]';
 
 export const TEXTO_ESCALADO =
     'Gracias por escribirnos a SportMaps. Ya le pasé tu mensaje a una persona del equipo y te contacta por este mismo chat en horario laboral.';
@@ -202,7 +204,8 @@ export function promptDeLeads(c: ConfigComercial, ahora = Date.now()): string {
         '- No tienes datos de escuelas, familias, pagos ni cuentas. Si los piden, di que por este chat no se comparten.',
         '- No respondas temas ajenos a SportMaps: una frase amable y vuelves al tema.',
         '',
-        'DATOS COMERCIALES: son los ÚNICOS que existen. Copia precios y topes tal cual; nunca los calcules, redondees ni inventes.',
+        'DATOS COMERCIALES: son los ÚNICOS que existen. Topes tal cual; nunca los calcules, redondees ni inventes.',
+        `DINERO: NO escribas precios, montos, pagos, cobros, medios de pago ni cuentas, ni digas que algo se recibió o llegó: si preguntan por precios o planes, responde SOLO con ${MARCA_PLANES} (nada más) y el sistema manda los planes; si es por un pago que hizo, responde SOLO con ${MARCA_ESCALAR}.`,
         '<planes>',
         bloquePlanes(c),
         'Incluido en todos los planes: ' + c.incluidoEnTodos.join('; ') + '.',
@@ -244,7 +247,7 @@ export function montosPermitidos(c: ConfigComercial, ahora = Date.now()): Set<nu
     return s;
 }
 
-export type MotivoSalida = 'vacio' | 'escalar' | 'filtro' | 'enlace' | 'monto' | 'promo';
+export type MotivoSalida = 'vacio' | 'escalar' | 'filtro' | 'enlace' | 'monto' | 'promo' | 'dinero' | 'planes';
 
 /** Lo que devolvió el modelo → texto listo para WhatsApp, o el motivo por el que NO sale. Pura. */
 export function verificarRespuesta(
@@ -253,18 +256,42 @@ export function verificarRespuesta(
     const original = String(crudo ?? '').trim();
     if (!original) return { texto: null, motivo: 'vacio' };
     if (original.includes(MARCA_ESCALAR) || /\bescalate_to_human\b/i.test(original)) return { texto: null, motivo: 'escalar' };
+    if (original.includes(MARCA_PLANES)) return { texto: null, motivo: 'planes' };
     const f = filtrarSalidaDelModelo(original);
     if (f.quiereEscalar) return { texto: null, motivo: 'escalar' };
     let t = String(f.texto ?? '').trim();
     if (!t) return { texto: null, motivo: 'filtro' };
     if (enlacesNoPermitidos(t, c.enlaces).length) return { texto: null, motivo: 'enlace' };
+    // (2026-11-30) Nunca el estado de un pago («recibimos tu pago», «quedó activo tu plan con tu pago»): lo dice una persona.
+    if (afirmaEstadoDePago(t)) return { texto: null, motivo: 'filtro' };
     const permitidos = montosPermitidos(c, ahora);
     if (montosDe(t).some((n) => !permitidos.has(n))) return { texto: null, motivo: 'monto' };
     const promo = promoVigente(c, ahora);
     if (!promo && REGLA_PROMO.test(t.normalize('NFD').replace(/\p{M}/gu, ''))) return { texto: null, motivo: 'promo' };
+    // (2026-11-30, decisión del dueño) Lista blanca por TEMA: el modelo no habla de dinero (precios, pagos, cobros,
+    // cuentas, acuses como «lo recibimos»). Los planes los manda el código (`textoDePlanes`); lo demás, una persona.
+    if (prohibidoParaProspecto(t)) return { texto: null, motivo: 'dinero' };
     t = t.replace(/\*\*(.+?)\*\*/g, '*$1*').replace(/^#+\s*/gm, '').replace(/^(Mapi|Asistente|Respuesta)\s*:\s*/i, '').trim();
     if (!t) return { texto: null, motivo: 'vacio' };
     return { texto: t.length > MAX_RESPUESTA ? t.slice(0, MAX_RESPUESTA).replace(/\s+\S*$/, '') + '…' : t };
+}
+
+/** ¿Pregunta por precios o planes (no por un pago que hizo)? Pura. */
+export function preguntaPorPlanes(texto: string | null | undefined): boolean {
+    const n = normalizar(String(texto ?? ''));
+    if (!n || /\b(ya )?(pague|pagamos|transferi|consigne|comprobante|me cobraron|cobro doble|reembolso)\b/.test(n)) return false;
+    return /\b(precios?|planes?|valor(es)?|costos?|cuesta|cuestan|vale|valen|tarifas?|cuanto|mensualidad|suscripcion|cobran)\b/.test(n);
+}
+
+/** Los planes desde CONFIG_COMERCIAL (el modelo nunca escribe un precio). Pura. */
+export function textoDePlanes(c: ConfigComercial = CONFIG_COMERCIAL, ahora = Date.now()): string {
+    const promo = promoVigente(c, ahora);
+    return [
+        'Estos son los planes de SportMaps 👇',
+        bloquePlanes(c).replace(/^- /gm, '• '),
+        ...(promo ? [promo] : []),
+        `Puedes empezar aquí: ${c.enlaces[0]}`,
+    ].join('\n\n');
 }
 
 // ─── Entrada ─────────────────────────────────────────────────────────────────
@@ -336,6 +363,11 @@ export async function atenderLeadPlataforma(e: EntradaLead): Promise<ResultadoLe
 
         const v = verificarRespuesta(respuesta, config, ahora);
         if (v.texto === null) {
+            // (2026-11-30) Precios o planes: los manda el código, nunca el modelo. Lo demás de dinero: una persona.
+            if (v.motivo === 'planes' || (v.motivo === 'dinero' && preguntaPorPlanes(e.texto))) {
+                await enviar(textoDePlanes(config, ahora), PASO_LEAD);
+                return 'lead_respondido';
+            }
             if (v.motivo !== 'escalar') console.warn(`[plataforma-wa-leads] respuesta descartada (${v.motivo})`);
             return escalar();
         }

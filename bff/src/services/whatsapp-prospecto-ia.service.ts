@@ -48,8 +48,8 @@
  */
 import { supabase } from '../config/supabase';
 import { chatWithTools, type LlmMessage, type LlmResult } from './llm.service';
-import { textoDeEscuela } from './whatsapp-ajustes-escuela.service';
-import { filtrarSalidaDelModelo, enlacesNoPermitidos } from './whatsapp-salida-segura';
+import { textoDeEscuela, ajustesWhatsAppDeEscuela, embudoActivo } from './whatsapp-ajustes-escuela.service';
+import { filtrarSalidaDelModelo, enlacesNoPermitidos, afirmaEstadoDePago, prohibidoParaProspecto, preguntaDeDinero } from './whatsapp-salida-segura';
 import type { FilaReciente } from './whatsapp-reglas-turno';
 import { textosClaseDeEscuela, reglaDeClaseParaPrompt, TEXTOS_POR_DEFECTO, type TextosClase } from './textos-clase-prueba';
 import { motivoDeServicio, serviciosDeAnuncio, type ItemConFicha } from './whatsapp-anuncio-destino';
@@ -155,7 +155,14 @@ export function enUnaLinea(texto: string | null | undefined, max = 1500): string
  * solo deja salir enlaces que estén en `permitidos` (los de la ficha y el de
  * inscripción): si trae otro, no se manda nada. Pura.
  */
-export function limpiarRespuesta(texto: string | null | undefined, permitidos?: readonly string[]): string | null {
+export function limpiarRespuesta(
+    texto: string | null | undefined, permitidos?: readonly string[],
+    /**
+     * (2026-11-30, ronda 4) true = escuela con ofertas vigentes o embudo activo: las reglas de esta rama (español,
+     * vocativo vacío, estado de pago y lista blanca por TEMA de dinero). false = exactamente como develop (HEAD).
+     */
+    estricto = true,
+): string | null {
     const filtrado = filtrarSalidaDelModelo(texto);
     let t = String(filtrado.texto ?? '').trim();
     if (!t) return null;
@@ -165,7 +172,55 @@ export function limpiarRespuesta(texto: string | null | undefined, permitidos?: 
         .replace(/^(Escuela|Asistente|Respuesta)\s*:\s*/i, '')
         .trim();
     if (!t) return null;
+    if (!estricto) return t.length > MAX_RESPUESTA ? t.slice(0, MAX_RESPUESTA).replace(/\s+\S*$/, '') + '…' : t;
+    // (2026-11-30) Un vocativo vacío («¡Qué emoción, !», «Hola, ?»): se quita la coma huérfana; y el espacio huérfano
+    // antes del signo («por aquí .»: el filtro quita un emoji y deja el hueco).
+    t = t.replace(/,[ \t]*([!?.])/g, '$1').replace(/[ \t]+([.,!?])(?=\s|$)/g, '$1').trim();
+    if (!t) return null;
+    // (2026-11-30) Siempre en español: una respuesta en inglés no sale (la escuela atiende en español).
+    if (pareceIngles(t)) return null;
+    // (2026-11-30, C3) Nunca «aprobado / confirmado / aplicado / acreditado» de un pago, «saldo a favor» ni «quedó
+    // pagado»: eso lo decide la escuela. La regla del prompt no basta; aquí no sale (quien llama manda su respaldo).
+    if (afirmaPagoAprobado(t)) return null;
+    // (Auditoría 4) Nunca «ya estás inscrita», «tu cupo está listo», «quedaste en la lista», «le pasé la inscripción»:
+    // la inscripción la hace el flujo guiado con el «Sí» y el cupo lo confirma la escuela.
+    if (afirmaInscripcion(t)) return null;
+    // (2026-11-30, decisión del dueño) Lista blanca por TEMA: el modelo no habla de dinero con un interesado (pagos,
+    // comprobantes, abonos, cuentas, montos, «al día», acuses como «lo recibimos»). Sale el respaldo determinista.
+    if (prohibidoParaProspecto(t)) return null;
     return t.length > MAX_RESPUESTA ? t.slice(0, MAX_RESPUESTA).replace(/\s+\S*$/, '') + '…' : t;
+}
+
+/**
+ * ¿Da por aprobado / confirmado / aplicado / acreditado un pago, un comprobante, un abono o una transferencia, dice
+ * «saldo a favor» o «quedó pagado / ya está pago»? (C3) «Con el 10 % de descuento aplicado» no cuenta. Pura.
+ */
+export function afirmaPagoAprobado(texto: string | null | undefined): boolean {
+    // (2026-11-30, auditoría 2) Lógica invertida: hablando de un pago, cualquier verbo de estado bloquea. La misma
+    // regla corre en el bot de familias, la venta de servicios y los leads de la plataforma (whatsapp-salida-segura).
+    return afirmaEstadoDePago(texto);
+}
+
+/** ¿Afirma que la persona ya quedó inscrita o con cupo («Ya estás inscrita», «Tu cupo está listo»…)? Pura. */
+export function afirmaInscripcion(texto: string | null | undefined): boolean {
+    const t = String(texto ?? '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+    return /\b(ya )?(estas|esta|estan|quedaste|quedo|quedaron|quedas|queda) (ya )?(inscrit\w*|matriculad\w*|en la lista|en la convocatoria)\b/.test(t)
+        || /\bcupo (ya )?(esta |quedo |queda )?(listo|separado|asegurado|reservado|confirmado|apartado)\b|\bquedo separado tu cupo\b/.test(t)
+        || /\blugar (ya )?(esta |quedo |queda )?asegurado\b|\btienes tu (lugar|cupo)\b/.test(t)
+        || /\b(le |te )?pase (tu|la) inscripcion\b|\binscripcion (ya )?(esta |quedo |queda )?(lista|hecha|completa|confirmada|registrada)\b/.test(t)
+        // (Re-auditoría) «Te reservé el cupo», «Anoté a Laura», «ya hace parte de la convocatoria», «te separé el cupo».
+        || /\breserv\w* (el |tu |su )?cupo\b|\banote a\b|\bhacen? parte de (la )?convocatoria\b|\b(te|le) (separ|apart)\w* (el |tu |su )?cupo\b/.test(t);
+}
+
+/** ¿El texto está en inglés (no en español)? Heurística de palabras frecuentes. Pura. */
+export function pareceIngles(texto: string | null | undefined): boolean {
+    const palabras = String(texto ?? '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').split(/[^a-z]+/).filter(Boolean);
+    if (palabras.length < 4) return false;
+    const en = new Set(['the', 'and', 'you', 'your', 'is', 'are', 'for', 'with', 'we', 'our', 'it', 'of', 'to', 'can', 'will', 'please', 'thanks', 'hi', 'hello', 'how', 'much', 'where', 'what', 'have', 'this', 'that', 'be', 'at', 'on']);
+    const es = new Set(['el', 'la', 'los', 'las', 'de', 'que', 'y', 'en', 'tu', 'te', 'por', 'para', 'con', 'es', 'un', 'una', 'del', 'al', 'se', 'lo', 'su', 'hola', 'gracias', 'si', 'no', 'mas', 'como']);
+    const nEn = palabras.filter((w) => en.has(w)).length;
+    const nEs = palabras.filter((w) => es.has(w)).length;
+    return nEn >= 3 && nEn > nEs * 1.5;
 }
 
 function enlacesDe(texto: string | null | undefined): string[] {
@@ -204,12 +259,19 @@ export function promptDeProspecto(p: {
      * como antes. Sin clase de prueba hoy, ninguna línea la ofrece.
      */
     ofertas?: EstadoOfertas | null;
+    /**
+     * (2026-11-30, ronda 4) Escuela con ofertas vigentes o embudo activo: las reglas de esta rama (español, nombre,
+     * DINERO, datos de la convocatoria). false = el prompt de develop (HEAD) letra por letra.
+     */
+    estricto?: boolean;
 }): string {
     const t = p.textos ?? TEXTOS_POR_DEFECTO;
+    const estricto = p.estricto !== false;
     const regla = reglaDeClaseParaPrompt(t);
     const conCatalogo = !!p.catalogo?.trim();
     const est = p.ofertas ?? null;
     const sinClase = !!est && !est.claseDePrueba.disponible;
+    const guiada = !!est?.preguntasOfertas && !!est?.ofertas.length;
     const bloqueOfertas = est ? textoOfertasParaIa(est) : '';
     const conOfertas = !!bloqueOfertas;
     const reglasOfertas = est ? reglasDeOfertasParaIa(est) : [];
@@ -230,7 +292,13 @@ export function promptDeProspecto(p: {
         '- No respondas temas ajenos al club (tareas, cultura general, programación): una frase amable y vuelves al club.',
         '',
         'CÓMO RESPONDER',
+        ...(estricto ? ['- Escribe SIEMPRE en español, aunque te escriban en otro idioma.'] : []),
         '- Responde EXACTAMENTE lo que preguntó, en 1 a 4 frases cortas, máximo 600 caracteres. Listas solo si las pidió.',
+        ...(estricto ? [
+            '- Si no sabes el nombre de la persona, no uses ninguno (nunca dejes un espacio o una coma donde iría un nombre).',
+            '- DINERO: NO escribas valores, precios, montos, pagos, abonos, cuotas, medios de pago, cuentas ni comprobantes, ni digas que algo se recibió, llegó o quedó. Tampoco los nombres para decir que «los confirma la escuela», ni ofrezcas ayuda con pagos o valores: esos datos los manda el sistema aparte, desde la base (manda sobre «Precios» de abajo). Si el mensaje pregunta SOLO por eso, responde únicamente: NADA. Si pregunta eso y otra cosa, contesta solo la otra cosa.',
+            '- Si hay <datos_de_la_convocatoria>, esos datos YA te los dio: no se los vuelvas a pedir y contesta sobre la convocatoria que se le mostró (la última de la que se habló), salvo que pregunte por otra cosa.',
+        ] : []),
         '- Usa SOLO la información de las etiquetas. Lo que no esté (cupo, descuento, fecha, requisito, edad de una categoría): «eso te lo confirma la escuela por aquí». No lo deduzcas.',
         conCatalogo || conOfertas
             ? `- Precios: solo los de ${fuentesDePrecio.join(', ')} o la ficha, con el nombre del plan o del servicio tal cual.`
@@ -258,7 +326,8 @@ export function promptDeProspecto(p: {
             '',
             'OFERTAS Y CLASE DE PRUEBA (estas reglas MANDAN sobre <ficha>, <catalogo> y la conversación anterior)',
             ...reglasOfertas,
-            ...(conOfertas ? reglasDeInscripcionAOferta() : []),
+            // (Auditoría 4) Con la convocatoria guiada la inscripción sale SOLO del flujo (con el Sí): el modelo no inscribe.
+            ...(conOfertas && !guiada ? reglasDeInscripcionAOferta() : []),
         ] : []),
         '',
         'TONO',
@@ -321,6 +390,16 @@ export async function redactarRespuestaDeProspecto(p: {
      * conversación abierta y el aviso a la administración. Nunca debe lanzar.
      */
     alInscribirse?: (i: InscripcionAOferta, estado: EstadoOfertas) => Promise<void>;
+    /**
+     * (2026-11-30, R18) Lo que la convocatoria guiada ya sabe de la persona (género, año, sede, la oferta que vio):
+     * el modelo no lo vuelve a preguntar y contesta sobre ESA oferta.
+     */
+    contexto?: string | null;
+    /**
+     * (2026-11-30, ronda 4) Reglas de esta rama (lista blanca por TEMA de dinero, español…): solo en escuelas con ofertas
+     * vigentes o embudo activo. Sin él se calcula; en las demás (Dynasty) todo queda como develop (HEAD).
+     */
+    estricto?: boolean;
 }): Promise<string | null> {
     try {
         const ficha = await fichaDeProspectos(p.schoolId);
@@ -328,7 +407,8 @@ export async function redactarRespuestaDeProspecto(p: {
         if (topeDeRespuestasIa(p.recientes)) return null;
         const textos = p.textos ?? await textosClaseDeEscuela(p.schoolId);
         const ofertas = p.ofertas !== undefined ? p.ofertas : await estadoDeOfertas(p.schoolId);
-        if (p.seguimiento) return await redactarSeguimiento({ ...p, textos, ofertas }, ficha);
+        const estricto = p.estricto ?? await conVentaGuiada(p.schoolId, ofertas);
+        if (p.seguimiento) return await redactarSeguimiento({ ...p, textos, ofertas, estricto }, ficha);
         const [estilo, atencion] = await Promise.all([
             estiloDeRespuesta(p.schoolId),
             textoDeEscuela(p.schoolId, 'wa_atencion_presencial'),
@@ -336,7 +416,7 @@ export async function redactarRespuestaDeProspecto(p: {
         const catalogo = await catalogoParaProspecto(p.schoolId, ficha, { precios: p.precios, grupos: p.grupos, atencion, textos, ofertas });
         const system = promptDeProspecto({
             escuela: p.escuela, ficha, estilo, grupos: p.grupos, precios: p.precios, enlace: p.enlace, atencion, textos,
-            catalogo: catalogo.bloque, valoresDeCampos: catalogo.valoresDeCampos, ofertas,
+            catalogo: catalogo.bloque, valoresDeCampos: catalogo.valoresDeCampos, ofertas, estricto,
         });
         // Lo que escribió después de la última respuesta ya viene en `nuevo`:
         // se saca de la transcripción para no duplicarlo.
@@ -344,15 +424,18 @@ export async function redactarRespuestaDeProspecto(p: {
         const previos = p.recientes.filter((f) => f.direction === 'outbound' || momento(f) <= ultimaSalida);
         const historial = transcripcion(previos);
         const contenido = (historial ? `<conversacion>\n${historial}\n</conversacion>\n\n` : '')
+            + (p.contexto?.trim() ? `<datos_de_la_convocatoria>${enUnaLinea(p.contexto, 1200)}</datos_de_la_convocatoria>\n\n` : '')
             + `<mensaje_actual>${enUnaLinea(p.nuevo)}</mensaje_actual>\n\nResponde el mensaje actual.`;
         const mensajes: LlmMessage[] = [{ role: 'user', content: contenido }];
         const r = await pedirAlModelo(p, system, mensajes);
         const enlaces = [p.enlace, ...enlacesDe(ficha), ...enlacesDe(atencion), ...enlacesDe(catalogo.bloque),
             ...enlacesDe(ofertas ? textoOfertasParaIa(ofertas) : '')].filter((u): u is string => !!u);
         const marca: { inscripcion: InscripcionAOferta | null } = { inscripcion: null };
-        const texto = await salidaVerificada({ p, system, mensajes, primero: r, enlaces, permitidos: catalogo.permitidos, marca });
+        const texto = await salidaVerificada({ p, system, mensajes, primero: r, enlaces, permitidos: catalogo.permitidos, marca, nuevo: p.nuevo, estricto });
         // Inscripción a una oferta: solo si hay ofertas vigentes (una marca sin ellas es ruido del modelo).
-        if (!texto || !marca.inscripcion || !ofertas?.ofertas.length) return texto;
+        // (Auditoría 4) Con la convocatoria guiada (preguntas de la escuela + ofertas), la inscripción sale SOLO del flujo
+        // con el «Sí»: una marca del modelo no registra nada (y no sale).
+        if (!texto || !marca.inscripcion || !ofertas?.ofertas.length || (ofertas.preguntasOfertas && ofertas.ofertas.length)) return texto;
         await (p.alInscribirse ?? ((i, e) => registrarInscripcionAOferta(p, i, e)))(marca.inscripcion, ofertas)
             .catch((e: any) => console.warn('[whatsapp-prospecto-ia] no se pudo registrar la inscripción', e?.message || e));
         return conPaseALaEscuela(texto);
@@ -425,6 +508,8 @@ const PASE_A_LA_ESCUELA = 'La escuela te confirma el cupo por aquí 🙌';
  * lo dijo, se agrega. Nunca lanza.
  */
 async function conPaseALaEscuela(texto: string): Promise<string> {
+    // (2026-11-30, R15) El modelo ya lo dijo con sus palabras: no se repite.
+    if (/\bconfirma(r[aá])?\b[^.\n]{0,40}\bcupo\b/i.test(texto)) return texto;
     try {
         const { esPaseALaEscuela } = await import('./whatsapp-seguimiento-conversaciones.service');
         if (esPaseALaEscuela({ direction: 'outbound', text_body: texto, payload: {} } as FilaReciente)) return texto;
@@ -525,7 +610,7 @@ async function redactarSeguimiento(p: Parameters<typeof redactarRespuestaDeProsp
     const catalogo = await catalogoParaProspecto(p.schoolId, ficha, { precios: p.precios, grupos: p.grupos, atencion, textos, ofertas });
     const system = promptDeProspecto({
         escuela: p.escuela, ficha, estilo, grupos: p.grupos, precios: p.precios, enlace: p.enlace, atencion, textos,
-        catalogo: catalogo.bloque, valoresDeCampos: catalogo.valoresDeCampos, ofertas,
+        catalogo: catalogo.bloque, valoresDeCampos: catalogo.valoresDeCampos, ofertas, estricto: p.estricto,
     });
     const mensajes: LlmMessage[] = [{ role: 'user', content: `<conversacion>\n${historial}\n</conversacion>\n\n<instruccion_de_la_escuela>${instruccionSeguimiento(textos, ofertas)}</instruccion_de_la_escuela>` }];
     const r = await pedirAlModelo(p, system, mensajes);
@@ -533,7 +618,16 @@ async function redactarSeguimiento(p: Parameters<typeof redactarRespuestaDeProsp
     const enlaces = [p.enlace, ...enlacesDe(ficha), ...enlacesDe(atencion), ...enlacesDe(catalogo.bloque),
         ...enlacesDe(ofertas ? textoOfertasParaIa(ofertas) : '')].filter((u): u is string => !!u);
     // El seguimiento no inscribe a nadie: si el modelo dejara la marca, solo se quita.
-    return salidaVerificada({ p, system, mensajes, primero: r, enlaces, permitidos: catalogo.permitidos, seguimiento: true });
+    return salidaVerificada({ p, system, mensajes, primero: r, enlaces, permitidos: catalogo.permitidos, seguimiento: true, estricto: p.estricto });
+}
+
+/**
+ * (2026-11-30, ronda 4) ¿La escuela tiene ofertas vigentes o el embudo activo? Ahí corren las reglas de esta rama
+ * (lista blanca por TEMA de dinero…); en las demás, lo de develop. Falla cerrado hacia develop. Nunca lanza.
+ */
+async function conVentaGuiada(schoolId: string, ofertas: EstadoOfertas | null | undefined): Promise<boolean> {
+    if ((ofertas?.ofertas.length ?? 0) > 0) return true;
+    try { return embudoActivo(await ajustesWhatsAppDeEscuela(schoolId)); } catch { return false; }
 }
 
 const esNada = (t: string | null | undefined) => /^\s*NADA\s*\.?\s*$/i.test(t ?? '');
@@ -647,6 +741,11 @@ export function permitidosDeOfertas(estado: EstadoOfertas | null | undefined, ah
     return out;
 }
 
+/** (2026-11-30) La corrección cuando el modelo habló de dinero sin que se lo preguntaran. */
+export const CORRECCION_SIN_DINERO = '<correccion_de_la_escuela>Tu respuesta habla de dinero (valores, pagos, cuentas o comprobantes) y eso lo manda el sistema aparte. '
+    + 'Reescríbela contestando lo que preguntó, sin cifras, valores, pagos, formas de pago ni comprobantes (ni para decir que los confirma la escuela, ni para ofrecer ayuda con eso). '
+    + 'Si el dato que pidió no está en la información, dile que eso lo confirma la escuela por aquí.</correccion_de_la_escuela>';
+
 /** La corrección que se le pide al modelo cuando su respuesta trae montos o fechas que no están. Pura. */
 export function correccionDeProspecto(v: Violacion[]): string {
     return `<correccion_de_la_escuela>Tu respuesta trae datos que no están en la información de la escuela: ${describirViolaciones(v)}. `
@@ -671,11 +770,36 @@ async function salidaVerificada(o: {
     seguimiento?: boolean;
     /** Aquí queda la inscripción a una oferta que marcó el texto que SALE (la marca nunca sale). */
     marca?: { inscripcion: InscripcionAOferta | null };
+    /** (2026-11-30) El mensaje del interesado: si no habla de dinero y el modelo lo metió, se pide UNA corrección. */
+    nuevo?: string | null;
+    /** (Ronda 4) false = escuela sin ofertas ni embudo: todo como develop (HEAD). */
+    estricto?: boolean;
 }): Promise<string | null> {
+    const estricto = o.estricto !== false;
     const etapa = o.seguimiento ? 'seguimiento' : 'respuesta';
     const primero = extraerInscripcion(o.primero.text);
     if (o.marca) o.marca.inscripcion = primero.inscripcion;
-    const texto = limpiarRespuesta(primero.texto, o.enlaces);
+    // (2026-11-30) «NADA»: la pregunta era solo de dinero; lo contesta el código (respaldo determinista).
+    if (estricto && esNada(primero.texto)) return null;
+    let texto = limpiarRespuesta(primero.texto, o.enlaces, estricto);
+    if (estricto && !texto && prohibidoParaProspecto(primero.texto)) {
+        console.warn('[whatsapp-prospecto-ia] el modelo habló de dinero: no sale (respaldo del código)', {
+            conversationId: o.p.conversationId, etapa, muestra: String(primero.texto ?? '').slice(0, 500),
+        });
+    }
+    if (estricto && !texto && o.nuevo && !preguntaDeDinero(o.nuevo) && prohibidoParaProspecto(primero.texto)) {
+        // La pregunta NO era de dinero y el modelo lo metió igual: UNA corrección sin el dinero (lo demás lo contesta él).
+        const r2 = await pedirAlModelo(o.p, o.system, [
+            ...o.mensajes,
+            { role: 'assistant', content: o.primero.text ?? '' },
+            { role: 'user', content: CORRECCION_SIN_DINERO },
+        ]);
+        const segundo = extraerInscripcion(r2.text);
+        if (!esNada(segundo.texto)) {
+            texto = limpiarRespuesta(segundo.texto, o.enlaces);
+            if (texto && o.marca) o.marca.inscripcion = segundo.inscripcion ?? primero.inscripcion;
+        }
+    }
     if (!texto) {
         console.warn('[whatsapp-prospecto-ia] respuesta vacía o descartada por el filtro', { provider: o.primero.provider, etapa });
         return null;
@@ -693,7 +817,7 @@ async function salidaVerificada(o: {
     if (o.seguimiento && esNada(r2.text)) return null;
     const segundo = extraerInscripcion(r2.text);
     if (o.marca) o.marca.inscripcion = segundo.inscripcion ?? primero.inscripcion;
-    const corregido = limpiarRespuesta(segundo.texto, o.enlaces);
+    const corregido = limpiarRespuesta(segundo.texto, o.enlaces, estricto);
     if (!corregido) return null;
     const v2 = verificarSalida(corregido, o.permitidos);
     if (v2.ok) return corregido;

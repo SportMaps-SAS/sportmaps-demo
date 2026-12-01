@@ -437,13 +437,13 @@ describe('elegirOfertas — nada aplica: todas las de su género, porDatos false
         expect(de(r.ofertas, 'of-suba').sesiones).toHaveLength(30);
     });
 
-    it('13-dic 10:00 (solo queda Suba 11:00 y 1:00 p. m.): hombre 1995 sin trayectoria → Suba completa', () => {
+    // (2026-11-30, Monster) Con el año conocido y NINGUNA oferta cuyo rango lo cubra: ninguna (antes, todas las de su
+    // género: a un adulto de 1995 se le mandaba la convocatoria de Suba 2009–2022).
+    it('13-dic 10:00 (solo queda Suba 2009–2022): hombre 1995 sin trayectoria → ninguna (porDatos true)', () => {
         const e = estadoEn(DIC13);
         expect(ids(e.ofertas)).toEqual(['of-suba']);
         const r = elegirOfertas(e, datos(1995, 'masculino', false));
-        expect(r.porDatos).toBe(false);
-        expect(ids(r.ofertas)).toEqual(['of-suba']);
-        expect(r.ofertas[0].sesiones.map((s) => s.horaInicio)).toEqual(['11:00', '13:00']);
+        expect(r).toEqual({ ofertas: [], porDatos: true });
     });
 
     it('el género deja sin nada → lista vacía, porDatos false', () => {

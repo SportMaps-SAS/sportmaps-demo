@@ -79,7 +79,7 @@ import type { ResultadoCupo } from './clase-prueba-agenda.service';
 import type { ConvocatoriaDeLead } from './whatsapp-prospecto-lead.service';
 import {
     estadoDeOfertas, claseDePruebaPermitidaEn, textoOfertasParaPersona, sumarDias,
-    fechaLegible as fechaLegibleDeOferta, elegirOfertas, textoDeOfertas, datosDeRespuesta,
+    fechaLegible as fechaLegibleDeOferta, elegirOfertas, textoDeOfertas, datosDeRespuesta, mensajeSinOfertaPorEdad,
     type EstadoOfertas, type TipoOferta, type DatosDePersona, type OfertaBot, type DatosOferta,
 } from './bot-ofertas.service';
 
@@ -1464,7 +1464,7 @@ async function ofrecerSinClaseDePrueba(
         if (await seguro(() => ctx.iniciarOfertas!(prefill))) return true;
     }
     const persona = ofertasConCriterios(of) ? datosDePersonaDeEmbudo(d, preguntas, hoyDe(ctx)) : null;
-    const elegidas = persona ? elegirOfertas(of, persona).ofertas : null;
+    const elegidas = persona ? elegirOfertas(of, persona, of.hoy).ofertas : null;
     const genero = d.genero === 'f' ? 'femenino' : d.genero === 'm' ? 'masculino' : null;
     const ofertas = elegidas
         ? textoDeOfertas(elegidas, of, { conNota: true })
@@ -1472,9 +1472,12 @@ async function ofrecerSinClaseDePrueba(
     const quiere = ofertas ? interesDeOfertas(elegidas ? { ofertas: elegidas } : of) : null;
     const datos = await conLeadDeOfertas(ctx, d, grupo, quiere, elegidas ? elegidas.map((x) => x.titulo) : []);
     if (!ofertas) {
+        // (Auditoría 2) Hay convocatorias pero ninguna para su año: se le dice eso (nunca «cuando haya fechas»).
+        const porEdad = !!elegidas && !elegidas.length && of.ofertas.length > 0;
         const cierre = of.mensajeSinOfertas
             ? `${of.mensajeSinOfertas}\n\nYa le pasé tus datos a la escuela y te escriben por aquí 🙌`
-            : 'Ya le pasé tus datos a la escuela y te escriben por aquí cuando haya fechas 🙌';
+            : porEdad ? mensajeSinOfertaPorEdad(of, persona?.anio ?? null)
+                : 'Ya le pasé tus datos a la escuela y te escriben por aquí cuando haya fechas 🙌';
         return aPersona(ctx, datos, 'sin_horarios', 'Sin clase de prueba hoy ni ofertas vigentes.', `${cabeza}\n\n${cierre}`);
     }
     // (Monster 2026-11-26) La inscripción a una convocatoria es a TODAS sus fechas, en orden: nunca se elige una.

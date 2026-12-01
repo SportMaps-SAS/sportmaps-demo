@@ -719,3 +719,39 @@ describe('Silencio con la escuela: lo que ella pega a mano a 3+ contactos (marca
         expect(s.textos.filter((t) => t.trim()).length, s.texto).toBeGreaterThan(0);
     });
 });
+
+const entranteSuelto = (texto: string) => [{
+    wa_message_id: `wamid.r4${n++}`, direction: 'inbound', type: 'text', text_body: texto, ai_generated: false,
+    wa_timestamp: new Date().toISOString(), created_at: new Date().toISOString(), payload: {},
+}];
+describe('Ronda 4 · R12 acotado: «ya pagué» sin foto solo pide el comprobante con ofertas o embudo', () => {
+    it('Monster (ofertas + embudo) × «ya hice el pago por nequi» → pide la foto del comprobante', async () => {
+        enFecha(DIA.nov26);
+        const s = await turno({ embudo: true, recientes: entranteSuelto('ya hice el pago por nequi') }, 'ya hice el pago por nequi');
+        expect(s.texto, s.texto).toMatch(/foto o el PDF del comprobante/);
+    });
+    it('Dynasty (sin ofertas ni embudo) × «ya hice el pago por nequi» → lo de develop: la disputa a la escuela, sin pedir la foto', async () => {
+        enFecha(DIA.nov26);
+        const s = await turno({ schoolId: DYNASTY, recientes: entranteSuelto('ya hice el pago por nequi') }, 'ya hice el pago por nequi');
+        expect(s.texto, s.texto).not.toMatch(/foto o el PDF del comprobante/);
+        expect(s.texto, s.texto).toMatch(/revise tu pago/);
+    });
+});
+
+describe('Re-auditoría · una pregunta real nunca queda en silencio (Monster, modelo bloqueado)', () => {
+    const conBot = (texto: string) => [
+        { wa_message_id: `wamid.rb${n++}`, direction: 'outbound', type: 'text', text_body: 'Te comparto la convocatoria 🙌', ai_generated: true,
+            wa_timestamp: new Date(Date.now() - 60 * 60_000).toISOString(), created_at: new Date(Date.now() - 60 * 60_000).toISOString(), payload: { step: 'desconocido_tema_escolar' } },
+        ...entranteSuelto(texto),
+    ];
+    for (const q of ['Pero es en dónde por usme?', '¿Hay parqueadero?']) {
+        it(`«${q}» con la salida del modelo bloqueada (habla de dinero) → acuse, nunca silencio`, async () => {
+            enFecha(DIA.nov26);
+            h.chatWithTools.mockResolvedValue({ text: 'Eso vale $145.000 y se paga por Nequi.', toolCalls: [], provider: 'test' });
+            const s = await turno({ embudo: true, recientes: conBot(q) }, q);
+            expect(s.textos.filter((t) => t.trim()).length, s.texto).toBeGreaterThan(0);
+            expect(s.texto).toMatch(/se la pasé a la escuela/);
+            expect(s.texto).not.toMatch(/145\.000/);
+        });
+    }
+});
