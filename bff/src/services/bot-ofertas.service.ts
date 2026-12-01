@@ -897,6 +897,8 @@ export const ID_OFERTA = {
     INSCRIBIRME: 'of_inscribirme',
     EVALUACION: 'of_evaluacion',
     PERSONA: 'of_persona',
+    /** (2026-12-01) «Cómo pagar» a la vista en el cierre de la convocatoria. */
+    COMO_PAGAR: 'of_como_pagar',
 } as const;
 
 export const DATOS_OFERTA_VACIOS: DatosOferta = { genero: null, anio: null, trayectoria: null, detalle: null, sede: null, nombre: null };
@@ -1403,6 +1405,9 @@ export function bloqueComoPagar(o: Pick<OfertaBot, 'cta' | 'descripcion'> | null
     }
     return null;
 }
+
+/** Lo que va tras el bloque «Cómo pagar» (el mismo en el botón y en la respuesta de dinero). */
+export const CIERRE_COMO_PAGAR = 'Cuando pagues, mándame por aquí la foto del comprobante y la escuela lo revisa 🙌';
 
 /**
  * (Ronda 4) El bloque «*Qué incluye…*» del texto de una oferta (su `cta` o descripción), tal cual; null si no lo trae.

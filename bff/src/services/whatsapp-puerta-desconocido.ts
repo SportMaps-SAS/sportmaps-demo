@@ -50,7 +50,7 @@ import {
     introDeOfertas, siguientePreguntaOferta, aplicarRespuestaOferta, opcionesDeFechas, fechaLegible, rangoLegible,
     ID_OFERTA, DATOS_OFERTA_VACIOS, precioConPromo, lineaDeValor, finDePromoLegible,
     datosDeTextoLibre, sedesDeOfertas, mensajeSinOfertaPorEdad, ofertaTraeComoPagar, variosDeportistas, anioConOferta,
-    bloqueComoPagar, anioPorEdad, bloqueQueIncluye,
+    bloqueComoPagar, CIERRE_COMO_PAGAR, anioPorEdad, bloqueQueIncluye,
     type EstadoOfertas, type TipoOferta, type OfertaBot, type DatosOferta, type PasoOferta, type OpcionOferta,
 } from './bot-ofertas.service';
 import { etiquetaDeOfertas } from './whatsapp-bienvenida';
@@ -800,13 +800,64 @@ export function mensajesDeOfertas(
     return ofertas.map((o, i) => junta(i === 0 ? encabezado : '', textoDeOfertas([o], estado, { ahora })).slice(0, largoMax));
 }
 
-/** Botones del final: inscribirse, la evaluación (si la escuela tiene la nota) y una persona. */
-function botonesDeAccion(ofertas: OfertasDePuerta, conEvaluacion = true): BotonInteractivo[] {
+/**
+ * Botones del final (máx. 3 de WhatsApp): inscribirse, UNO del medio y una persona. (2026-12-01) El del medio es
+ * [Cómo pagar] si la convocatoria que vio trae su bloque «Cómo pagar» (66 de 90 que recibieron el precio nunca
+ * llegaron a ver cómo pagar); si no, la evaluación (si la escuela tiene la nota). «Cómo es la evaluación» sigue
+ * disponible escrita, y como botón tras la respuesta de [Cómo pagar]. `op`: qué del medio se permite.
+ */
+function botonesDeAccion(
+    ofertas: OfertasDePuerta, d: DatosPuerta, op: { evaluacion?: boolean; comoPagar?: boolean } = {},
+): BotonInteractivo[] {
+    const conPagar = op.comoPagar !== false && ofertasMostradas(ofertas, d).some((o) => !!bloqueComoPagar(o));
+    const conEvaluacion = op.evaluacion !== false && !!ofertas.notaOfertas;
     return [
         { id: ID_OFERTA.INSCRIBIRME, title: 'Quiero inscribirme' },
-        ...(conEvaluacion && ofertas.notaOfertas ? [{ id: ID_OFERTA.EVALUACION, title: 'Cómo es la evaluación' }] : []),
+        ...(conPagar ? [{ id: ID_OFERTA.COMO_PAGAR, title: 'Cómo pagar' }]
+            : conEvaluacion ? [{ id: ID_OFERTA.EVALUACION, title: 'Cómo es la evaluación' }] : []),
         { id: ID_OFERTA.PERSONA, title: 'Hablar con alguien' },
     ];
+}
+
+/** step de los recordatorios dentro de la ventana de 24 h a quien recibió la convocatoria y no contestó. */
+export const PASO_SEGUIMIENTO_CONVOCATORIA_2H = 'convocatoria_seguimiento_2h';
+export const PASO_SEGUIMIENTO_CONVOCATORIA_20H = 'convocatoria_seguimiento_20h';
+
+/**
+ * (2026-12-01) Recordatorio a quien recibió su convocatoria y no contestó (lo llama el cron de
+ * `whatsapp-convocatoria-seguimiento.service`, a las ~2 h y a las ~20 h). Reenvía la pregunta de la acción con los
+ * mismos botones y el MISMO estado (lo que toque después sigue el flujo). Solo si el estado sigue en la acción y la
+ * convocatoria que vio sigue vigente en los datos; el texto no trae valores ni promete cupo. false = no aplica.
+ */
+export async function recordarConvocatoria(ctx: CtxPuerta, etapa: '2h' | '20h'): Promise<boolean> {
+    const estado = await (ctx.leerEstadoDeOferta ?? leerEstadoDeOfertaDeSupabase)(ctx.conversationId);
+    if (!estado || estado.paso !== 'oferta' || estado.datos.ultimoPaso !== 'accion') return false;
+    const ofertas = await ofertasDePuerta(ctx);
+    if (!ofertas?.ofertas.length || !ofertasMostradas(ofertas, estado.datos).length) return false;
+    const nombre = estado.datos.oferta?.nombre ?? estado.datos.deportista ?? null;
+    const texto = etapa === '2h'
+        ? '¿Pudiste revisar la convocatoria que te compartí? 🙌 Si tienes dudas de la evaluación o de cómo pagar, te ayudo por aquí.'
+        : `Hola 👋 Te escribo una última vez: la convocatoria que te compartí sigue vigente. ¿Te ayudo a separar el cupo${nombre ? ` de *${nombre}*` : ''} hoy?`;
+    await preguntarConvocatoria(ctx, texto, estado.datos, 'accion', botonesDeAccion(ofertas, estado.datos), {
+        step: etapa === '2h' ? PASO_SEGUIMIENTO_CONVOCATORIA_2H : PASO_SEGUIMIENTO_CONVOCATORIA_20H,
+    });
+    return true;
+}
+
+/**
+ * (2026-12-01) La respuesta a [Cómo pagar]: el bloque «Cómo pagar» de la convocatoria que vio, TAL CUAL de los datos
+ * (el mismo de `respuestaDeDineroDesdeDatos`; nunca texto de dinero inventado), el pedido del comprobante y el cierre
+ * «¿Te ayudo a separar el cupo…?». Con varias convocatorias que traen bloques distintos, cada uno con su título.
+ * null si ninguna trae el bloque. Nunca dice «aprobado». Pura.
+ */
+export function textoComoPagarDeConvocatoria(mostradas: OfertaBot[], nombre: string | null): string | null {
+    const con = mostradas.map((o) => ({ o, bloque: bloqueComoPagar(o) })).filter((x) => !!x.bloque);
+    if (!con.length) return null;
+    const unicos = [...new Set(con.map((x) => x.bloque!))];
+    const cuerpo = unicos.length === 1
+        ? unicos[0]
+        : con.map((x) => `*${x.o.titulo}*\n${x.bloque}`).join('\n\n');
+    return `${cuerpo}\n\n${CIERRE_COMO_PAGAR}\n\n¿Te ayudo a separar el cupo${nombre ? ` de *${nombre}*` : ''} hoy?`;
 }
 
 /**
@@ -861,8 +912,8 @@ async function mostrarElegidas(
     const ids = lista.map((o) => o.id);
     // (Auditoría 2) `vistas` solo cuenta lo que se le ENVIÓ; un estado viejo sin el campo: nada visto.
     const vistas = [...new Set([...(datos.vistas ?? []), ...ids])];
-    await preguntarConvocatoria(ctx, `${otro}${PREGUNTA_ACCION}`, { ...datos, mostradas: ids, vistas }, 'accion',
-        botonesDeAccion(ofertas));
+    const conLista: DatosPuerta = { ...datos, mostradas: ids, vistas };
+    await preguntarConvocatoria(ctx, `${otro}${PREGUNTA_ACCION}`, conLista, 'accion', botonesDeAccion(ofertas, conLista));
     return true;
 }
 
@@ -1033,7 +1084,7 @@ export async function continuarConvocatoriaConTexto(ctx: CtxPuerta, estado: Esta
         const quien = nuevo.anio != null ? `nacidos en ${nuevo.anio}` : 'su perfil';
         await preguntarConvocatoria(ctx,
             `En la *${leido.sede}* no hay convocatoria para ${quien}; la que le corresponde es la que te mostré 🙌\n\n${PREGUNTA_ACCION}`,
-            d, 'accion', botonesDeAccion(ofertas));
+            d, 'accion', botonesDeAccion(ofertas, d));
         return true;
     }
     return siguientePaso(ctx, ofertas, {
@@ -1059,7 +1110,7 @@ async function pasoConfirmarAnio(ctx: CtxPuerta, ofertas: OfertasDePuerta, d: Da
         return pasoAccion(ctx, ofertas, { ...sinPregunta, ultimoPaso: 'accion' }, texto, botonId);
     }
     if (no) {
-        await preguntarConvocatoria(ctx, `Listo, sigo con lo que te mostré 🙌\n\n${PREGUNTA_ACCION}`, sinPregunta, 'accion', botonesDeAccion(ofertas));
+        await preguntarConvocatoria(ctx, `Listo, sigo con lo que te mostré 🙌\n\n${PREGUNTA_ACCION}`, sinPregunta, 'accion', botonesDeAccion(ofertas, sinPregunta));
         return true;
     }
     if (p.otro) {
@@ -1304,7 +1355,7 @@ async function pasoAccion(ctx: CtxPuerta, ofertas: OfertasDePuerta, d: DatosPuer
     // por el proceso completo y la escuela decide. Las opciones siguen (puede inscribirse igual con el botón).
     if (!botonId && pideFechasParciales(texto)) {
         const vista = ofertasMostradas(ofertas, d)[0] ?? null;
-        await preguntarConvocatoria(ctx, `${textoFechasParciales(vista)}\n\n${PREGUNTA_ACCION}`, d, 'accion', botonesDeAccion(ofertas));
+        await preguntarConvocatoria(ctx, `${textoFechasParciales(vista)}\n\n${PREGUNTA_ACCION}`, d, 'accion', botonesDeAccion(ofertas, d));
         await ctx.avisarEscuela('otro', `${resumenDeConvocatoria(d, ofertas)} Pide fechas distintas: «${texto.slice(0, 300)}».`);
         return true;
     }
@@ -1324,26 +1375,46 @@ async function pasoAccion(ctx: CtxPuerta, ofertas: OfertasDePuerta, d: DatosPuer
                 const titulos = ofertasMostradas(ofertas, d).map((x) => `*${x.titulo}*`).join(' o ');
                 await preguntarConvocatoria(ctx,
                     `En la *${sede}* no hay convocatoria para ${quien}; la que te aplica es ${titulos || 'la que te mostré'} 🙌\n\n${PREGUNTA_ACCION}`,
-                    d, 'accion', botonesDeAccion(ofertas));
+                    d, 'accion', botonesDeAccion(ofertas, d));
                 return true;
             }
         }
     }
     const accion = botonId === ID_OFERTA.INSCRIBIRME || (!botonId && QUIERE_INSCRIBIRSE.test(n)) ? 'inscribirme'
         : botonId === ID_OFERTA.EVALUACION || (!botonId && QUIERE_EVALUACION.test(n) && !!ofertas.notaOfertas) ? 'evaluacion'
-            : botonId === ID_OFERTA.PERSONA ? 'persona' : null;
+            : botonId === ID_OFERTA.COMO_PAGAR ? 'como_pagar'
+                : botonId === ID_OFERTA.PERSONA ? 'persona' : null;
     if (!accion) {
         if (!botonId) return false;   // otra cosa escrita: el bot de siempre (el estado sigue para un botón después)
         return pasoPregunta(ctx, ofertas, d, texto, botonId);   // un botón de una pregunta anterior
     }
     if (accion === 'evaluacion') {
         const nota = (ofertas.notaOfertas ?? '').trim();
-        const botones = botonesDeAccion(ofertas, false);
+        const botones = botonesDeAccion(ofertas, d, { evaluacion: false });
         const junto = `${nota}\n\n${PREGUNTA_ACCION}`;
         if (junto.length <= LARGO_MAX_CUERPO_BOTONES) {
             await preguntarConvocatoria(ctx, junto, d, 'accion', botones);
         } else {
             await ctx.enviar(nota, PASO_PUERTA_OFERTA_LISTA, null);
+            await preguntarConvocatoria(ctx, PREGUNTA_ACCION, d, 'accion', botones);
+        }
+        return true;
+    }
+    if (accion === 'como_pagar') {
+        const nombre = d.oferta?.nombre ?? d.deportista ?? null;
+        const texto = textoComoPagarDeConvocatoria(ofertasMostradas(ofertas, d), nombre);
+        // Sin bloque en los datos (la convocatoria cambió): no se inventa nada, la escuela se lo indica.
+        if (!texto) {
+            await ctx.enviar('La escuela te indica cómo pagar 🙌 Ya le pasé tu pregunta.', 'puerta_info_listo', null, undefined, undefined,
+                { pendiente_escuela: `convocatoria: pregunta cómo pagar (${tituloDeMostradas(ofertas, d)})`.slice(0, 300) });
+            await ctx.avisarEscuela('otro', `${resumenDeConvocatoria(d, ofertas)} Pregunta cómo pagar.`);
+            return true;
+        }
+        const botones = botonesDeAccion(ofertas, d, { comoPagar: false });
+        if (texto.length <= LARGO_MAX_CUERPO_BOTONES) {
+            await preguntarConvocatoria(ctx, texto, d, 'accion', botones);
+        } else {
+            await ctx.enviar(texto, PASO_PUERTA_OFERTA_LISTA, null);
             await preguntarConvocatoria(ctx, PREGUNTA_ACCION, d, 'accion', botones);
         }
         return true;
