@@ -319,7 +319,10 @@ router.put('/clients/:clientId', async (req: Request, res: Response) => {
         if (rawNumber && !req.body.allow_duplicate) {
           const [kids, unreg] = await Promise.all([
             supabase.from('children').select('id, full_name').eq('school_id', schoolId).eq('doc_number', rawNumber).neq('id', clientId).limit(1),
-            supabase.from('unregistered_athletes').select('id, full_name').eq('school_id', schoolId).eq('doc_number', rawNumber).neq('id', clientId).limit(1),
+            // La ficha vieja absorbida por la cuenta del acudiente (inactiva y con
+            // linked_profile_id) es la misma persona: no cuenta como duplicado.
+            supabase.from('unregistered_athletes').select('id, full_name').eq('school_id', schoolId).eq('doc_number', rawNumber).neq('id', clientId)
+              .or('is_active.eq.true,linked_profile_id.is.null').limit(1),
           ]);
           const dup = (kids.data?.[0] ?? unreg.data?.[0]) as { id: string; full_name: string } | undefined;
           if (dup) {
