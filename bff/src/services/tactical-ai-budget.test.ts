@@ -52,9 +52,9 @@ beforeEach(() => {
 });
 
 describe('costo por modelo y tokens', () => {
-  it('Sonnet 5.5: cada parte a su precio por millón (entrada 2, salida 10, caché lectura 0,2, escritura 2,5)', () => {
+  it('Sonnet 5.5: cada parte a su precio por millón (entrada 2, salida 10, caché lectura 0,1, escritura 2,5)', () => {
     const c = budget.costMicroUsd('claude-sonnet-5-5', { input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheWrite: 1_000_000 });
-    expect(c).toEqual({ micro: (2 + 10 + 0.2 + 2.5) * 1_000_000, priced: true });
+    expect(c).toEqual({ micro: (2 + 10 + 0.1 + 2.5) * 1_000_000, priced: true });
   });
   it('un análisis típico de fútbol 11 cuesta ≈ US$ 0,07', () => {
     expect(budget.costMicroUsd('claude-sonnet-5-5-20261001', { input: 1400, output: 5900, cacheRead: 0, cacheWrite: 3600 }).micro).toBe(70_800);

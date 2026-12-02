@@ -135,7 +135,7 @@ describe('vacacional con opciones (semanas)', () => {
 
     it('opciones rotas se ignoran; sin opciones, el precio del ítem', () => {
         expect(opcionesDelItem({ opciones: [{ etiqueta: 'sin clave' }, null, { clave: 'x', precio: 'abc' }] })).toEqual([
-            { clave: 'x', etiqueta: 'x', precio: null, precio_afiliado: null },
+            { clave: 'x', etiqueta: 'x', precio: null, precio_afiliado: null, hasta: null },
         ]);
         expect(preciosDeServicios([{ ...VACACIONAL, opciones: 'no-es-lista' }], { ahora: OCT30 }).map((p) => p.monto)).toEqual([100000]);
     });
