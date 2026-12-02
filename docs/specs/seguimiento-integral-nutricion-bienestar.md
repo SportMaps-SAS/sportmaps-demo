@@ -434,3 +434,12 @@ Orden del plan de paridad: **PAR-5 en paralelo ya** (F1–F2), **PAR-4 después*
 - Mandar WhatsApp a familias.
 - Volver a vender el addon `nutrition`.
 - Subir nada a `main`.
+
+## Aprobación del usuario (2026-11-27)
+
+Se aceptan **todas las recomendaciones** (D-SI-1 a D-SI-16):
+- **Fases:** F0 retira `/nutrition` y saca de la venta el addon que no hace nada. F1 es el check-in, con **Besser** de piloto.
+- **Planes con cantidades:** solo los firma un nutricionista con tarjeta profesional. El entrenador asigna plantillas y metas de agua.
+- **Lo que ve el entrenador:** un semáforo grueso. Las alertas de ánimo van solo a un referente de bienestar.
+- **WhatsApp:** sin datos de salud.
+- **Pendiente de revisión legal:** el texto de consentimiento. La revisión del abogado es la compuerta de salida de F0.

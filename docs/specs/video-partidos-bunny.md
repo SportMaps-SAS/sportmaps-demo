@@ -648,3 +648,13 @@ después de **un mes de piloto medido** (criterio de salida de F6).
    consentimiento?).
 9. En la tabla del track, la columna «Fuente» de VID-2 a VID-6 pasa de «spec pendiente» a
    `specs/video-partidos-bunny.md`.
+
+## Aprobación del usuario (2026-11-27)
+
+Se aceptan **todas las recomendaciones** de este spec:
+- **Proveedores:** `provider` queda en `bunny|veo|youtube|link`. «Subida» y «RTMP» son orígenes, no proveedores.
+- **Modelo:** `recordings` reutiliza `school_videos` y `school_video_clips`, más `video_clip_tags`.
+- **Convocado sin consentimiento (V-11):** aparece en el plano general sin etiqueta, con un ajuste estricto por escuela.
+- **D-VIDEO-2, opción B:** adicional por tramos, Básico a COP 49.000 y Club a COP 149.000. El enlace y la transmisión por enlace van gratis en todos los planes. El precio se revisa después de un mes de piloto.
+- **Red de entrega:** Volume de Bunny.
+- **En vivo:** detrás de F5-0. Mientras tanto, de Veo Live a YouTube con `stream_url`.
