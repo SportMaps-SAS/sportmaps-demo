@@ -105,7 +105,7 @@ export function explicarErrorDeCreacion(e: { error?: string; precio?: number | n
     }
 }
 
-export function PorClasificarCard({ schoolId, onCambio }: { schoolId: string; onCambio?: () => void }) {
+export function PorClasificarCard({ schoolId, onCambio, enPestana = false }: { schoolId: string; onCambio?: () => void; /** true = vive en su propia pestaña: sin filas muestra «todo al día» en vez de ocultarse. */ enPestana?: boolean }) {
     const { toast } = useToast();
     const [filas, setFilas] = useState<FilaPorClasificar[]>([]);
     const [servicios, setServicios] = useState<ServicioDelCatalogo[]>([]);
@@ -132,12 +132,23 @@ export function PorClasificarCard({ schoolId, onCambio }: { schoolId: string; on
         onCambio?.();
     };
 
-    if (cargando || filas.length === 0) return null;
+    if (cargando) return null;
+    if (filas.length === 0) {
+        if (!enPestana) return null;
+        return (
+            <Card className="border-dashed" data-testid="por-clasificar-vacio">
+                <CardContent className="flex items-center gap-3 py-8 text-sm text-muted-foreground">
+                    <Inbox className="h-5 w-5 shrink-0" />
+                    Todo al día: no hay comprobantes esperando que los clasifiques. Los que el asistente no pueda aplicar solo aparecerán aquí.
+                </CardContent>
+            </Card>
+        );
+    }
     const total = filas.reduce((s, f) => s + Number(f.monto), 0);
 
     return (
         <>
-            <Card className="mb-4 border-orange-300 bg-orange-50/10" data-testid="por-clasificar">
+            <Card className={enPestana ? 'border-orange-300 bg-orange-50/10' : 'mb-4 border-orange-300 bg-orange-50/10'} data-testid="por-clasificar">
                 <CardHeader>
                     <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
                         <Inbox className="h-5 w-5 text-orange-600 shrink-0" />

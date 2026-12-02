@@ -1,6 +1,6 @@
 import { destinoDelComprobante } from '@/lib/destinoComprobante';
 import { normalizeText } from '@/lib/normalizeText';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { BranchChip } from '@/components/common/BranchChip';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -598,8 +598,18 @@ export default function PaymentsAutomationPage() {
   // acá a abrir el mes — sin esto, quien llega desde ese link caía siempre en
   // "Cobros" y el botón de abrir mes, que vive en "Config", quedaba invisible.
   const [searchParams, setSearchParams] = useSearchParams();
-  const PAYMENTS_TABS = ['recurrent', 'teams', 'glosas', 'conciliacion', 'saldos', 'history', 'cierre', 'debito', 'config', 'operaciones'] as const;
+  const PAYMENTS_TABS = ['recurrent', 'clasificar', 'teams', 'glosas', 'conciliacion', 'saldos', 'history', 'cierre', 'debito', 'config', 'operaciones'] as const;
   const tabParam = searchParams.get('tab');
+  // Cuántos comprobantes esperan en «Por clasificar»: se lee aparte para que la pestaña muestre el número sin abrirla.
+  const [porClasificarN, setPorClasificarN] = useState(0);
+  const contarPorClasificar = useCallback(async () => {
+    if (!schoolId) return;
+    try {
+      const r = await bffClient.get<{ filas?: unknown[] }>(`/api/v1/whatsapp/${schoolId}/por-clasificar`);
+      setPorClasificarN(r.filas?.length ?? 0);
+    } catch { setPorClasificarN(0); } // sin permiso o sin migración: la pestaña queda sin número
+  }, [schoolId]);
+  useEffect(() => { void contarPorClasificar(); }, [contarPorClasificar]);
   const activeTab = (PAYMENTS_TABS as readonly string[]).includes(tabParam || '') ? tabParam! : 'recurrent';
   // Se incrementa al conectar/quitar una pasarela: remonta SportMaps Pay para
   // que su gate vuelva a preguntar si ya hay cuenta de recaudo.
@@ -1777,6 +1787,10 @@ export default function PaymentsAutomationPage() {
         <div className="overflow-x-auto pb-1">
           <TabsList className="w-max min-w-full sm:w-auto">
             <TabsTrigger value="recurrent" className="text-xs sm:text-sm">Cobros</TabsTrigger>
+            {/* Comprobantes que llegaron por WhatsApp y el asistente no supo a qué cobro van: pestaña propia (antes eran una tarjeta arriba de «Cobros por Aprobar»). */}
+            <TabsTrigger value="clasificar" className="text-xs sm:text-sm" data-testid="tab-por-clasificar">
+              Por clasificar{porClasificarN > 0 ? ` (${porClasificarN})` : ''}
+            </TabsTrigger>
             <TabsTrigger value="teams" className="text-xs sm:text-sm">Equipos y Planes</TabsTrigger>
             <TabsTrigger value="glosas" className="text-xs sm:text-sm">Glosas</TabsTrigger>
             <TabsTrigger value="conciliacion" className="text-xs sm:text-sm">Conciliación</TabsTrigger>
@@ -1794,9 +1808,24 @@ export default function PaymentsAutomationPage() {
           </TabsList>
         </div>
 
+        {/* ── Tab: Por clasificar (comprobantes de WhatsApp sin cobro) ──── */}
+        <TabsContent value="clasificar">
+          {schoolId && <PorClasificarCard schoolId={schoolId} enPestana onCambio={() => { fetchPayments(); void contarPorClasificar(); }} />}
+        </TabsContent>
+
         {/* ── Tab: Validación de cobros ────────────────────────────────── */}
         <TabsContent value="recurrent">
-          {schoolId && <PorClasificarCard schoolId={schoolId} onCambio={() => fetchPayments()} />}
+          {porClasificarN > 0 && (
+            <button
+              type="button"
+              onClick={() => setSearchParams(prev => { const next = new URLSearchParams(prev); next.set('tab', 'clasificar'); return next; }, { replace: true })}
+              className="mb-4 flex w-full items-center justify-between gap-2 rounded-lg border border-orange-300 bg-orange-50/40 px-4 py-3 text-left text-sm hover:bg-orange-50"
+              data-testid="aviso-por-clasificar"
+            >
+              <span><b>{porClasificarN}</b> {porClasificarN === 1 ? 'comprobante llegó' : 'comprobantes llegaron'} por WhatsApp y el asistente no supo a qué cobro van.</span>
+              <span className="shrink-0 font-medium text-orange-700">Ir a «Por clasificar» →</span>
+            </button>
+          )}
           <Card className="border-amber-200 bg-amber-50/10">
             <CardHeader className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
               <div>
