@@ -11,6 +11,8 @@ import { Button } from '@/components/ui/button';
 import { InlineError, SectionSkeleton } from '@/components/parent/v2/hijos/parts';
 import { cn } from '@/lib/utils';
 import { useLiveMatch } from './useLiveMatch';
+import { VideoPartidoEnlaces } from '@/components/partidos/VideoPartidoEnlaces';
+import { useVideoDePartidos, videoDe } from '@/components/partidos/useVideoPartido';
 import { keyOfRef, plannedSecondsOf, type LivePlayer, type SubjectRef } from './liveMatchLogic';
 import { PreStartPanel } from './PreStartPanel';
 import {
@@ -28,6 +30,7 @@ const MODE_HELP: Record<Exclude<Mode, null>, string> = {
 export function LiveMatchScreen({ matchId }: { matchId: string }) {
   const navigate = useNavigate();
   const live = useLiveMatch(matchId);
+  const video = useVideoDePartidos({ matchIds: [matchId] });
   const { server, proj, clock, actions } = live;
 
   const [mode, setMode] = useState<Mode>(null);
@@ -89,6 +92,8 @@ export function LiveMatchScreen({ matchId }: { matchId: string }) {
         <h1 className="truncate text-lg font-bold">Contra {h.opponent}</h1>
         <p className="truncate text-xs text-muted-foreground">Partido en vivo</p>
       </div>
+      {/* Video F0: «Ver transmisión» link-out (solo la transmisión: las grabaciones van en el partido). */}
+      <VideoPartidoEnlaces video={videoDe(video.data, h.id)} soloTransmision compacto />
       <ConnectionBadge offline={live.offline} pendientes={live.pendientes} onOpen={() => setPendOpen(true)} />
     </header>
   );

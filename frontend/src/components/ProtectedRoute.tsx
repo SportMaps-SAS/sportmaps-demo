@@ -93,7 +93,17 @@ export function ProtectedRoute({ children, allowedRoles, skipOnboardingCheck = f
         !!schoolId &&
         !!currentUserRole &&
         (SCHOOL_ADMIN_CONTEXT_ROLES as readonly string[]).includes(currentUserRole);
-      if (!hasSchoolAdminContext && !hasAllowedProfileRole) {
+      // Multirol: la persona usa la app con el rol de su membresía activa
+      // (useRolActivo), no con profile.role. Un padre que entra como deportista
+      // rebotaba de /athlete-payments. Cuenta la membresía real si su rol está
+      // en allowedRoles; los roles de administración quedan fuera (los decide
+      // la regla de arriba, y 'admin' de escuela ≠ 'admin' de plataforma).
+      const hasAllowedContextRole =
+        !!schoolId &&
+        !!currentUserRole &&
+        !(SCHOOL_ADMIN_CONTEXT_ROLES as readonly string[]).includes(currentUserRole) &&
+        allowedRoles.includes(currentUserRole as any);
+      if (!hasSchoolAdminContext && !hasAllowedProfileRole && !hasAllowedContextRole) {
         return <Navigate to="/unauthorized" replace />;
       }
     }

@@ -39,7 +39,8 @@ import {
   ETIQUETA, capitalizar, construirRegistros, estadoDesdeRegistros, estadoInicial, faltanMucho, fechaHumana, fechaMinimaCorregible,
   horaHumana, iniciales, opcionDeFecha, opcionesDeDia, porcentajeAsistencia, resumir, sePuedeCorregir, siguienteEstado, sumarDias,
   textoAyuda, textoListaGuardada, textoVentanaCorreccion,
-  type EstadoLista, type OpcionDia,
+  MOTIVOS_EXCUSA, etiquetaMotivo, motivosDesdeRegistros, motivosIniciales,
+  type EstadoLista, type MotivoExcusa, type OpcionDia,
 } from './asistenciaModel';
 import { DESHACER_MS, claveLista } from './colaAsistencia';
 import { useColaAsistencia, useWakeLock } from './useCoachV2Senal';
@@ -302,6 +303,8 @@ function ListaDelEntreno({ ctx, fecha, retroDias, hoy, onFecha, onElegirClase }:
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { byChildId, byProfileId } = useSchoolAthleteAvailability(schoolId);
+  // MOD-37 (solo Carmel): motivo de la «E» y lesionados del club.
+  const { stageEvaluationsEnabled: conMotivos } = useEntitlements();
   useWakeLock(true); // en la cancha, la pantalla no se apaga mientras se toma lista
 
   const origenQ = useOrigenClase(ctx.tipo === 'session' ? ctx.id : null);
@@ -342,6 +345,11 @@ function ListaDelEntreno({ ctx, fecha, retroDias, hoy, onFecha, onElegirClase }:
 
   const roster: RosterV2[] = useMemo(() => rosterQ.data?.athletes ?? [], [rosterQ.data]);
   const [estado, setEstado] = useState<Record<string, EstadoLista>>({});
+  const [motivos, setMotivos] = useState<Record<string, MotivoExcusa | null>>({});
+  const lesionados = useMemo(
+    () => new Set((sesionQ.data?.injuries ?? []).map((l) => l.subject_id)),
+    [sesionQ.data?.injuries],
+  );
   const [editando, setEditando] = useState(true);
   const [isSecondary, setIsSecondary] = useState(false);
   const [masOpciones, setMasOpciones] = useState(false);
@@ -353,9 +361,13 @@ function ListaDelEntreno({ ctx, fecha, retroDias, hoy, onFecha, onElegirClase }:
     if (iniciado.current || !rosterQ.data || sesionQ.isPending) return;
     iniciado.current = true;
     const local = enCola ? estadoDesdeRegistros(enCola.payload.records) : null;
-    setEstado(estadoInicial(roster, sesionQ.data?.records, local));
+    const lesion = conMotivos ? lesionados : undefined;
+    setEstado(estadoInicial(roster, sesionQ.data?.records, local, lesion));
+    if (conMotivos) {
+      setMotivos(motivosIniciales(roster, sesionQ.data?.records, lesionados, enCola ? motivosDesdeRegistros(enCola.payload.records) : null));
+    }
     if (enCola) setEditando(false);
-  }, [rosterQ.data, sesionQ.isPending, sesionQ.data, roster, enCola]);
+  }, [rosterQ.data, sesionQ.isPending, sesionQ.data, roster, enCola, conMotivos, lesionados]);
 
   // Reloj para la ventana de Deshacer.
   const enVentana = !!enCola && enCola.holdUntil > ahora;
@@ -407,7 +419,7 @@ function ListaDelEntreno({ ctx, fecha, retroDias, hoy, onFecha, onElegirClase }:
         ...(ctx.tipo === 'team' ? { teamId: ctx.id } : {}),
         ...(sessionId ? { sessionId } : {}),
         date: fecha,
-        records: construirRegistros(roster, estado, isSecondary),
+        records: construirRegistros(roster, estado, isSecondary, conMotivos ? motivos : null),
       },
     }, DESHACER_MS);
     setAhora(Date.now());
@@ -589,6 +601,8 @@ function ListaDelEntreno({ ctx, fecha, retroDias, hoy, onFecha, onElegirClase }:
                 : a.booking_today ? 'Ya reservó hoy: no se descuenta otra clase'
                 : a.plan?.is_expired ? 'Plan vencido'
                 : a.athlete_type === 'unregistered' ? 'Invitado' : null;
+              const lesionado = conMotivos && lesionados.has(a.id);
+              const motivo = conMotivos && s === 'excused' ? motivos[a.id] ?? null : null;
               return (
                 <li key={a.id}>
                   <button
@@ -603,8 +617,12 @@ function ListaDelEntreno({ ctx, fecha, retroDias, hoy, onFecha, onElegirClase }:
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-base">{a.full_name}</span>
-                      {(nota || av) && (
+                      {(nota || av || lesionado || motivo) && (
                         <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                          {lesionado && (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">Lesionado</span>
+                          )}
+                          {motivo && <span className="font-medium">Excusa · {etiquetaMotivo(motivo)}</span>}
                           {nota && <span>{nota}</span>}
                           {av && (
                             <AvailabilityBadge status={av.availability_status} stage={av.rtp_stage} restrictions={av.restrictions}
@@ -615,6 +633,23 @@ function ListaDelEntreno({ ctx, fecha, retroDias, hoy, onFecha, onElegirClase }:
                     </span>
                     <span className={cn('shrink-0 rounded-full px-3 py-1 text-sm font-semibold', ESTILO[s].pill)}>{ETIQUETA[s]}</span>
                   </button>
+                  {conMotivos && puedeEditar && s === 'excused' && (
+                    <div className="mt-1 flex flex-wrap gap-1.5 pl-12" role="group" aria-label={`Motivo de la excusa de ${a.full_name}`}>
+                      {MOTIVOS_EXCUSA.map((m) => {
+                        const activo = motivos[a.id] === m.valor;
+                        return (
+                          <button
+                            key={m.valor} type="button" aria-pressed={activo}
+                            onClick={() => setMotivos((prev) => ({ ...prev, [a.id]: activo ? null : m.valor }))}
+                            className={cn('min-h-[32px] rounded-full border px-2.5 text-xs font-medium transition-colors',
+                              activo ? 'border-primary bg-primary text-primary-foreground' : 'bg-background hover:bg-accent')}
+                          >
+                            {m.etiqueta}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </li>
               );
             })}
@@ -622,6 +657,7 @@ function ListaDelEntreno({ ctx, fecha, retroDias, hoy, onFecha, onElegirClase }:
           {puedeEditar && (
             <p className="px-1 text-xs text-muted-foreground">
               Toca para cambiar: Vino → Faltó → Excusa → Tarde. Quien avisó por WhatsApp arranca con excusa.
+              {conMotivos && ' En «Excusa» puedes tocar el motivo (opcional). Los lesionados arrancan con excusa por lesión.'}
             </p>
           )}
 

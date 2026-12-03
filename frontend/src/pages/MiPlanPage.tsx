@@ -63,6 +63,7 @@ import {
     type TierCode,
     type TierDefinition,
 } from '@/config/saas-plans';
+import { addonEnVenta } from '@/config/addons-venta';
 
 // ============================================================
 // Copy de presentación por tier (NO es source of truth de precios).
@@ -240,7 +241,10 @@ export default function MiPlanPage() {
         import.meta.env.VITE_APP_ENV === 'staging' ||
         (typeof window !== 'undefined' && window.location.hostname.includes('staging'));
     const activeAddons = (Object.keys(ent.addons) as AddonKey[]).filter(
-        (k) => ent.addons[k] && (!isStaging || k !== 'biomech'),
+        // addonEnVenta: `nutrition` sigue prendido en la base para quien lo tenga,
+        // pero no hace nada hasta F3 y su descripción promete planes que no
+        // existen. Fuera de la venta, tampoco se lista como «módulo activo».
+        (k) => ent.addons[k] && (!isStaging || k !== 'biomech') && addonEnVenta(k),
     );
 
     if (ent.isLoading || schoolLoading) {

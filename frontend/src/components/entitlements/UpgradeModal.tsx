@@ -21,6 +21,7 @@ import {
     type FeatureKey,
     type TierCode,
 } from '@/config/saas-plans';
+import { addonEnVenta } from '@/config/addons-venta';
 
 /**
  * Modos del modal — el orden refleja la prioridad visual.
@@ -85,7 +86,8 @@ export function UpgradeModal({
     const navigate = useNavigate();
 
     const featureDef = feature ? FEATURES[feature] : null;
-    const addonDef = addon ? ADDONS[addon] : null;
+    // Un addon fuera de la venta (addons-venta.ts) no se ofrece «Activar …».
+    const addonDef = addon && addonEnVenta(addon) ? ADDONS[addon] : null;
     const requiredTier = inferRequiredTier(feature);
     const currentTierDef = ACADEMY_TIERS[currentPlan];
     const requiredTierDef = requiredTier ? ACADEMY_TIERS[requiredTier] : null;

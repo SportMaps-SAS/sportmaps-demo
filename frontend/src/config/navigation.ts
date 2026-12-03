@@ -48,6 +48,7 @@ import { SHOW_EXPLORE, ACUDIENTE_V2, ENTRENADOR_V2, DEPORTISTA_V2 } from '@/lib/
 import type { AddonKey } from '@/config/saas-plans';
 import type { ModuleKey } from '@/config/module-catalog';
 import { BUYER_STORE_HIDDEN, type BuyerStoreVisibility } from '@/lib/store/buyerStoreVisibility';
+import { sinRetiradas } from '@/lib/v2/retiradas';
 
 export interface NavItem {
   title: string;
@@ -129,7 +130,7 @@ export function getVendorNavGroup(opts: {
           { title: 'Cupones',            href: '/tienda-escuela/cupones', icon: Tag, requiresStore: true },
         ]
       : [{ title: 'Activar tienda', href: '/tienda-escuela/ajustes', icon: ShoppingBag, requiresStore: true }];
-    return { title: 'Tu tienda', items: filterByStore(schoolItems, opts.storeEnabled ?? false) };
+    return { title: 'Tu tienda', items: sinRetiradas(filterByStore(schoolItems, opts.storeEnabled ?? false)) };
   }
 
   const items: NavItem[] = [
@@ -163,7 +164,7 @@ export function getVendorNavGroup(opts: {
   // servicios, agenda y verificación. AppSidebar decide si el grupo se monta.
   return {
     title: storeEnabled ? 'Mi Tienda' : 'Mis Servicios',
-    items: filterByStore(items, storeEnabled),
+    items: sinRetiradas(filterByStore(items, storeEnabled)),
   };
 }
 
@@ -1005,10 +1006,10 @@ export function getNavigationByRole(
   return groups
     .map(group => ({
       ...group,
-      items: filterByBuyerStore(
+      items: sinRetiradas(filterByBuyerStore(
         filterByStore(filterByModuleOverride(filterByAddon(group.items, hasAddon), isModuleEnabled), storeEnabled),
         buyerStore,
-      ),
+      )),
     }))
     .filter(group => group.items.length > 0);
 }

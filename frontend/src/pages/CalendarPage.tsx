@@ -26,6 +26,8 @@ import { format, startOfMonth, endOfMonth, eachDayOfInterval, getDay, isSameDay,
 import { es } from 'date-fns/locale';
 import { useEntitlements } from '@/hooks/useEntitlements';
 import { FormatoVivoCampos } from '@/components/partidos/FormatoVivoCampos';
+import { VideoPartidoEnlaces } from '@/components/partidos/VideoPartidoEnlaces';
+import { useVideoDePartidos, videoDe } from '@/components/partidos/useVideoPartido';
 import { FORMATO_VIVO_DEFECTO, payloadFormatoVivo, validarFormatoVivo, type FormatoVivoForm } from '@/components/partidos/partidoVivoAgenda';
 import {
   Calendar as CalendarIcon,
@@ -584,6 +586,12 @@ function CalendarPageClassic({ soloLectura = false }: { soloLectura?: boolean } 
       .slice(0, 5);
   }, [events]);
 
+  // Video F0/F1: «Ver transmisión» / «Ver grabación» de los partidos del día
+  // elegido, en una sola llamada. La RLS decide qué grabaciones ve cada uno.
+  const videoDelDia = useVideoDePartidos({
+    matchIds: selectedDate ? eventsForDate(selectedDate).map((e) => e.match_id) : [],
+  });
+
   // ── Helpers ───────────────────────────────────────────────────────────
   const getIconForEvent = (event: CalendarEvent) => {
     const sport = event.sport || coachSport;
@@ -957,6 +965,9 @@ function CalendarPageClassic({ soloLectura = false }: { soloLectura?: boolean } 
                               <Link to={`/partidos/${event.match_id}`}>Abrir partido <ChevronRight className="h-3.5 w-3.5" /></Link>
                             </Button>
                           </div>
+                        )}
+                        {event.match_id && (
+                          <VideoPartidoEnlaces video={videoDe(videoDelDia.data, event.match_id)} compacto className="mt-3" />
                         )}
                       </div>
                     </div>

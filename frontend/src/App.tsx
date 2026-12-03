@@ -20,6 +20,8 @@ import { CartDrawer } from "@/components/cart/CartDrawer";
 import { Suspense, lazy } from "react";
 import { ACUDIENTE_V2, ENTRENADOR_V2, DEPORTISTA_V2, SHOW_EXPLORE } from "@/lib/feature-flags";
 import { MasSegunRol, EntrenosSegunRol, ProgresoSegunRol, CarnetSegunRol, PagosDeportistaSegunRol, EquiposSegunRol, EvaluarEquipoRuta, SesionesSegunRol, PlanificacionCompleta, AsistenciaSegunRol, EntrenamientosCompletos, EstadisticasCompletas } from "@/components/v2/RutasSegunRol";
+// V2 · Ola A: rutas retiradas (flag VITE_V2A_RETIRAR, lista en lib/v2/retiradas.ts).
+import { RutaRetirada } from "@/components/v2/RutaRetirada";
 const ExplorarProntoPage = lazy(() => import("./pages/ExplorarProntoPage"));
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { InstallBanner } from "./pwa/InstallBanner";
@@ -449,7 +451,7 @@ const App = () => (
                     <Route path="/events" element={<Navigate to="/explorar?category=events" replace />} />
                     <Route path="/event/:slug" element={<EventPublicPage />} />
                     <Route path="/event/:eventId/register" element={<EventIndividualRegisterPage />} />
-                    <Route path="/my-event-registrations" element={<MyEventRegistrationsPage />} />
+                    <Route path="/my-event-registrations" element={<ProtectedRoute><MyEventRegistrationsPage /></ProtectedRoute>} />
                     <Route path="/tournaments/:eventId/results" element={<TournamentResultsPage />} />
                     <Route path="/torneo/:slug/en-vivo" element={<TournamentLivePage />} />
                     <Route path="/torneo/:slug/tv" element={<TournamentTvPage />} />
@@ -561,7 +563,7 @@ const App = () => (
                       {DEPORTISTA_V2 && <Route path="training/todo" element={<EntrenamientosCompletos />} />}
                       {DEPORTISTA_V2 && <Route path="stats/todo" element={<EstadisticasCompletas />} />}
                       <Route path="enrollments" element={<MyEnrollmentsPage />} />
-                      <Route path="shop" element={<StoreGate><ShopPage /></StoreGate>} />
+                      <Route path="shop" element={<RutaRetirada><StoreGate><ShopPage /></StoreGate></RutaRetirada>} />
                       <Route path="wellness" element={<AthleteWellnessPage />} />
                       <Route path="athlete-payments" element={
                         <ProtectedRoute allowedRoles={['athlete']}>
@@ -695,7 +697,7 @@ const App = () => (
                       )}
                       <Route path="coach-reports" element={<CoachReportsPage />} />
                       <Route path="coach-reports/entreno-equipo" element={<CoachTeamPostTrainingReportPage />} />
-                      <Route path="evaluations" element={<CoachEvaluationsPage />} />
+                      <Route path="evaluations" element={<RutaRetirada><CoachEvaluationsPage /></RutaRetirada>} />
                       <Route path="announcements" element={<AnnouncementsPage />} />
 
                       {/* Polls routes */}
@@ -851,11 +853,11 @@ const App = () => (
                           <CoachMyEvaluationsPage />
                         </ProtectedRoute>
                       } />
-                      <Route path="results-overview" element={
+                      <Route path="results-overview" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin']}>
                           <ResultsOverviewPage />
                         </ProtectedRoute>
-                      } />
+                      </RutaRetirada>} />
                       <Route path="finances" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin']}>
                           <ModuleGate moduleKey="reportes_finanzas">
@@ -1070,11 +1072,11 @@ const App = () => (
                           <MyAppointmentsPage />
                         </ProtectedRoute>
                       } />
-                      <Route path="pickup" element={
+                      <Route path="pickup" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['school', 'admin']}>
                           <PickupMonitorPage />
                         </ProtectedRoute>
-                      } />
+                      </RutaRetirada>} />
 
                       {/* Profesionales de salud */}
                       <Route path="pacientes" element={
@@ -1113,15 +1115,15 @@ const App = () => (
                         </ProtectedRoute>
                       } />
                       {/* Rutas viejas del profesional: eran pantallas vacías o rotas. */}
-                      <Route path="athletes" element={<Navigate to="/pacientes" replace />} />
-                      <Route path="evaluations/new" element={<Navigate to="/pacientes" replace />} />
-                      <Route path="medical-history" element={<Navigate to="/historias" replace />} />
-                      <Route path="follow-ups" element={<Navigate to="/historias" replace />} />
-                      <Route path="nutrition" element={
+                      <Route path="athletes" element={<RutaRetirada><Navigate to="/pacientes" replace /></RutaRetirada>} />
+                      <Route path="evaluations/new" element={<RutaRetirada><Navigate to="/pacientes" replace /></RutaRetirada>} />
+                      <Route path="medical-history" element={<RutaRetirada><Navigate to="/historias" replace /></RutaRetirada>} />
+                      <Route path="follow-ups" element={<RutaRetirada><Navigate to="/historias" replace /></RutaRetirada>} />
+                      <Route path="nutrition" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['wellness_professional', 'admin', 'super_admin']}>
                           <NutritionPage />
                         </ProtectedRoute>
-                      } />
+                      </RutaRetirada>} />
                       {/* Lado del paciente / acudiente y de la escuela */}
                       <Route path="salud" element={
                         <ProtectedRoute>
@@ -1140,11 +1142,11 @@ const App = () => (
                       } />
 
                       {/* Store routes */}
-                      <Route path="products" element={
+                      <Route path="products" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['store_owner', 'admin', 'school', 'school_admin', 'super_admin']}>
                           <StoreGate><StoreProductsPage /></StoreGate>
                         </ProtectedRoute>
-                      } />
+                      </RutaRetirada>} />
                       <Route path="orders" element={
                         <ProtectedRoute allowedRoles={['store_owner', 'admin', 'school', 'school_admin', 'super_admin']}>
                           <StoreGate><StoreOrdersPage /></StoreGate>
@@ -1155,35 +1157,35 @@ const App = () => (
                           <StoreGate><StoreInventoryPage /></StoreGate>
                         </ProtectedRoute>
                       } />
-                      <Route path="suppliers" element={
+                      <Route path="suppliers" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['store_owner', 'admin']}>
                           <StoreGate><StoreInventoryPage /></StoreGate>
                         </ProtectedRoute>
-                      } />
-                      <Route path="categories" element={
+                      </RutaRetirada>} />
+                      <Route path="categories" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['store_owner', 'admin']}>
                           <StoreGate><StoreProductsPage /></StoreGate>
                         </ProtectedRoute>
-                      } />
-                      <Route path="customers" element={
+                      </RutaRetirada>} />
+                      <Route path="customers" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['store_owner', 'admin']}>
                           <StoreGate><StoreOrdersPage /></StoreGate>
                         </ProtectedRoute>
-                      } />
-                      <Route path="promotions" element={
+                      </RutaRetirada>} />
+                      <Route path="promotions" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['store_owner', 'admin']}>
                           <StoreGate><StoreProductsPage /></StoreGate>
                         </ProtectedRoute>
-                      } />
-                      <Route path="store-reports" element={
+                      </RutaRetirada>} />
+                      <Route path="store-reports" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['store_owner', 'admin']}>
                           <StoreGate><ReportsPage /></StoreGate>
                         </ProtectedRoute>
-                      } />
+                      </RutaRetirada>} />
 
                       {/* Tu tienda (escuela / gimnasio): ajustes de cobros y entrega.
                           Fuera de VendorGuard: la tienda es de la ESCUELA, no del usuario. */}
-                      <Route path="tienda-escuela" element={<Navigate to="/tienda-escuela/ajustes" replace />} />
+                      <Route path="tienda-escuela" element={<RutaRetirada><Navigate to="/tienda-escuela/ajustes" replace /></RutaRetirada>} />
                       <Route path="tienda-escuela/ajustes" element={
                         <ProtectedRoute allowedRoles={['school', 'school_admin', 'admin', 'super_admin']}>
                           <SchoolStoreSettingsPage />
@@ -1200,7 +1202,7 @@ const App = () => (
                         <Route path="vendor/onboarding" element={<VendorOnboardingPage />} />
                         <Route path="vendor/dashboard" element={<VendorDashboardPage />} />
                         <Route path="vendor/services" element={<VendorServicesPage />} />
-                        <Route path="vendor/appointments" element={<VendorAppointmentsPage />} />
+                        <Route path="vendor/appointments" element={<RutaRetirada><VendorAppointmentsPage /></RutaRetirada>} />
                         <Route path="vendor/products" element={<StoreGate><VendorProductsPage /></StoreGate>} />
                         <Route path="vendor/products/new" element={<StoreGate><ProductWizardPage /></StoreGate>} />
                         <Route path="vendor/products/:id/edit" element={<StoreGate><ProductWizardPage /></StoreGate>} />
@@ -1216,16 +1218,16 @@ const App = () => (
                           (spec organizador-torneos-modulo-aparte, D5: se retiran en F1 con confirmación del usuario). */}
                       <Route element={<OrganizerGuard />}>
                         <Route path="organizer/onboarding" element={<OrganizerOnboardingPage />} />
-                        <Route path="organizer/dashboard" element={<Navigate to="/school/tournaments" replace />} />
-                        <Route path="organizer/events" element={<Navigate to="/school/tournaments" replace />} />
-                        <Route path="organizer/calendar" element={<Navigate to="/school/tournaments" replace />} />
-                        <Route path="organizer/finances" element={<Navigate to="/school/tournaments" replace />} />
-                        <Route path="organizer/reports" element={<Navigate to="/school/tournaments" replace />} />
-                        <Route path="organizer/create-event" element={<Navigate to="/school/tournaments/new" replace />} />
-                        <Route path="organizer/torneo-rapido" element={<Navigate to="/school/tournaments/nuevo-rapido" replace />} />
-                        <Route path="organizer/event/:id" element={<OrganizerEventRedirect />} />
-                        <Route path="organizer/profile" element={<Navigate to="/settings" replace />} />
-                        <Route path="organizer/settings" element={<Navigate to="/settings" replace />} />
+                        <Route path="organizer/dashboard" element={<RutaRetirada><Navigate to="/school/tournaments" replace /></RutaRetirada>} />
+                        <Route path="organizer/events" element={<RutaRetirada><Navigate to="/school/tournaments" replace /></RutaRetirada>} />
+                        <Route path="organizer/calendar" element={<RutaRetirada><Navigate to="/school/tournaments" replace /></RutaRetirada>} />
+                        <Route path="organizer/finances" element={<RutaRetirada><Navigate to="/school/tournaments" replace /></RutaRetirada>} />
+                        <Route path="organizer/reports" element={<RutaRetirada><Navigate to="/school/tournaments" replace /></RutaRetirada>} />
+                        <Route path="organizer/create-event" element={<RutaRetirada><Navigate to="/school/tournaments/new" replace /></RutaRetirada>} />
+                        <Route path="organizer/torneo-rapido" element={<RutaRetirada><Navigate to="/school/tournaments/nuevo-rapido" replace /></RutaRetirada>} />
+                        <Route path="organizer/event/:id" element={<RutaRetirada><OrganizerEventRedirect /></RutaRetirada>} />
+                        <Route path="organizer/profile" element={<RutaRetirada><Navigate to="/settings" replace /></RutaRetirada>} />
+                        <Route path="organizer/settings" element={<RutaRetirada><Navigate to="/settings" replace /></RutaRetirada>} />
                       </Route>
 
                       {/* Trainer onboarding — accesible si estás autenticado aunque aún no seas trainer "completo" */}

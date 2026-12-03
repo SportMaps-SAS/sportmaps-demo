@@ -82,7 +82,8 @@ const accessAdminRouter = (await import('./access-admin.routes')).default;
 const upgradeRequestsRouter = (await import('./upgrade-requests.routes')).default;
 const paymentProvidersRouter = (await import('./payment-providers.routes')).default;
 const schoolsRouter = (await import('./schools.routes')).default;
-const { requireMarketplaceAuth } = await import('../middlewares/authMiddleware');
+const systemRouter = (await import('./system')).default;
+const { requireMarketplaceAuth, requireAuth } = await import('../middlewares/authMiddleware');
 const { requirePlatformAdmin } = await import('../middlewares/requirePlatformAdmin');
 
 // ─── Datos ───────────────────────────────────────────────────────────────────
@@ -94,10 +95,14 @@ const ADMIN_A = 'u0000000-0000-4000-8000-000000000002';      // membresía 'admi
 const PLATAFORMA = 'u0000000-0000-4000-8000-000000000003';   // platform_admins activo
 const PADRE_SUPER_FALSO = 'u0000000-0000-4000-8000-000000000004'; // padre en A + profiles.role='admin'
 const PLATAFORMA_INACTIVO = 'u0000000-0000-4000-8000-000000000005';
+// Dueño que se escribió role='super_admin' en SU membresía (las policies de
+// school_members se lo permiten y el CHECK lo admitía).
+const SUPER_POR_MEMBRESIA = 'u0000000-0000-4000-8000-000000000006';
 
 const TOKEN: Record<string, string> = {
     [DUENO_A]: 't-dueno', [ADMIN_A]: 't-admin', [PLATAFORMA]: 't-plat',
     [PADRE_SUPER_FALSO]: 't-padre', [PLATAFORMA_INACTIVO]: 't-plat-off',
+    [SUPER_POR_MEMBRESIA]: 't-super-memb',
 };
 
 let server: http.Server;
@@ -114,6 +119,7 @@ beforeEach(async () => {
             { school_id: ESCUELA_A, profile_id: ADMIN_A, role: 'admin', status: 'active', branch_id: null, joined_at: '2026-01-01' },
             { school_id: ESCUELA_A, profile_id: PADRE_SUPER_FALSO, role: 'parent', status: 'active', branch_id: null, joined_at: '2026-01-01' },
             { school_id: ESCUELA_A, profile_id: PLATAFORMA_INACTIVO, role: 'parent', status: 'active', branch_id: null, joined_at: '2026-01-01' },
+            { school_id: ESCUELA_A, profile_id: SUPER_POR_MEMBRESIA, role: 'super_admin', status: 'active', branch_id: null, joined_at: '2026-01-01' },
         ],
         platform_admins: [
             { profile_id: PLATAFORMA, is_active: true },
@@ -154,6 +160,8 @@ beforeEach(async () => {
     app.use('/api/v1/upgrade-requests', upgradeRequestsRouter);
     app.use('/api/v1/payment-providers', paymentProvidersRouter);
     app.use('/api/v1/schools', schoolsRouter);
+    app.use('/api/v1/system', systemRouter);
+    app.get('/sonda-auth', requireAuth, (req: any, res) => res.json({ role: req.role }));
     app.get('/sonda-marketplace', requireMarketplaceAuth, (req: any, res) => res.json({ role: req.role }));
     app.get('/sonda-plataforma', (req: any, _res, next) => { req.user = req.headers['x-user'] ? { id: req.headers['x-user'] } : undefined; next(); },
         requirePlatformAdmin, (_req, res) => res.json({ ok: true }));
@@ -297,5 +305,39 @@ describe('GET /api/v1/schools/:id/branding/audit — sin cruce de escuelas', () 
     it('admin de A NO lee la de B', async () => {
         const r = await pedir('GET', `/api/v1/schools/${ESCUELA_B}/branding/audit`, ADMIN_A);
         expect(r.status).toBe(403);
+    });
+});
+
+describe('POST /api/v1/system/cleanup — solo plataforma', () => {
+    it.each([
+        ['dueño de escuela', DUENO_A],
+        ['admin de escuela', ADMIN_A],
+        ['membresía con role=super_admin', SUPER_POR_MEMBRESIA],
+        ['plataforma con fila inactiva', PLATAFORMA_INACTIVO],
+    ])('%s → 403 (antes requireRole + PRIVILEGED_ROLES lo dejaba cerrar sesiones de todas las escuelas)', async (_n, quien) => {
+        const r = await pedir('POST', '/api/v1/system/cleanup', quien);
+        expect(r.status).toBe(403);
+    });
+
+    it('admin de plataforma → 200', async () => {
+        const r = await pedir('POST', '/api/v1/system/cleanup', PLATAFORMA);
+        expect(r.status).toBe(200);
+    });
+});
+
+describe("requireAuth — 'super_admin' nunca sale de school_members", () => {
+    it("membresía con role='super_admin' baja a 'viewer'", async () => {
+        const r = await pedir('GET', '/sonda-auth', SUPER_POR_MEMBRESIA);
+        expect(r.json.role).toBe('viewer');
+    });
+
+    it("platform_admins activo sigue siendo 'super_admin'", async () => {
+        const r = await pedir('GET', '/sonda-auth', PLATAFORMA);
+        expect(r.json.role).toBe('super_admin');
+    });
+
+    it('un dueño normal conserva su rol', async () => {
+        const r = await pedir('GET', '/sonda-auth', DUENO_A);
+        expect(r.json.role).toBe('owner');
     });
 });

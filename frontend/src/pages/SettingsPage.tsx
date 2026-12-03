@@ -12,6 +12,8 @@ import { ServicesSection } from '@/components/settings/ServicesSection';
 import { BrandingSettingsForm } from '@/components/settings/BrandingSettingsForm';
 import { SchoolInfoSection } from '@/components/settings/SchoolInfoSection';
 import { SchoolMetricsSettings } from '@/components/settings/SchoolMetricsSettings';
+import { DuracionPartidoCategorias } from '@/components/settings/DuracionPartidoCategorias';
+import { PartidoEnVivoInterruptor } from '@/components/settings/PartidoEnVivoInterruptor';
 import { Skeleton } from '@/components/ui/skeleton';
 import { CuentaAcudienteV2 } from '@/components/settings/v2/CuentaAcudienteV2';
 import { esAcudienteV2 } from '@/lib/vistaAcudiente';
@@ -285,6 +287,10 @@ export default function SettingsPage() {
                 {/* F5 rediseño seguimiento deportivo: cada escuela elige sus métricas. */}
                 <TabsContent value="evaluation-metrics" className="mt-0">
                   <SchoolMetricsSettings />
+                  {/* MOD-37: solo Carmel (el componente se oculta sin el flag). */}
+                  <DuracionPartidoCategorias />
+                  {/* Video F0: la administración enciende el partido en vivo de SU escuela. */}
+                  <PartidoEnVivoInterruptor />
                 </TabsContent>
               </>
             )}

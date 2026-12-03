@@ -38,6 +38,44 @@ export const MULTIPLE_SESSIONS_MSG =
 export interface RegistroAsistencia {
     childId?: string; userId?: string; unregisteredAthleteId?: string;
     status: string; enrollmentId?: string; isSecondary?: boolean;
+    /** MOD-37 (solo escuelas con stage_evaluations_enabled): motivo de la «E».
+     *  `undefined` = quien llama no maneja motivos (no se toca lo guardado);
+     *  `null` = sin motivo / el registro ya no es excusa (se limpia). */
+    excuseReason?: string | null;
+}
+
+export const MOTIVOS_EXCUSA = ['enfermedad', 'cita_medica', 'viaje', 'lesion', 'colegio', 'familiar', 'otro'] as const;
+
+/** Escribe attendance_records.excuse_reason de la sesión en ≤ 9 UPDATE (uno por
+ *  valor), sin consultas por deportista. Solo toca los registros cuyo
+ *  `excuseReason` vino definido; el motivo solo se guarda si el estado es excused. */
+async function guardarMotivosExcusa(sessionId: string, records: RegistroAsistencia[]): Promise<void> {
+    const conMotivo = records.filter((r) => r.excuseReason !== undefined);
+    if (conMotivo.length === 0) return;
+    const { data: filas, error } = await supabase
+        .from('attendance_records')
+        .select('id, child_id, user_id, unregistered_athlete_id')
+        .eq('session_id', sessionId);
+    if (error) throw error;
+    const idPorSujeto = new Map<string, string>();
+    for (const f of filas || []) {
+        const k = (f as any).child_id ?? (f as any).user_id ?? (f as any).unregistered_athlete_id;
+        if (k) idPorSujeto.set(k, (f as any).id);
+    }
+    const grupos = new Map<string | null, string[]>();
+    for (const r of conMotivo) {
+        const id = idPorSujeto.get(r.childId ?? r.userId ?? r.unregisteredAthleteId ?? '');
+        if (!id) continue;
+        const motivo = r.status === 'excused' && r.excuseReason && (MOTIVOS_EXCUSA as readonly string[]).includes(r.excuseReason)
+            ? r.excuseReason : null;
+        const lista = grupos.get(motivo) ?? [];
+        lista.push(id);
+        grupos.set(motivo, lista);
+    }
+    for (const [motivo, ids] of grupos) {
+        const { error: upErr } = await supabase.from('attendance_records').update({ excuse_reason: motivo }).in('id', ids);
+        if (upErr) throw upErr;
+    }
 }
 
 export interface GuardarSesionParams {
@@ -161,6 +199,7 @@ export async function guardarSesionAsistencia(p: GuardarSesionParams): Promise<G
     for (const record of records) {
         await upsertRecord(record);
     }
+    await guardarMotivosExcusa(finalSessionId, records);
 
     const creditOutcomes: Record<string, CreditOutcome> = {};
     const descontar = p.descontarCreditos ?? !p.finalized;

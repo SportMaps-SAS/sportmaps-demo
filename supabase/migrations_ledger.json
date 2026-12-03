@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
-  "count": 991,
+  "count": 996,
   "head": "20261201141749",
   "migrations": [
     {"v":"20260217000001","file":"20260217000001_schema_refactored.sql","sha256":"efc763aeafd8e73e55d3800e7211e9a89f32c7bfc29ffaa4eae56e2147e1455c","added":"","by":""},
@@ -994,6 +994,11 @@
     {"v":"20261130122313","file":"20261130122313_monster_precio_unico_y_edades.sql","sha256":"b2256bc5b8648af2225a34f81a309a830c6db5a882bdf516a125f7203d286174","added":"2026-11-30","by":"Brayan Steven Lopez"},
     {"v":"20261201101510","file":"20261201101510_monster_suba_hora_fin.sql","sha256":"b2697e36fed8d9ef582a4e76d5eb8517280516bc8235bba8fc1b18c75a90b3a9","added":"2026-12-01","by":"Brayan Steven Lopez"},
     {"v":"20261201122203","file":"20261201122203_monster_convocatorias_como_servicio.sql","sha256":"1ffde605310a105de077a53119ce849700ed52e9d7e702f98ba5bb9320d8fe39","added":"2026-12-01","by":"Brayan Steven Lopez"},
-    {"v":"20261201141749","file":"20261201141749_monster_norte_ahora_en_la_ecci.sql","sha256":"2fa5cefc63ce44b8d37ec197f1a4be13e037f210bc8e8570ef4bf3b9e62e0519","added":"2026-12-01","by":"Brayan Steven Lopez"}
+    {"v":"20261201141749","file":"20261201141749_monster_norte_ahora_en_la_ecci.sql","sha256":"2fa5cefc63ce44b8d37ec197f1a4be13e037f210bc8e8570ef4bf3b9e62e0519","added":"2026-12-01","by":"Brayan Steven Lopez"},
+    {"v":"20261125190617","file":"20261125190617_carmel_f1_excusas_lesiones_duracion.sql","sha256":"83e82797cf8c9411730040b496e6f8b46e2ec7168aaa86d4a70d5a4c42ab4d1f","added":"2026-11-26","by":"Brayan Steven Lopez"},
+    {"v":"20261126162436","file":"20261126162436_ficha_jugador_f1_modelo.sql","sha256":"d486946d30d88939911c4113823ce66c2cf35fbe5dac2bc54ecb9aec446367d0","added":"2026-11-26","by":"Brayan Steven Lopez"},
+    {"v":"20261126162610","file":"20261126162610_video_f0_stream_url_partido_y_live_match.sql","sha256":"cc301ed218cc7833bd20619e961dbab620a39967a8df0cc9683b3a6758f18cc9","added":"2026-11-26","by":"Brayan Steven Lopez"},
+    {"v":"20261126162618","file":"20261126162618_video_f1_recordings_enlace.sql","sha256":"ba4b566b978370f4aeb975fe46d5ae70450d246783413e5e63a7fe7da0eb6bfd","added":"2026-11-26","by":"Brayan Steven Lopez"},
+    {"v":"20261127112941","file":"20261127112941_school_members_sin_super_admin.sql","sha256":"abe54bd63fc29a97ff1c886d389812d2ae7c40a97e294d971de46bae277dfadc","added":"2026-11-27","by":"Brayan Steven Lopez"}
   ]
 }

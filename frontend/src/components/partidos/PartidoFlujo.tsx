@@ -13,7 +13,7 @@
  *   - submit_match_evaluation / publish_match_evaluation
  *   - reporte                                 (MatchReportDialog / useMatchReports)
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
@@ -29,11 +29,13 @@ import { useSchoolContext } from '@/hooks/useSchoolContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
 import { useMinutosVivo } from '@/components/partido-vivo/informe/useInformeVivo';
 import { FormatoVivoCampos } from './FormatoVivoCampos';
+import { atajosMinutos, duracionDelPartido, porcentajeMinutos, useMinutosCategoria } from './duracionPartido';
 import { FORMATO_VIVO_DEFECTO, payloadFormatoVivo, validarFormatoVivo, type FormatoVivoForm } from './partidoVivoAgenda';
 import { useFootballEvents, useCreateFootballEvents, useDeleteFootballEvent } from '@/hooks/useFootballData';
 import { useSchoolPerformanceMetrics } from '@/hooks/usePerformanceData';
 import { useMatchReports } from '@/hooks/useMatchReports';
 import { MatchReportDialog } from '@/components/coach/MatchReportDialog';
+import { VideoDelPartido } from './VideoDelPartido';
 import { QuickMetricInput } from '@/components/school/QuickMetricInput';
 import { readEvaluation, type EvaluationMetric } from '@/components/school/evaluationMetrics';
 import { InlineError, SectionSkeleton, EmptyNote } from '@/components/parent/v2/hijos/parts';
@@ -251,6 +253,9 @@ export function PartidoFlujo({ matchId, teamId: teamIdNuevo, onCreado, onVolver,
         <PasoEvaluar partido={m} schoolId={escuela} esAdmin={esAdmin} onIrAConvocar={() => setPaso('convocar')} onSiguiente={() => setPaso('reporte')} />
       )}
       {actual === 'reporte' && m && <PasoReporte partido={m} onTerminar={onVolver} />}
+
+      {/* Video F0/F1: transmisión y grabaciones por enlace (link-out). */}
+      {m && m.status !== 'cancelled' && <VideoDelPartido matchId={m.id} tieneEquipo={!!m.team_id} />}
     </div>
   );
 }
@@ -279,6 +284,17 @@ function PasoProgramar({ partido, teamId, onGuardado }: {
     arbitro: pv?.referee_name ?? '',
   });
   const errorVivo = vivo ? validarFormatoVivo(formatoVivo) : null;
+  // MOD-37 (solo Carmel): un partido NUEVO trae precargada la duración de su categoría (2 tiempos).
+  const conDuracion = useEntitlements().stageEvaluationsEnabled;
+  const minutosCategoria = useMinutosCategoria(teamId, conDuracion && vivo && !partido);
+  const precargado = useRef(false);
+  useEffect(() => {
+    const total = minutosCategoria.data;
+    if (precargado.current || partido || !vivo || !total) return;
+    precargado.current = true;
+    const porTiempo = Math.round(total / 2);
+    if (porTiempo >= 5 && porTiempo <= 60) setFormatoVivo((f) => ({ ...f, periodos: 2, minutos: porTiempo }));
+  }, [minutosCategoria.data, partido, vivo]);
 
   const yaPaso = fecha <= hoy;
   const valido = rival.trim().length >= 2 && !!fecha && !errorVivo;
@@ -702,6 +718,10 @@ function PasoEvaluar({ partido, schoolId, esAdmin, onIrAConvocar, onSiguiente }:
   const compartir = useCompartirEvaluaciones(schoolId);
   const vivo = useMinutosVivo(partido.id, schoolId); // null con flag apagado o sin registro en vivo
   const minutosBase = (j: Jugadora): number | '' => vivo?.get(claveSujeto(j)) ?? j.minutos ?? '';
+  // MOD-37 (solo Carmel): duración del partido → atajos «Completo / Medio tiempo / No jugó» y % del partido.
+  const conPorcentaje = useEntitlements().stageEvaluationsEnabled;
+  const minutosCategoria = useMinutosCategoria(partido.team_id, conPorcentaje);
+  const duracion = conPorcentaje ? duracionDelPartido(partido, minutosCategoria.data) : null;
 
   const deEscuela = useMemo(() => criteriosDePartido(criteriosQ.data ?? []), [criteriosQ.data]);
   const usaEscuela = deEscuela.length > 0;
@@ -887,6 +907,28 @@ function PasoEvaluar({ partido, schoolId, esAdmin, onIrAConvocar, onSiguiente }:
                         value={minutosDe(j)}
                         onChange={(e) => setMinutos((prev) => ({ ...prev, [k]: e.target.value === '' ? '' : Number(e.target.value) }))}
                       />
+                      {duracion !== null && (
+                        <>
+                          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Atajos de minutos">
+                            {atajosMinutos(duracion).map((a) => (
+                              <button
+                                key={a.etiqueta} type="button"
+                                aria-pressed={minutosDe(j) === a.valor}
+                                onClick={() => setMinutos((prev) => ({ ...prev, [k]: a.valor }))}
+                                className={cn('min-h-[36px] rounded-full border px-3 text-sm transition-colors',
+                                  minutosDe(j) === a.valor ? 'border-primary bg-primary text-primary-foreground' : 'bg-background hover:bg-accent')}
+                              >
+                                {a.etiqueta}
+                              </button>
+                            ))}
+                          </div>
+                          {porcentajeMinutos(minutosDe(j), duracion) !== null && (
+                            <p className="text-xs text-muted-foreground">
+                              {minutosDe(j)} de {duracion} minutos = <strong>{porcentajeMinutos(minutosDe(j), duracion)} %</strong> del partido
+                            </p>
+                          )}
+                        </>
+                      )}
                     </div>
                   )}
                   {metricas.map((mt) => {

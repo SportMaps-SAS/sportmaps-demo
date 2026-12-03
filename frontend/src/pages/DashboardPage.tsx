@@ -51,6 +51,10 @@ export default function DashboardPage() {
   if ((profile?.role as string | undefined) === 'facility_manager') {
     return <Navigate to="/venue/dashboard" replace />;
   }
+  // Organizador: su inicio es el motor de torneos (el «Panel de Organizador» eran tarjetas fijas en 0).
+  if ((profile?.role as string | undefined) === 'organizer') {
+    return <Navigate to="/school/tournaments" replace />;
+  }
   return <SchoolRoleDashboardPage />;
 }
 

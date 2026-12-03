@@ -14,6 +14,11 @@ describe('roleForNavigation', () => {
   it('personal_trainer del perfil gana a la membresía', () => {
     expect(roleForNavigation('personal_trainer', 'coach')).toBe('personal_trainer');
   });
+  it('organizer del perfil gana a la membresía owner de su organización (no ve el menú de academia)', () => {
+    expect(roleForNavigation('organizer', 'owner')).toBe('organizer');
+    expect(roleForNavigation('organizer', null)).toBe('organizer');
+  });
+
   it('facility_manager del perfil gana a la membresía owner de su escuela-venue', () => {
     expect(roleForNavigation('facility_manager', 'owner')).toBe('facility_manager');
     expect(roleForNavigation('facility_manager', null)).toBe('facility_manager');

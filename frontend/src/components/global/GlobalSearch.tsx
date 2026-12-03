@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { cn } from '@/lib/utils';
+import { rutaVigente } from '@/lib/v2/retiradas';
 
 interface SearchResult {
   id: string;
@@ -143,7 +144,7 @@ export function GlobalSearch({ className, placeholder = "Buscar escuelas, produc
         navigate(`/school/${result.id}`);
         break;
       case 'product':
-        navigate(`/shop?product=${result.id}`);
+        navigate(rutaVigente(`/shop?product=${result.id}`));
         break;
       case 'professional':
         navigate(`/wellness?professional=${result.id}`);

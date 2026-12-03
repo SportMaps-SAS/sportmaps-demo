@@ -1013,7 +1013,7 @@ export function PaymentCheckoutModal({
             ? `Comprobante de ${existingChargeLabel} enviado. La escuela lo validará pronto.`
             : effectivePeriod
             ? `Comprobante de ${effectivePeriod.label} enviado. La escuela lo validará pronto.`
-            : "Tu cupo ha sido reservado. Validaremos tu comprobante pronto.",
+            : "Recibimos tu comprobante. La escuela lo validará pronto.",
         });
         setTimeout(() => { onSuccess?.(); onOpenChange(false); }, 3000);
         return;

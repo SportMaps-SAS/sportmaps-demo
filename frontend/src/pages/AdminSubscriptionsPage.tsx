@@ -10,6 +10,7 @@ import { toast } from '@/hooks/use-toast';
 import { bffClient } from '@/lib/api/bffClient';
 import { toWaPhone } from '@/lib/api/payment-reminders';
 import { MODULE_CATALOG, MODULE_GROUPS } from '@/config/module-catalog';
+import { addonVisibleParaEscuela } from '@/config/addons-venta';
 
 // Duraciones de prueba que se conceden a mano. El registro nuevo nace con 1 mes
 // (trigger create_default_school_subscription); acá se extiende cuando se acuerda.
@@ -1159,7 +1160,9 @@ export default function AdminSubscriptionsPage() {
                 <div>
                   <p className="text-sm font-semibold mb-3">Módulos (add-ons)</p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {ADDONS.map((a) => {
+                    {/* Un addon fuera de la venta (addons-venta.ts) solo aparece
+                        si esta escuela ya lo tiene, para poder apagarlo. */}
+                    {ADDONS.filter((a) => addonVisibleParaEscuela(a.key, !!ent?.[`has_${a.key}`])).map((a) => {
                       const on = !!ent?.[`has_${a.key}`];
                       const busy = savingKey === a.key;
                       return (

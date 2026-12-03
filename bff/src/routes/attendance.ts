@@ -406,6 +406,25 @@ router.post('/checkin-by-card', requireAuth, requireRole('owner', 'super_admin',
   }
 );
 
+/** MOD-37: lesiones del club vigentes en `fecha` para el equipo. Solo escuelas con
+ *  stage_evaluations_enabled tienen filas; para las demás es una lectura por índice
+ *  que vuelve vacía. Nunca rompe la lista: ante error, []. */
+async function lesionesActivasDelEquipo(teamId: string, fecha: string, req: AuthenticatedRequest) {
+  try {
+    const { data, error } = await supabase
+      .from('athlete_injury_log')
+      .select('id, subject_type, subject_id, started_on, expected_return_on, body_zone')
+      .eq('team_id', teamId)
+      .lte('started_on', fecha)
+      .or(`returned_on.is.null,returned_on.gt.${fecha}`);
+    if (error) throw error;
+    return data ?? [];
+  } catch (err: any) {
+    req.log?.warn({ err: err.message || err }, 'No se pudieron leer las lesiones del equipo');
+    return [];
+  }
+}
+
 router.get('/session/:teamId', requireAuth, requireRole('owner', 'super_admin', 'admin', 'school_admin', 'coach'),
   async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
@@ -418,6 +437,8 @@ router.get('/session/:teamId', requireAuth, requireRole('owner', 'super_admin', 
       // Supervisión. El permiso se aplica al guardar.
       const pedida = req.query.date as string | undefined;
       const today = pedida && /^\d{4}-\d{2}-\d{2}$/.test(pedida) ? pedida : todayInZone();
+      // MOD-37: lesionados ese día (la lista los muestra «Lesionado» y marca «E · lesión»).
+      const injuries = await lesionesActivasDelEquipo(teamId, today, req);
       const lookup = await findTeamSessionOfDay(
         teamId, today,
         'id, team_id, session_date, finalized, finalized_at, created_by, created_at, start_time',
@@ -431,16 +452,20 @@ router.get('/session/:teamId', requireAuth, requireRole('owner', 'super_admin', 
           records: [],
           sessions: lookup.sessions,
           reason: 'multiple_sessions_today',
+          injuries,
         });
       }
-      if (lookup.kind === 'none') return res.json({ session: null, records: [] });
+      if (lookup.kind === 'none') return res.json({ session: null, records: [], injuries });
       const session = lookup.session;
-      const { data: records, error: recordsErr } = await supabase
+      // excuse_reason nace en 20261125190617: sin la migración (42703) se lee como antes.
+      const leer = (cols: string) => supabase
         .from('attendance_records')
-        .select('child_id, user_id, unregistered_athlete_id, status')
+        .select(cols)
         .eq('team_id', teamId).eq('attendance_date', today);
+      let { data: records, error: recordsErr } = await leer('child_id, user_id, unregistered_athlete_id, status, excuse_reason');
+      if (recordsErr?.code === '42703') ({ data: records, error: recordsErr } = await leer('child_id, user_id, unregistered_athlete_id, status'));
       if (recordsErr) throw recordsErr;
-      return res.json({ session, records: records || [] });
+      return res.json({ session, records: records || [], injuries });
     } catch (err: any) {
       req.log?.error({ err: err.message || err }, 'Error consultando sesión');
       return res.status(500).json({ error: 'Error interno consultando la sesión.' });
@@ -904,6 +929,7 @@ router.post('/session', requireAuth, requireRole('owner', 'super_admin', 'admin'
         records: {
           childId?: string; userId?: string; unregisteredAthleteId?: string;
           status: string; enrollmentId?: string; isSecondary?: boolean;
+          excuseReason?: string | null; // MOD-37: motivo de la «E» (opcional)
         }[];
       };
       if ((!teamId && !sessionId) || !Array.isArray(records) || records.length === 0)

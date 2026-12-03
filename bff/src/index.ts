@@ -54,7 +54,8 @@ import paymentTokensRouter from './routes/payment-tokens.routes';
 import { vendorPayoutsRouter, adminPayoutsRouter } from './routes/vendor-payouts.routes';
 import vendorBankAccountsRouter from './routes/vendor-bank-accounts.routes';
 import shippingRouter, { shippingWebhookRouter, vendorShippingRouter } from './routes/shipping.routes';
-import { requireTrainerAuth, requireAthleteAuth, requireAuth, requireRole } from './middlewares/authMiddleware';
+import { requireTrainerAuth, requireAthleteAuth, requireAuth } from './middlewares/authMiddleware';
+import { requirePlatformAdmin } from './middlewares/requirePlatformAdmin';
 import { requireCsrfHeader } from './middlewares/csrfHeader';
 import { CorsOriginError, globalErrorHandler } from './middlewares/errorHandler';
 import { requireOperationalSchool } from './middlewares/requireOperationalSchool';
@@ -149,6 +150,7 @@ import schoolTacticalAiRouter from './routes/school/tactical-ai';
 import schoolTacticalVideosRouter from './routes/school/tacticalVideos';
 import schoolTacticalRivalTeamsRouter from './routes/school/tacticalRivalTeams';
 import schoolVideosRouter, { videoWebhookRouter } from './routes/school/videos';
+import matchVideoRouter from './routes/match-video.routes';
 import schoolRoutinesRouter from './routes/school/routines';
 import schoolReportsRouter from './routes/school/reports';
 import schoolCoachActivityRouter from './routes/school/coach-activity';
@@ -357,7 +359,8 @@ app.get('/health', (_req: Request, res: Response) => {
 // modelo y qué variables quedaron configuradas, así que NO es público: solo
 // super_admin. Nunca devuelve el valor de una llave, solo si está presente.
 // Sondea el metadato del modelo, que es gratis y no gasta tokens.
-app.get('/health/ai', requireAuth, requireRole('super_admin'), async (_req: Request, res: Response) => {
+// requireRole('super_admin') NO sirve: PRIVILEGED_ROLES deja pasar a owner/admin de escuela.
+app.get('/health/ai', requireAuth, requirePlatformAdmin, async (_req: Request, res: Response) => {
     res.status(200).json(await probeAiProviders());
 });
 
@@ -526,6 +529,8 @@ app.use('/api/v1/school', generalLimiter, schoolTacticalRivalTeamsRouter);
 // Videos subidos (M6h): el archivo va directo del navegador al proveedor; acá solo
 // cupo, autorización de subida, URL firmada y clips. Detrás del flag por escuela.
 app.use('/api/v1/school', generalLimiter, schoolVideosRouter);
+// Video del partido F0/F1 (spec video-partidos-bunny): transmisión y grabación por enlace (link-out).
+app.use('/api/v1/match-video', generalLimiter, matchVideoRouter);
 app.use('/api/v1/school', generalLimiter, requireAuth, schoolRoutinesRouter);
 app.use('/api/v1/school', generalLimiter, schoolReportsRouter);
 app.use('/api/v1/school', generalLimiter, schoolCoachActivityRouter);

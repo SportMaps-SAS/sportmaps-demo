@@ -70,6 +70,14 @@ const getNavigationItemsForRole = (role: string, showStore = false): NavItem[] =
         { href: '/venue/cobros', label: 'Cobros', icon: DollarSign },
         { href: '/school-config', label: 'Config', icon: Settings },
       ];
+    // Organizador de torneos: el motor de torneos de la escuela, sin atletas ni cobros de academia.
+    case 'organizer':
+      return [
+        { href: '/school/tournaments', label: 'Torneos', icon: Trophy },
+        { href: '/school/tournaments/nuevo-rapido', label: 'Crear', icon: CheckSquare },
+        { href: '/school/delegations', label: 'Participo', icon: Users },
+        { href: '/settings', label: 'Config', icon: Settings },
+      ];
     case 'coach':
       // Entrenador V2: Hoy · Equipos · Sesiones · Asistencia · Más. Con VITE_ENTRENADOR_V2=false, la anterior.
       if (ENTRENADOR_V2) return PESTANAS_ENTRENADOR.map((p) => ({ ...p, icon: ICONOS_V2[p.href] ?? Home }));
@@ -132,7 +140,8 @@ export function MobileBottomNav() {
   // Multirol: el rol activo, el mismo con el que decide el Inicio y el «Volver».
   // useRolActivo devuelve la membresía ('owner') para un perfil que no es de
   // escuela: el dueño de espacios conserva su rol de perfil o vería la barra genérica.
-  const rol = ((profile.role as string) === 'facility_manager' ? 'facility_manager' : (rolActivo ?? profile.role)) as typeof profile.role;
+  const perfilManda = ['facility_manager', 'organizer'].includes(profile.role as string);
+  const rol = (perfilManda ? profile.role : (rolActivo ?? profile.role)) as typeof profile.role;
   const navigationItems = getNavigationItemsForRole(rol, showStore);
   // Barras V2 (cinco pestañas que se reparten el ancho y se encogen con el zoom).
   const compacta = !!pestanasDeRol(rol);
