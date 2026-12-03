@@ -836,7 +836,7 @@ export function Conversaciones({ schoolId, conversacionInicial, soloComunicacion
                                     </DropdownMenuItem>
                                 )
                             )}
-                            {clasificacion && (<>
+                            {clasificacion && !soloComunicacion && (<>
                                 <DropdownMenuSeparator />
                                 {submenuTipo(c)}
                             </>)}
@@ -1057,7 +1057,7 @@ export function Conversaciones({ schoolId, conversacionInicial, soloComunicacion
                         <Hand className="h-4 w-4 mr-2" /> Atender yo (Mapi en pausa)
                     </DropdownMenuItem>
                 )}
-                {submenuTipo(abierta)}
+                {!soloComunicacion && submenuTipo(abierta)}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem disabled={accionando || abierta.status === 'closed'} onSelect={() => void cerrar()}>
                     <CheckCircle2 className="h-4 w-4 mr-2" />
@@ -1107,10 +1107,13 @@ export function Conversaciones({ schoolId, conversacionInicial, soloComunicacion
                                     <Hand className="h-3.5 w-3.5 mr-1" /> Atender yo
                                 </Button>
                             )}
-                            <Button variant="outline" size="sm" disabled={accionando}
-                                    onClick={() => setTipoDialogo({ c: abierta, tipo: tipoActual(abierta) })}>
-                                <Tags className="h-3.5 w-3.5 mr-1" /> Tipo de contacto
-                            </Button>
+                            {/* Tipo de contacto: solo admin (también cierra comprobantes); a la CM el BFF le responde 403. */}
+                            {!soloComunicacion && (
+                                <Button variant="outline" size="sm" disabled={accionando}
+                                        onClick={() => setTipoDialogo({ c: abierta, tipo: tipoActual(abierta) })}>
+                                    <Tags className="h-3.5 w-3.5 mr-1" /> Tipo de contacto
+                                </Button>
+                            )}
                             {!soloComunicacion && (
                                 <Button variant="outline" size="sm" disabled={accionando}
                                         title="Asignarle un cupo de clase de prueba a este contacto"

@@ -79,6 +79,21 @@ describe('Anuncios', () => {
         expect(within(fila).getByRole('combobox', { name: 'Este anuncio va a' }).textContent).toContain('Clínica de diciembre');
     });
 
+    it('community manager (montos en null): sin columna Recaudo, sin «NaN», con los conteos', async () => {
+        const anuncio = {
+            ...FILA_VACIA, source_id: '120251275521150783', source_type: 'ad', headline: 'Aparta tu cupo ya mismo',
+            conversaciones: 4, contestaron: 2, separaron_o_agendaron: 1, pagaron: 1, monto: null,
+            pagos_por_motivo: [{ motivo: 'clase_extra', servicio_id: 'S1', servicio: 'Clínica de diciembre', conversaciones: 1, pagos: 1, monto: null }],
+        };
+        bff.get.mockResolvedValue(resumen({ anuncios: [anuncio], total: { ...anuncio, source_id: null, headline: null } }));
+        const { container } = render(<Anuncios schoolId={ESCUELA} />);
+        expect(await screen.findByText('Por anuncio')).toBeTruthy();
+        expect(within(screen.getByRole('table')).queryByText('Recaudo')).toBeNull();
+        expect(container.textContent).not.toMatch(/NaN/);
+        expect(container.textContent).not.toMatch(/\$/);
+        expect(screen.getByText(/Clínica de diciembre: 1 pago$/)).toBeTruthy();
+    });
+
     it('si el BFF falla: mensaje y reintentar', async () => {
         bff.get.mockRejectedValue(new Error('Error 500'));
         render(<Anuncios schoolId={ESCUELA} />);
