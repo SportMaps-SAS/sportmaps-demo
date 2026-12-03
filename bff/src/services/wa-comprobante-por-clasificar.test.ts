@@ -53,8 +53,14 @@ describe('decidirPorClasificar', () => {
     });
 
     it('no es comprobante / listado de movimientos: no entra aunque traiga un número', () => {
-        expect(decidirPorClasificar({ errorMessage: 'sin_familia: x', ocr: ocr({ isReceipt: false }) })).toBeNull();
+        expect(decidirPorClasificar({ errorMessage: 'sin_familia: x', ocr: ocr({ isReceipt: false, destination: null }) })).toBeNull();
         expect(decidirPorClasificar({ errorMessage: 'sin_familia: x', ocr: ocr({ isTransactionList: true }) })).toBeNull();
+    });
+
+    it('un lector que duda pero leyó monto y destino NO se descarta: pasa marcado para que la escuela mire', () => {
+        const d = decidirPorClasificar({ errorMessage: 'contacto_no_atendido', ocr: ocr({ isReceipt: false }) });
+        expect(d?.monto).toBe(150000);
+        expect(d?.propuesta.lector_dudoso).toBe(true);
     });
 
     it('lo que ya está resuelto o no es de la escuela nunca entra', () => {

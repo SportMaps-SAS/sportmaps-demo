@@ -121,7 +121,12 @@ export function decidirPorClasificar(i: {
 }): DecisionPorClasificar | null {
     const ocr = i.ocr;
     if (!ocr) return null;
-    if (ocr.isReceipt === false || ocr.isTransactionList === true) return null;
+    if (ocr.isTransactionList === true) return null;
+    // (Monster 2026-12-03: «todo pago tiene que llegar a validar o a Por clasificar».) Un lector que duda («no es un
+    // comprobante») pero leyó monto Y destino no se descarta en silencio: pasa para que la escuela mire la imagen.
+    // Sin destino, un número suelto no es un pago.
+    const dudoso = ocr.isReceipt === false;
+    if (dudoso && !String(ocr.destination ?? "").trim()) return null;
     const monto = num(ocr.amount);
     if (monto === null) return null;
 
@@ -145,6 +150,7 @@ export function decidirPorClasificar(i: {
             texto: i.texto ? i.texto.slice(0, 200) : null,
             descripcion: ocr.description ? String(ocr.description).slice(0, 200) : null,
             pagador: ocr.originName ?? null,
+            ...(dudoso ? { lector_dudoso: true } : {}),
         },
     };
 }
