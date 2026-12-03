@@ -29,6 +29,7 @@ import {
 import { FileText, Inbox, Loader2 } from 'lucide-react';
 import { detalleLegible } from '@/lib/whatsapp/motivosLegibles';
 import { convocatoriaSugerida } from './porClasificarConvocatoria';
+import { PROCESOS, procesoDeFila, type Proceso } from './porClasificarProceso';
 
 export interface FilaPorClasificar {
     id: string;
@@ -113,6 +114,7 @@ export function PorClasificarCard({ schoolId, onCambio, enPestana = false }: { s
     const [crear, setCrear] = useState<FilaPorClasificar | null>(null);
     const [aplicar, setAplicar] = useState<FilaPorClasificar | null>(null);
     const [descartar, setDescartar] = useState<FilaPorClasificar | null>(null);
+    const [filtro, setFiltro] = useState<Proceso | 'todos'>('todos');
 
     const cargar = useCallback(async () => {
         try {
@@ -145,6 +147,10 @@ export function PorClasificarCard({ schoolId, onCambio, enPestana = false }: { s
         );
     }
     const total = filas.reduce((s, f) => s + Number(f.monto), 0);
+    // De qué proceso es cada comprobante (convocatoria, servicio nuevo, abono…): para repartirse la lista.
+    const procesoDe = new Map(filas.map((f) => [f.id, procesoDeFila(f, servicios)] as const));
+    const cuenta = (p: Proceso) => filas.filter((f) => procesoDe.get(f.id) === p).length;
+    const visibles = filtro === 'todos' ? filas : filas.filter((f) => procesoDe.get(f.id) === filtro);
 
     return (
         <>
@@ -162,7 +168,15 @@ export function PorClasificarCard({ schoolId, onCambio, enPestana = false }: { s
                     </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-2">
-                    {filas.map((f) => {
+                    <div className="flex flex-wrap gap-2 pb-1" role="group" aria-label="Filtrar por proceso" data-testid="pc-filtros">
+                        <Button size="sm" variant={filtro === 'todos' ? 'default' : 'outline'} onClick={() => setFiltro('todos')}>Todos ({filas.length})</Button>
+                        {PROCESOS.filter((p) => cuenta(p.clave) > 0).map((p) => (
+                            <Button key={p.clave} size="sm" variant={filtro === p.clave ? 'default' : 'outline'} onClick={() => setFiltro(p.clave)} data-testid={`pc-filtro-${p.clave}`}>
+                                {p.etiqueta} ({cuenta(p.clave)})
+                            </Button>
+                        ))}
+                    </div>
+                    {visibles.map((f) => {
                         const dias = diasEsperando(f.created_at);
                         const quien = quienEnvio(f);
                         return (
