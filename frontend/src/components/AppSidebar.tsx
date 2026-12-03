@@ -278,6 +278,7 @@ export function AppSidebar() {
       store_owner: 'Tienda', viewer: 'Visitante',
       personal_trainer: 'Entrenador Personal',
       facility_manager: 'Dueño de espacios',
+      community_manager: 'Community manager',
     };
     return roleLabels[roleToShow as string] || roleToShow;
   };

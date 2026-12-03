@@ -17,7 +17,8 @@ export interface MotivoDePago {
     servicio: string | null;
     conversaciones: number;
     pagos: number;
-    monto: number;
+    /** null para la community manager (D-CM4: ve conteos, nunca montos). */
+    monto: number | null;
 }
 
 export interface FilaEmbudo {
@@ -32,7 +33,8 @@ export interface FilaEmbudo {
     contestaron: number;
     separaron_o_agendaron: number;
     pagaron: number;
-    monto: number;
+    /** null para la community manager (D-CM4). */
+    monto: number | null;
     pagos_por_motivo: MotivoDePago[];
     asistieron: number;
     matriculados: number;

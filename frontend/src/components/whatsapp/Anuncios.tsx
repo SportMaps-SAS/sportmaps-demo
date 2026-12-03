@@ -95,10 +95,10 @@ function Etapa({ valor, base }: { valor: number; base: number }) {
 function Recaudo({ fila }: { fila: FilaEmbudo }) {
     return (
         <div className="space-y-0.5">
-            <p className="font-medium tabular-nums">{fila.monto > 0 ? formatCurrency(fila.monto) : '—'}</p>
+            <p className="font-medium tabular-nums">{(fila.monto ?? 0) > 0 ? formatCurrency(fila.monto ?? 0) : '—'}</p>
             {fila.pagos_por_motivo.map((m) => (
                 <p key={`${m.motivo}:${m.servicio_id ?? ''}`} className="text-xs text-muted-foreground">
-                    {textoMotivo(m)}: {m.pagos} · {formatCurrency(m.monto)}
+                    {textoMotivo(m)}: {m.pagos}{m.monto != null && ` · ${formatCurrency(m.monto)}`}
                 </p>
             ))}
         </div>
@@ -280,6 +280,8 @@ export function Anuncios({ schoolId }: { schoolId: string }) {
     }
 
     const total = resumen.total ?? FILA_VACIA;
+    // La community manager recibe los montos en null (D-CM4): sin columna de recaudo.
+    const conMontos = total.monto != null;
     const anuncios = resumen.anuncios ?? [];
     const aviso = avisoHistorial(total);
     const vacio = total.conversaciones === 0 && anuncios.length === 0;
@@ -327,7 +329,7 @@ export function Anuncios({ schoolId }: { schoolId: string }) {
                                     <p className="text-2xl font-semibold tabular-nums">{total[e.clave]}</p>
                                     <p className="text-xs text-muted-foreground">
                                         {textoPct(total[e.clave], total.conversaciones)}
-                                        {e.clave === 'pagaron' && total.monto > 0 && ` · ${formatCurrency(total.monto)}`}
+                                        {e.clave === 'pagaron' && (total.monto ?? 0) > 0 && ` · ${formatCurrency(total.monto ?? 0)}`}
                                     </p>
                                 </CardContent>
                             </Card>
@@ -338,7 +340,7 @@ export function Anuncios({ schoolId }: { schoolId: string }) {
                         <div className="flex flex-wrap gap-2 text-xs">
                             {total.pagos_por_motivo.map((m) => (
                                 <Badge key={`${m.motivo}:${m.servicio_id ?? ''}`} variant="secondary" className="font-normal">
-                                    {textoMotivo(m)}: {m.pagos} {m.pagos === 1 ? 'pago' : 'pagos'} · {formatCurrency(m.monto)}
+                                    {textoMotivo(m)}: {m.pagos} {m.pagos === 1 ? 'pago' : 'pagos'}{m.monto != null && ` · ${formatCurrency(m.monto)}`}
                                 </Badge>
                             ))}
                         </div>
@@ -364,7 +366,7 @@ export function Anuncios({ schoolId }: { schoolId: string }) {
                                             {ETAPAS.map((e) => (
                                                 <th key={e.clave} className="px-2 py-2 font-medium text-right" title={e.ayuda}>{e.corto}</th>
                                             ))}
-                                            <th className="px-2 py-2 font-medium">Recaudo</th>
+                                            {conMontos && <th className="px-2 py-2 font-medium">Recaudo</th>}
                                             <th className="px-2 py-2 font-medium text-right">Volvieron</th>
                                             <th className="py-2 pl-2 font-medium">Este anuncio va a</th>
                                         </tr>
@@ -379,7 +381,7 @@ export function Anuncios({ schoolId }: { schoolId: string }) {
                                                         <Etapa valor={a[e.clave]} base={a.conversaciones} />
                                                     </td>
                                                 ))}
-                                                <td className="px-2 py-3"><Recaudo fila={a} /></td>
+                                                {conMontos && <td className="px-2 py-3"><Recaudo fila={a} /></td>}
                                                 <td className="px-2 py-3 text-right tabular-nums">{a.volvieron || '—'}</td>
                                                 <td className="py-3 pl-2">
                                                     <SelectorDestino sourceId={a.source_id!} mapeo={porAnuncio.get(a.source_id!)}
@@ -398,7 +400,7 @@ export function Anuncios({ schoolId }: { schoolId: string }) {
                                                     <Etapa valor={total[e.clave]} base={total.conversaciones} />
                                                 </td>
                                             ))}
-                                            <td className="px-2 py-3 tabular-nums">{total.monto > 0 ? formatCurrency(total.monto) : '—'}</td>
+                                            {conMontos && <td className="px-2 py-3 tabular-nums">{(total.monto ?? 0) > 0 ? formatCurrency(total.monto ?? 0) : '—'}</td>}
                                             <td className="px-2 py-3 text-right tabular-nums">{total.volvieron || '—'}</td>
                                             <td />
                                         </tr>
@@ -429,7 +431,7 @@ export function Anuncios({ schoolId }: { schoolId: string }) {
                                                 </div>
                                             )}
                                         </dl>
-                                        {a.monto > 0 && <Recaudo fila={a} />}
+                                        {conMontos && (a.monto ?? 0) > 0 && <Recaudo fila={a} />}
                                         <div className="space-y-1">
                                             <p className="text-xs text-muted-foreground">Este anuncio va a</p>
                                             <SelectorDestino sourceId={a.source_id!} mapeo={porAnuncio.get(a.source_id!)}
