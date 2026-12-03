@@ -168,6 +168,57 @@ router.get('/:schoolId/por-clasificar', requireAuth, async (req: AuthenticatedRe
     });
 });
 
+// ── GET /servicios-resumen — por servicio del catálogo: quién se inscribió y cómo va el pago ──────────────
+/**
+ * Una tarjeta por servicio (convocatorias, clínicas, torneos…): precio y opciones, cuántos cobros hay por estado,
+ * lo recaudado, la lista de inscritos y los comprobantes de «Por clasificar» cuyo monto cuadra con el servicio.
+ * Solo lectura. El cobro se liga al servicio por el concepto («Convocatoria Sede Suba · Pago completo — Ana»).
+ */
+const TOPE_INSCRITOS = 300;
+router.get('/:schoolId/servicios-resumen', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const { schoolId } = req.params as { schoolId: string };
+    if (!(await administraEstaEscuela(req.user.id, schoolId))) return res.status(403).json({ error: 'forbidden' });
+
+    const { data: items, error } = await supabase.from('school_tournament_items')
+        .select('id, name, kind, price, opciones, ends_at, starts_at, active')
+        .eq('school_id', schoolId).eq('active', true).is('event_id', null).order('name');
+    if (error) return res.status(500).json({ error: error.message });
+
+    const { data: filas } = await supabase.from('wa_comprobantes_por_clasificar')
+        .select('id, monto').eq('school_id', schoolId).eq('estado', 'por_clasificar').limit(500);
+    const montosPorClasificar = ((filas ?? []) as any[]).map((f) => Number(f.monto));
+
+    const servicios = await Promise.all(((items ?? []) as any[]).map(async (i) => {
+        const opciones = Array.isArray(i.opciones)
+            ? i.opciones.map((o: any) => ({ clave: o.clave, etiqueta: o.etiqueta ?? o.clave, precio: Number(o.precio), hasta: o.hasta ?? null }))
+            : [];
+        const { data: cobros } = await supabase.from('payments')
+            .select('id, concept, amount, amount_paid, status, due_date, created_at')
+            .eq('school_id', schoolId).ilike('concept', `${paraIlike(String(i.name))}%`)
+            .neq('status', 'cancelled').order('created_at', { ascending: false }).limit(TOPE_INSCRITOS);
+        const lista = (cobros ?? []) as any[];
+        const porEstado: Record<string, number> = {};
+        let recaudado = 0;
+        for (const c of lista) {
+            porEstado[c.status] = (porEstado[c.status] ?? 0) + 1;
+            if (c.status === 'paid') recaudado += Number(c.amount_paid ?? c.amount ?? 0);
+        }
+        const precios = new Set<number>([Number(i.price), ...opciones.map((o: { precio: number }) => o.precio)]);
+        return {
+            id: i.id, nombre: i.name, tipo: i.kind, precio: Number(i.price), opciones,
+            vence: i.ends_at ?? i.starts_at ?? null,
+            cobros: { total: lista.length, por_estado: porEstado, recaudado },
+            inscritos: lista.map((c) => ({
+                id: c.id, nombre: String(c.concept).split(' — ').slice(1).join(' — ') || String(c.concept),
+                detalle: String(c.concept).split(' — ')[0], estado: c.status, monto: Number(c.amount), creado: c.created_at,
+            })),
+            // Comprobantes sin clasificar cuyo monto es el de este servicio (puede repetirse en servicios del mismo precio).
+            por_clasificar_posibles: montosPorClasificar.filter((m) => precios.has(m)).length,
+        };
+    }));
+    return res.json({ servicios });
+});
+
 // ── GET /duenos?q= — a quién asignar el pago (servicio nuevo) ───────────────
 router.get('/:schoolId/por-clasificar/duenos', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId } = req.params as { schoolId: string };

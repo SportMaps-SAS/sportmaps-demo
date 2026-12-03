@@ -42,6 +42,7 @@ import { SportMapsPaySettings } from '@/components/settings/SportMapsPaySettings
 import { PaymentProvidersAdmin } from '@/components/admin/PaymentProvidersAdmin';
 import { CobrosYPagosModal } from '@/components/payment/CobrosYPagosModal';
 import { PorClasificarCard } from '@/components/payment/PorClasificarCard';
+import { ServiciosResumen } from '@/components/payment/ServiciosResumen';
 import { claveAtleta, juntarPorAtleta, marcarGrupos, ordenarPagosRecibidos } from '@/lib/pagosRecibidosOrden';
 import { ClasesDePruebaDialog } from '@/components/payment/ClasesDePruebaDialog';
 import { ClasePruebaFechaChip } from '@/components/payment/ClasePruebaFechaChip';
@@ -598,7 +599,7 @@ export default function PaymentsAutomationPage() {
   // acá a abrir el mes — sin esto, quien llega desde ese link caía siempre en
   // "Cobros" y el botón de abrir mes, que vive en "Config", quedaba invisible.
   const [searchParams, setSearchParams] = useSearchParams();
-  const PAYMENTS_TABS = ['recurrent', 'clasificar', 'teams', 'glosas', 'conciliacion', 'saldos', 'history', 'cierre', 'debito', 'config', 'operaciones'] as const;
+  const PAYMENTS_TABS = ['recurrent', 'clasificar', 'servicios', 'teams', 'glosas', 'conciliacion', 'saldos', 'history', 'cierre', 'debito', 'config', 'operaciones'] as const;
   const tabParam = searchParams.get('tab');
   // Cuántos comprobantes esperan en «Por clasificar»: se lee aparte para que la pestaña muestre el número sin abrirla.
   const [porClasificarN, setPorClasificarN] = useState(0);
@@ -1791,6 +1792,8 @@ export default function PaymentsAutomationPage() {
             <TabsTrigger value="clasificar" className="text-xs sm:text-sm" data-testid="tab-por-clasificar">
               Por clasificar{porClasificarN > 0 ? ` (${porClasificarN})` : ''}
             </TabsTrigger>
+            {/* Qué se vende (convocatorias, clínicas, torneos) y quién se inscribió, con el estado de su pago. */}
+            <TabsTrigger value="servicios" className="text-xs sm:text-sm" data-testid="tab-servicios">Servicios</TabsTrigger>
             <TabsTrigger value="teams" className="text-xs sm:text-sm">Equipos y Planes</TabsTrigger>
             <TabsTrigger value="glosas" className="text-xs sm:text-sm">Glosas</TabsTrigger>
             <TabsTrigger value="conciliacion" className="text-xs sm:text-sm">Conciliación</TabsTrigger>
@@ -1811,6 +1814,11 @@ export default function PaymentsAutomationPage() {
         {/* ── Tab: Por clasificar (comprobantes de WhatsApp sin cobro) ──── */}
         <TabsContent value="clasificar">
           {schoolId && <PorClasificarCard schoolId={schoolId} enPestana onCambio={() => { fetchPayments(); void contarPorClasificar(); }} />}
+        </TabsContent>
+
+        {/* ── Tab: Servicios (convocatorias, clínicas…) ──────────────────── */}
+        <TabsContent value="servicios">
+          {schoolId && <ServiciosResumen schoolId={schoolId} onVerPorClasificar={() => setSearchParams(prev => { const next = new URLSearchParams(prev); next.set('tab', 'clasificar'); return next; }, { replace: true })} />}
         </TabsContent>
 
         {/* ── Tab: Validación de cobros ────────────────────────────────── */}
