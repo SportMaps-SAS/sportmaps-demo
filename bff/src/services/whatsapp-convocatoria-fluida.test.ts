@@ -1157,3 +1157,21 @@ describe('2026-12-01 · caso 10 · «soy del año 2009» es su año aunque hable
         expect(botMod.temaDeDineroEntrante('¿cuánto vale y qué incluye?')).toEqual(expect.arrayContaining(['precio', 'incluye']));
     });
 });
+
+describe('botón de la convocatoria tras una persona de la escuela (2026-12-03, Dayana y Gabo)', () => {
+    const ESTADO_OFERTA: EstadoPuerta = {
+        paso: 'oferta',
+        datos: { intentos: 0, oferta: { anio: null, detalle: null, genero: null, nombre: null, sede: null, trayectoria: null }, ofertaId: null, quiere: 'ofertas', ultimoPaso: 'genero' } as any,
+    };
+    it('«Femenino» tocado después de un «Quedamos atentos» de una persona SIGUE el flujo (pide el año)', async () => {
+        const f = falso(MONSTER, [], null);
+        // El último saliente es de una persona: no hay estado del último mensaje; el de la convocatoria solo se recupera ignorando al humano.
+        f.ctx.leerEstado = async () => null;
+        const pidioIgnorar: boolean[] = [];
+        f.ctx.leerEstadoDeOferta = async (_c, opts) => { pidioIgnorar.push(!!opts?.ignorarHumano); return opts?.ignorarHumano ? ESTADO_OFERTA : null; };
+        const resuelto = await f.turno('Femenino', 'of_g_femenino');
+        expect(pidioIgnorar).toEqual([true]);
+        expect(resuelto).toBe(true);
+        expect(f.salidas.length).toBeGreaterThan(0);
+    });
+});

@@ -229,7 +229,7 @@ export interface CtxPuerta {
      * Estado de la convocatoria guiada aunque el bot haya contestado otra cosa después
      * (una pregunta a mitad del flujo): con él, un botón `of_…` tocado más tarde sigue valiendo.
      */
-    leerEstadoDeOferta?: (conversationId: string) => Promise<EstadoPuerta | null>;
+    leerEstadoDeOferta?: (conversationId: string, opts?: { ignorarHumano?: boolean }) => Promise<EstadoPuerta | null>;
     ahora?: () => Date;
     /** (2026-11-30) Lo que escribió en estos días (año exacto, sede…): no se le vuelve a preguntar. */
     textosPrevios?: () => Promise<string[]>;
@@ -376,7 +376,9 @@ export async function atenderTurnoPuerta(ctx: CtxPuerta, textoCrudo: string, bot
     let estado = await (ctx.leerEstado ?? leerEstadoDePuertaDeSupabase)(ctx.conversationId);
     // Un botón de la convocatoria guiada tocado después de que el bot contestó otra cosa: el estado de la convocatoria.
     if (esBotonOferta(botonId) && estado?.paso !== 'oferta') {
-        estado = await (ctx.leerEstadoDeOferta ?? leerEstadoDeOfertaDeSupabase)(ctx.conversationId) ?? estado;
+        // (2026-12-03) Tocar un botón de la convocatoria es una elección explícita: vale aunque una persona de la escuela
+        // haya escrito en medio («Quedamos atentos»). Antes el bot olvidaba el paso y el interesado se quedaba sin respuesta.
+        estado = await (ctx.leerEstadoDeOferta ?? leerEstadoDeOfertaDeSupabase)(ctx.conversationId, { ignorarHumano: true }) ?? estado;
     }
     if (estado?.paso === 'oferta') {
         // Con la convocatoria abierta, sus botones van a ella; los de otro flujo se sueltan.
@@ -1832,9 +1834,10 @@ const SALIENTES_PARA_OFERTA = 8;
  * El estado de la convocatoria guiada aunque el bot haya contestado otra cosa
  * después (una pregunta a mitad del flujo): el saliente más reciente del bot con
  * paso 'oferta' en la vigencia. Si una persona de la escuela escribió después, ya
- * no (la conversación es suya). Nunca lanza.
+ * no (la conversación es suya), salvo que `ignorarHumano` (el contacto tocó un botón
+ * de la convocatoria: eligió a propósito). Nunca lanza.
  */
-export async function leerEstadoDeOfertaDeSupabase(conversationId: string): Promise<EstadoPuerta | null> {
+export async function leerEstadoDeOfertaDeSupabase(conversationId: string, opts: { ignorarHumano?: boolean } = {}): Promise<EstadoPuerta | null> {
     try {
         const desde = new Date(Date.now() - VIGENCIA_FLUJO_PUERTA_MS).toISOString();
         const [msgs, borradores] = await Promise.all([
@@ -1859,7 +1862,7 @@ export async function leerEstadoDeOfertaDeSupabase(conversationId: string): Prom
             ...comoLista((borradores as any)?.data).map((b) => ({ p: b.tool_context, humano: false, en: b.created_at })),
         ].sort((a, b) => new Date(b.en).getTime() - new Date(a.en).getTime());
         for (const f of filas) {
-            if (f.humano) return null;
+            if (f.humano) { if (opts.ignorarHumano) continue; return null; }
             if (f.p?.flujo === FLUJO_PUERTA && f.p?.paso_puerta === 'oferta') return { paso: 'oferta', datos: f.p.datos_puerta ?? {} };
         }
         return null;
