@@ -616,6 +616,19 @@ export function initMaintenanceJobs() {
         }
     });
 
+    // Barrido de respaldo de «Por clasificar»: ningún comprobante con monto se queda sin dueño (Monster, 2026-12-03).
+    cron.schedule('*/10 * * * *', async () => {
+        if (process.env.DISABLE_WHATSAPP_QUEUE_CRON === 'true') return;
+        try {
+            const { runPorClasificarBarrido } = await import('./whatsapp-por-clasificar-barrido.job');
+            const n = await runPorClasificarBarrido();
+            if (n) console.log(`[CRON] Por clasificar: el barrido recogió ${n} comprobante(s).`);
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en el barrido de Por clasificar:', err?.message || err);
+        }
+    });
+
     // Barrido de respaldo de conversaciones sin respuesta (el del webhook solo corre con tráfico). Apagado por
     // defecto: WA_BARRIDO_SIN_RESPUESTA=true. Mismo interruptor de prod.
     cron.schedule('*/30 * * * *', async () => {
