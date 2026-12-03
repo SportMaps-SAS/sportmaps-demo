@@ -86,6 +86,8 @@ import retiroYPausaRouter from './routes/retiro-y-pausa.routes';
 import soportesRouter from './routes/soportes.routes';
 import { iniciarReferidosCron } from './jobs/referidos.job';
 import { iniciarSoportesRecordatoriosCron } from './jobs/soportes-recordatorios.job';
+import { iniciarMetaSyncCron } from './jobs/meta-sync.job';
+import metaRouter from './routes/meta.routes';
 import publicBookingRouter from './routes/public-booking.routes';
 import cobroEnlacePublicoRouter from './routes/cobro-enlace-publico.routes';
 import { estadoCuentaPublicoRouter, estadoCuentaAdminRouter } from './routes/estado-cuenta-enlace.routes';
@@ -392,6 +394,9 @@ app.use('/api/v1/webhooks/resend-inbound', resendInboundRouter);
 // y no en un app.use aparte: con dos, cada petición del panel pasaría dos veces
 // por generalLimiter y gastaría doble cupo.
 app.use('/api/v1/whatsapp', generalLimiter, whatsappMetricasRouter, whatsappImportarChatRouter, whatsappCortesiasRouter, whatsappPlataformaRouter, whatsappBuzonRouter, whatsappCampanasRouter, whatsappPreciosEscuelaRouter, whatsappAnunciosRouter, whatsappCoherenciaRouter, whatsappSeguimientoRouter, whatsappPorClasificarRouter, whatsappAdminRouter);
+// Conexión de la escuela con Meta y tablero de métricas (spec community-manager-y-metricas-meta §3).
+// requireAuth va por ruta: /oauth/callback es público (lo llama Meta) y se valida con el state firmado.
+app.use('/api/v1/meta', generalLimiter, metaRouter);
 
 // Link público de agendamiento de instalaciones — sin requireAuth, rate-limit propio
 const publicBookingLimiter = rateLimit({
@@ -641,6 +646,7 @@ const httpServer = app.listen(PORT, () => {
         iniciarRecordatoriosTorneoCron();
         iniciarReferidosCron();
         iniciarSoportesRecordatoriosCron();
+        iniciarMetaSyncCron();
     } else {
         console.log('   Crons APAGADOS: este BFF no corre en Render (CRONS_LOCALES=true para probarlos).');
     }

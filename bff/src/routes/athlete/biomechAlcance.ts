@@ -39,11 +39,14 @@ export async function atletaPerteneceAEscuela(db: ClienteAlcance, athleteId: str
     return existe(db, 'enrollments', q => q.eq('user_id', athleteId).eq('school_id', schoolId).eq('status', 'active'));
 }
 
-/** El perfil TRABAJA en la escuela: miembro no parent/athlete/accountant, coach en school_staff, o dueño. */
+/**
+ * El perfil TRABAJA en la escuela: miembro no parent/athlete/accountant/community_manager, coach en
+ * school_staff, o dueño. Espejo de es_staff_de_escuela (la migración 20261202195104 saca a la CM de ahí).
+ */
 export async function esStaffDeEscuela(db: ClienteAlcance, profileId: string, schoolId: string): Promise<boolean> {
     if (await existe(db, 'school_members', q => q
         .eq('profile_id', profileId).eq('school_id', schoolId).eq('status', 'active')
-        .not('role', 'in', '(parent,athlete,accountant)'))) return true;
+        .not('role', 'in', '(parent,athlete,accountant,community_manager)'))) return true;
     if (await existe(db, 'school_staff', q => q.eq('coach_auth_id', profileId).eq('school_id', schoolId).eq('status', 'active'))) return true;
     return existe(db, 'schools', q => q.eq('id', schoolId).eq('owner_id', profileId));
 }

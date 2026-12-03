@@ -11,7 +11,7 @@ vi.mock('@/lib/api/bffClient', () => ({ bffClient: bff }));
 const toastEstable = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => toastEstable }));
 
-import { Campanas, enviadosDe, motivoDePausa, textoCupo, textoLimiteMeta, type CupoCampanas, type ResumenCampanas } from './Campanas';
+import { Campanas, avisoDeAprobacionAdmin, enviadosDe, motivoDePausa, textoCupo, textoLimiteMeta, type CupoCampanas, type ResumenCampanas } from './Campanas';
 
 const avance = (x: Partial<Record<string, number>> = {}) => ({
     total: 0, pendiente: 0, enviando: 0, enviado: 0, incierto: 0, fallido: 0, omitido: 0,
@@ -218,5 +218,30 @@ describe('Campanas', () => {
             nombre: 'Clínica noviembre', plantilla: 'monster_cierre_2026', filtro: { intereses: ['clinica'] }, respuesta_si: null,
             servicio_id: null, vence_at: null,
         }));
+    });
+});
+
+describe('community manager: aprobación de un administrador', () => {
+    const errorCM = (error?: string) => Object.assign(new Error(error ?? 'Error 403'), {
+        status: 403, body: { code: 'requiere_aprobacion_admin', ...(error !== undefined ? { error } : {}) },
+    });
+
+    it('reconoce el 403 requiere_aprobacion_admin y devuelve su texto; lo demás no', () => {
+        expect(avisoDeAprobacionAdmin(errorCM('Un administrador tiene que aprobarla.'))).toBe('Un administrador tiene que aprobarla.');
+        expect(avisoDeAprobacionAdmin(errorCM())).toMatch(/administrador apruebe/);
+        expect(avisoDeAprobacionAdmin({ status: 403, body: { error: 'solo_la_escuela' } })).toBeNull();
+        expect(avisoDeAprobacionAdmin({ status: 400, body: { code: 'requiere_aprobacion_admin' } })).toBeNull();
+        expect(avisoDeAprobacionAdmin(null)).toBeNull();
+    });
+
+    it('al aprobar: muestra el mensaje del BFF como aviso, no como error genérico', async () => {
+        bff.get.mockResolvedValue(encendidas([borrador], { declaracion: null }));
+        bff.post.mockRejectedValue(errorCM('Las campañas de la community manager las aprueba un administrador.'));
+        render(<Campanas schoolId="s1" />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Aprobar y enviar' }));
+        fireEvent.click(screen.getByRole('button', { name: /Aprobar y enviar a 120 personas/ }));
+        const aviso = await screen.findByTestId('aviso-aprobacion-admin');
+        expect(aviso.textContent).toMatch(/Las campañas de la community manager las aprueba un administrador\./);
+        expect(toastEstable.toast).not.toHaveBeenCalledWith(expect.objectContaining({ variant: 'destructive' }));
     });
 });

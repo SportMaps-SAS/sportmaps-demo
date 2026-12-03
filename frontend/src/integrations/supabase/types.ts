@@ -52258,6 +52258,7 @@ export type Database = {
         | "external_vendor"
         | "accountant"
         | "facility_manager"
+        | "community_manager"
       vendor_type:
         | "store"
         | "wellness"
@@ -52492,6 +52493,7 @@ export const Constants = {
         "external_vendor",
         "accountant",
         "facility_manager",
+        "community_manager",
       ],
       vendor_type: ["store", "wellness", "school", "personal_trainer", "coach"],
     },

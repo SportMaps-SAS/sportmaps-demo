@@ -948,6 +948,21 @@ export function getNavigationByRole(
       }
     ],
 
+    // Community manager (spec docs/specs/community-manager-y-metricas-meta.md
+    // §2.4): SOLO Comunicación. Sin cobros, deportistas, asistencia,
+    // configuración de escuela, usuarios, plantillas de mensajes de cobro ni
+    // recordatorios de pago. Entra directo a /whatsapp (DashboardPage). Perfil,
+    // notificaciones y cerrar sesión siguen en el encabezado.
+    community_manager: [
+      {
+        title: 'Comunicación',
+        items: [
+          { title: 'WhatsApp', href: '/whatsapp', icon: MessageSquare, moduleKey: 'comunicacion_whatsapp' },
+          { title: 'Anuncios', href: '/announcements', icon: Bell },
+        ]
+      }
+    ],
+
     reporter: [
       {
         title: 'Reportes',

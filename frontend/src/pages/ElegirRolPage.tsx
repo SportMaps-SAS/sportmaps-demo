@@ -19,6 +19,7 @@ const ICONO: Record<ContextViewRole, string> = {
   coach: '📋',
   reporter: '📊',
   accountant: '🧾',
+  community_manager: '📣',
 };
 
 const DESCRIPCION: Record<ContextViewRole, string> = {
@@ -29,6 +30,7 @@ const DESCRIPCION: Record<ContextViewRole, string> = {
   coach: 'Mis equipos, asistencia y evaluaciones',
   reporter: 'Reportes de la escuela',
   accountant: 'Contabilidad de la escuela',
+  community_manager: 'Comunicación de la escuela: WhatsApp y anuncios',
 };
 
 /** Solo rutas internas: evita que ?redirectTo= lleve a otro sitio. */

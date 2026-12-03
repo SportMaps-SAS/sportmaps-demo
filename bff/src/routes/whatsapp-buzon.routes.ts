@@ -18,10 +18,12 @@
  *        Enviar una plantilla aprobada desde el hilo (ventana cerrada). Reglas
  *        en whatsapp-plantilla-manual.service.
  *
- * Autorización igual que el resto del canal: `administraEstaEscuela` (dueña o
- * admin real de ESA escuela) y el school_id en el FILTRO de cada consulta, no
- * solo en la verificación: una conversación o un mensaje de otra escuela
- * responde 404 aunque se conozca su id.
+ * Autorización: `puedeComunicar` (dueña, admin real o Community Manager de ESA
+ * escuela) y el school_id en el FILTRO de cada consulta, no solo en la
+ * verificación: una conversación o un mensaje de otra escuela responde 404
+ * aunque se conozca su id. A la Community Manager: la búsqueda no busca por
+ * deportista ni encuentra el pie de un comprobante, y el adjunto de un
+ * comprobante responde 403 `comprobante_oculto`.
  */
 
 import { Router, Response } from 'express';
@@ -30,7 +32,9 @@ import { supabase } from '../config/supabase';
 import { esContactoSinContenido, leerConMarca } from '../services/whatsapp-tipo-contacto';
 import { requireAuth, type AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { downloadMedia } from '../services/whatsapp.service';
-import { administraEstaEscuela, enriquecerConversaciones, estadoDeVentana, integracionParaEnviar } from './whatsapp-admin.routes';
+import {
+    enriquecerConversaciones, esComprobanteOculto, estadoDeVentana, integracionParaEnviar, puedeComunicar, rolDeComunicacion,
+} from './whatsapp-admin.routes';
 import { idDelMedio, medioDelMensaje, MAX_BYTES_VISOR, MIMES_VISOR, nombreSeguro } from '../services/whatsapp-medios';
 import {
     TEXTO_MOTIVO, consentimientoDe, enviarPlantillaManual, plantillasParaElHilo, tomarCupoPlantilla,
@@ -90,15 +94,19 @@ export function fragmento(texto: string, q: string, ancho = 60): string {
 
 router.get('/:schoolId/buzon/buscar', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId } = req.params as { schoolId: string };
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    const rol = await rolDeComunicacion(req.user.id, schoolId);
+    if (!rol) {
         return res.status(403).json({ error: 'forbidden' });
     }
+    const esCm = rol === 'cm';
     const parsed = BuscarSchema.safeParse(req.query);
     if (!parsed.success) return res.status(400).json({ error: 'busqueda_invalida', details: parsed.error.issues });
     const { q, offset, limite } = parsed.data;
     const qn = normalizar(q);
     const digitos = q.replace(/\D/g, '');
     const conLetras = /[a-záéíóúñü]/i.test(q);
+    // La CM no busca por deportista: no lee `children` ni `unregistered_athletes`.
+    const porDeportista = conLetras && !esCm;
     const patron = patronSinTildes(q);
 
     const { data: integ } = await supabase.from('school_whatsapp_integrations')
@@ -113,17 +121,17 @@ router.get('/:schoolId/buzon/buscar', requireAuth, async (req: AuthenticatedRequ
             .eq('school_id', schoolId).ilike('contact_wa_id', `%${digitos}%`).limit(TOPE_FUENTE) : vacio,
         // Texto de los mensajes. Por integración (la de ESTA escuela): el
         // conversation_id de otra escuela nunca aparece.
-        supabase.from('whatsapp_messages').select('conversation_id, text_body, created_at')
+        supabase.from('whatsapp_messages').select('conversation_id, direction, type, text_body, created_at')
             .eq('integration_id', (integ as any).id).ilike('text_body', patron)
             .order('created_at', { ascending: false }).limit(TOPE_FUENTE),
         // Y lo escrito tal cual: con frases cortas el patrón sin tildes trae
         // muchos parecidos y el tope podría dejar fuera la coincidencia exacta.
-        supabase.from('whatsapp_messages').select('conversation_id, text_body, created_at')
+        supabase.from('whatsapp_messages').select('conversation_id, direction, type, text_body, created_at')
             .eq('integration_id', (integ as any).id).ilike('text_body', `%${escaparLike(q)}%`)
             .order('created_at', { ascending: false }).limit(TOPE_FUENTE),
-        conLetras ? supabase.from('children').select('full_name, parent_id, parent_phone_temp')
+        porDeportista ? supabase.from('children').select('full_name, parent_id, parent_phone_temp')
             .eq('school_id', schoolId).ilike('full_name', patron).limit(50) : vacio,
-        conLetras ? supabase.from('unregistered_athletes').select('full_name, guardian_phone')
+        porDeportista ? supabase.from('unregistered_athletes').select('full_name, guardian_phone')
             .eq('school_id', schoolId).ilike('full_name', patron).limit(50) : vacio,
     ]);
     for (const r of [porNombre, porTelefono, porMensaje, porMensajeExacto]) {
@@ -140,6 +148,8 @@ router.get('/:schoolId/buzon/buscar', requireAuth, async (req: AuthenticatedRequ
     }
     for (const c of ((porTelefono as any).data ?? []) as any[]) anotar(c.id, { tipo: 'telefono', texto: null });
     for (const m of [...((porMensajeExacto as any).data ?? []), ...((porMensaje as any).data ?? [])] as any[]) {
+        // El pie de un comprobante («saldo sept $80.000») no se le muestra a la CM.
+        if (esCm && esComprobanteOculto(m)) continue;
         if (m.text_body && normalizar(m.text_body).includes(qn)) {
             anotar(m.conversation_id, { tipo: 'mensaje', texto: fragmento(m.text_body, q) });
         }
@@ -205,7 +215,7 @@ router.get('/:schoolId/buzon/buscar', requireAuth, async (req: AuthenticatedRequ
     filas.sort((a, b) => String(b.last_message_at ?? '').localeCompare(String(a.last_message_at ?? '')));
     const pagina = filas.slice(offset, offset + limite);
     const { filas: enriquecidas } = await enriquecerConversaciones(schoolId,
-        pagina.map((c) => ({ contact_kind: null, ...c })));
+        pagina.map((c) => ({ contact_kind: null, ...c })), { ocultarComprobantes: esCm });
 
     return res.json({
         q,
@@ -224,7 +234,8 @@ const BUCKET_COMPROBANTES = 'payment-receipts';
 router.get('/:schoolId/conversaciones/:conversationId/mensajes/:messageId/media', requireAuth,
     async (req: AuthenticatedRequest, res: Response) => {
         const { schoolId, conversationId, messageId } = req.params as Record<string, string>;
-        if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+        const rol = await rolDeComunicacion(req.user.id, schoolId);
+        if (!rol) {
             return res.status(403).json({ error: 'forbidden' });
         }
         const { data: conv } = await leerConMarca((cols) => supabase.from('whatsapp_conversations')
@@ -239,9 +250,13 @@ router.get('/:schoolId/conversaciones/:conversationId/mensajes/:messageId/media'
         }
 
         const { data: msg } = await supabase.from('whatsapp_messages')
-            .select('id, type, payload, wa_message_id, conversation_id')
+            .select('id, direction, type, payload, wa_message_id, conversation_id')
             .eq('id', messageId).eq('conversation_id', conversationId).maybeSingle();
         if (!msg) return res.status(404).json({ error: 'Mensaje no encontrado' });
+        // Community Manager: el comprobante lo revisa la escuela. Ni Storage ni Meta.
+        if (rol === 'cm' && esComprobanteOculto(msg as any)) {
+            return res.status(403).json({ error: 'comprobante_oculto', detalle: 'El comprobante lo revisa la escuela.' });
+        }
         const medio = medioDelMensaje((msg as any).type, (msg as any).payload);
         const mediaId = idDelMedio((msg as any).type, (msg as any).payload);
         if (!medio || !mediaId) return res.status(404).json({ error: 'sin_adjunto' });
@@ -314,7 +329,7 @@ async function contextoDeEnvio(schoolId: string, conversationId: string) {
 router.get('/:schoolId/conversaciones/:conversationId/plantillas', requireAuth,
     async (req: AuthenticatedRequest, res: Response) => {
         const { schoolId, conversationId } = req.params as Record<string, string>;
-        if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+        if (!(await puedeComunicar(req.user.id, schoolId))) {
             return res.status(403).json({ error: 'forbidden' });
         }
         const ctx = await contextoDeEnvio(schoolId, conversationId);
@@ -342,7 +357,7 @@ router.post('/:schoolId/conversaciones/:conversationId/plantilla', requireAuth,
     async (req: AuthenticatedRequest, res: Response) => {
         const { schoolId, conversationId } = req.params as Record<string, string>;
         const userId = req.user.id;
-        if (!(await administraEstaEscuela(userId, schoolId))) {
+        if (!(await puedeComunicar(userId, schoolId))) {
             return res.status(403).json({ error: 'forbidden' });
         }
         const parsed = EnvioPlantillaSchema.safeParse(req.body ?? {});
