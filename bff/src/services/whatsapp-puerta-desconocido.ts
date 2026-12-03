@@ -1619,6 +1619,9 @@ async function pedirFecha(ctx: CtxPuerta, ofertas: OfertasDePuerta, d: DatosPuer
 async function pasoFecha(ctx: CtxPuerta, ofertas: OfertasDePuerta, d: DatosPuerta, texto: string, botonId: string | null): Promise<boolean> {
     const oferta = ofertaElegida(ofertas, d);
     if (!oferta) return confirmarInscripcion(ctx, ofertas, d, null, null);
+    // (Monster 2026-12-03) Una convocatoria es a TODAS sus fechas: nunca se agenda una sola, ni en una conversación que
+    // ya tenía abierto el paso viejo de «elige la fecha».
+    if (oferta.tipo === 'convocatoria') return confirmarInscripcion(ctx, ofertas, d, oferta, null, null, { todas: true });
     let sesion = botonId?.startsWith('of_f_') ? oferta.sesiones.find((s) => `of_f_${s.id}` === botonId) : undefined;
     if (!sesion && botonId?.startsWith('of_f_')) {
         // Una fecha de otra oferta (o ya pasada): se busca entre todas las vigentes.

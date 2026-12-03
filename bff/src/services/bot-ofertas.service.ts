@@ -1501,7 +1501,9 @@ export function reglasDeOfertasParaIa(estado: EstadoOfertas): string[] {
         r.push('- Si preguntan por convocatorias, pruebas para entrar a un equipo, inscripciones o algo de <ofertas_vigentes>, '
             + 'contesta SOLO con esas fechas, horas y lugares, filtrando por lo que pidan (femenino/masculino, año de nacimiento, sede, '
             + 'equipo). Nunca inventes fechas ni des sesiones que no estén ahí. Para inscribirse, di exactamente lo de «Cómo inscribirse». '
-            + 'A quien pregunte por una convocatoria NO le ofrezcas clase de prueba.');
+            + 'A quien pregunte por una convocatoria NO le ofrezcas clase de prueba. '
+            + 'La inscripción a una convocatoria es SIEMPRE a TODAS sus fechas: nunca dejes que elijan, agenden ni «aparten» una sola fecha; '
+            + 'si preguntan si pueden ir solo un día, dile que los deportistas inscritos deben asistir a todas las fechas.');
         if (estado.preguntasOfertas) {
             r.push('- Antes de dar fechas de una oferta, si aún no sabes su año de nacimiento, su trayectoria (clubes, torneos) y si es '
                 + 'femenino o masculino, pídeselos con las preguntas de la escuela (<preguntas_de_la_escuela>). Con esos datos, dale SOLO '
