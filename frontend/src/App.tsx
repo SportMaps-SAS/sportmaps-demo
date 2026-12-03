@@ -971,8 +971,9 @@ const App = () => (
                           </ModuleGate>
                         </ProtectedRoute>
                       } />
+                      {/* La community manager entra (solo ve las pestañas de Comunicación; el BFF es el gate real). */}
                       <Route path="whatsapp" element={
-                        <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin']}>
+                        <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'community_manager']}>
                           <ModuleGate moduleKey="comunicacion_whatsapp">
                             <WhatsAppPage />
                           </ModuleGate>

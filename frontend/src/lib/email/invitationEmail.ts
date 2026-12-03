@@ -16,6 +16,7 @@
 const STAFF_ROLE_LABELS: Record<string, string> = {
   school_admin: 'Administrador de sede',
   reporter: 'Súper Usuario',
+  community_manager: 'Community manager',
 };
 
 export interface InvitationEmailPayload {
@@ -53,6 +54,7 @@ export function invitationEmailPayload(params: {
 
     case 'school_admin':
     case 'reporter':
+    case 'community_manager':
       return {
         type: 'staff_invitation',
         to,

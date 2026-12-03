@@ -56,6 +56,7 @@ import { useIsMobile } from '@/hooks/use-mobile';
 import { useAltoDisponible } from '@/hooks/useAltoDisponible';
 import { useOcultarFabSoporte } from '@/lib/supportFab';
 import { AdjuntoDelMensaje, type MedioDelMensaje } from './AdjuntoDelMensaje';
+import { TEXTO_COMPROBANTE_OCULTO } from '@/lib/communityManager';
 import { EnviarPlantilla } from './EnviarPlantilla';
 import { TipoDeContactoDialog } from './TipoDeContactoDialog';
 import { AgendarClasePruebaDialog } from './AgendarClasePruebaDialog';
@@ -71,6 +72,8 @@ import {
 interface UltimoMensaje {
     direction: string; text_body: string | null; type: string;
     created_at: string; ai_generated: boolean | null;
+    /** Community manager: es un comprobante y no se le muestra (ni imagen ni monto). */
+    comprobante_oculto?: boolean;
 }
 export interface Conversacion {
     id: string;
@@ -237,6 +240,11 @@ interface Mensaje {
     error_detail: string | null;
     /** Adjunto (foto, audio, documento…). Ausente en backends viejos. */
     media?: MedioDelMensaje | null;
+    /**
+     * Community manager: el BFF marca los comprobantes de pago así y los manda
+     * sin imagen ni datos de pago. Se muestran como «📎 Comprobante (lo revisa la escuela)».
+     */
+    comprobante_oculto?: boolean;
 }
 interface Borrador {
     id: string; proposed_text: string; edited_text: string | null;
@@ -353,7 +361,7 @@ export const tipoLegible = (t: string) => TIPO_LEGIBLE[t] ?? 'Mensaje';
 function resumenUltimo(c: Conversacion): string {
     const u = c.ultimo_mensaje;
     if (!u) return '(sin mensajes)';
-    const cuerpo = u.text_body ?? tipoLegible(u.type);
+    const cuerpo = u.comprobante_oculto ? TEXTO_COMPROBANTE_OCULTO : (u.text_body ?? tipoLegible(u.type));
     if (u.direction !== 'outbound') return cuerpo;
     return `${u.ai_generated ? 'Mapi' : 'Escuela'}: ${cuerpo}`;
 }
@@ -382,7 +390,16 @@ function useDebounced<T>(valor: T, ms: number): T {
 
 interface RespuestaBusqueda { total: number; hay_mas: boolean; conversaciones: Conversacion[] }
 
-export function Conversaciones({ schoolId, conversacionInicial }: { schoolId: string; conversacionInicial?: string | null }) {
+export function Conversaciones({ schoolId, conversacionInicial, soloComunicacion = false }: {
+    schoolId: string;
+    conversacionInicial?: string | null;
+    /**
+     * Community manager (spec community-manager §2.1): lee y responde, pero sin
+     * nada de comprobantes ni pagos y sin agendar clases de cortesía (D-CM5).
+     * Ocultar no es seguridad: el BFF ya le manda los comprobantes ocultos.
+     */
+    soloComunicacion?: boolean;
+}) {
     const { toast } = useToast();
     const esCelular = useIsMobile();
     const [lista, setLista] = useState<Conversacion[]>([]);
@@ -1094,11 +1111,13 @@ export function Conversaciones({ schoolId, conversacionInicial }: { schoolId: st
                                     onClick={() => setTipoDialogo({ c: abierta, tipo: tipoActual(abierta) })}>
                                 <Tags className="h-3.5 w-3.5 mr-1" /> Tipo de contacto
                             </Button>
-                            <Button variant="outline" size="sm" disabled={accionando}
-                                    title="Asignarle un cupo de clase de prueba a este contacto"
-                                    onClick={() => setAgendando(abierta)}>
-                                <CalendarPlus className="h-3.5 w-3.5 mr-1" /> Agendar
-                            </Button>
+                            {!soloComunicacion && (
+                                <Button variant="outline" size="sm" disabled={accionando}
+                                        title="Asignarle un cupo de clase de prueba a este contacto"
+                                        onClick={() => setAgendando(abierta)}>
+                                    <CalendarPlus className="h-3.5 w-3.5 mr-1" /> Agendar
+                                </Button>
+                            )}
                             <Button variant="outline" size="sm" disabled={accionando || abierta.status === 'closed'}
                                     onClick={() => void cerrar()}>
                                 {accionando
@@ -1118,14 +1137,16 @@ export function Conversaciones({ schoolId, conversacionInicial }: { schoolId: st
                 )}
                 {esMarcaNoFamilia(abierta.contact_kind) && abierta.tambien_familia && (
                     <p className="text-xs text-muted-foreground">
-                        También es familia: sus comprobantes de pago se aplican sin escribirle; Mapi no le contesta.
+                        {soloComunicacion
+                            ? 'También es familia; Mapi no le contesta.'
+                            : 'También es familia: sus comprobantes de pago se aplican sin escribirle; Mapi no le contesta.'}
                     </p>
                 )}
                 {abierta.toma && (
                     <p className="text-xs text-blue-700 dark:text-blue-400 flex items-center gap-1">
                         <Hand className="h-3 w-3 shrink-0" />
                         {textoDeToma(abierta.toma)}. Mapi no le escribe nada automático
-                        (los comprobantes se aplican igual, sin avisarle).
+                        {soloComunicacion ? '.' : ' (los comprobantes se aplican igual, sin avisarle).'}
                     </p>
                 )}
             </div>
@@ -1142,7 +1163,9 @@ export function Conversaciones({ schoolId, conversacionInicial }: { schoolId: st
                 {mensajes.map((m) => {
                     const qn = quien(m, abierta.contact_kind);
                     const mio = m.direction === 'outbound';
-                    const medio = m.media ?? null;
+                    // Comprobante oculto (community manager): sin imagen, sin texto, sin monto.
+                    const oculto = m.comprobante_oculto === true;
+                    const medio = oculto ? null : (m.media ?? null);
                     return (
                         <div key={m.id} className={`flex ${mio ? 'justify-end' : 'justify-start'}`}>
                             <div className={`max-w-[85%] rounded-lg px-3 py-2 space-y-1.5 ${mio ? 'bg-primary/10' : 'bg-muted'}`}>
@@ -1153,7 +1176,11 @@ export function Conversaciones({ schoolId, conversacionInicial }: { schoolId: st
                                 {medio && (
                                     <AdjuntoDelMensaje schoolId={schoolId} conversacionId={abierta.id} mensajeId={m.id} medio={medio} />
                                 )}
-                                {m.text_body ? (
+                                {oculto ? (
+                                    <p className="text-sm italic text-muted-foreground" data-testid="comprobante-oculto">
+                                        {TEXTO_COMPROBANTE_OCULTO}
+                                    </p>
+                                ) : m.text_body ? (
                                     <p className="text-sm whitespace-pre-wrap break-words">
                                         {medio?.tipo === 'audio' && (
                                             <span className="block text-xs text-muted-foreground">Transcripción:</span>

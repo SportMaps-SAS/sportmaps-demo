@@ -46,7 +46,7 @@ Dos piezas:
 | WhatsApp › Horarios del bot | ✅ | |
 | Ofertas del bot / convocatorias / bloqueos (panel futuro) | ✅ edita | Abrir escritura de `bot_ofertas*` al CM |
 | Anuncios a familias (`/announcements`) | ✅ publica | |
-| Plantillas de Mensajes (`/message-templates`) | ✅ | |
+| Plantillas de Mensajes (`/message-templates`) | ❌ | son las plantillas de los recordatorios de PAGO (`payment_message_templates`), van con Recordatorios |
 | WhatsApp › Bandeja de comprobantes | ❌ | plata |
 | WhatsApp › Precios del bot | ❌ (ver D-CM2) | son valores de cobro |
 | WhatsApp › Seguimiento / Clases de cortesía | ❌ (ver D-CM5) | estados de pago y datos de menores |
@@ -70,12 +70,15 @@ Dos piezas:
    `school_id = ANY ((SELECT public.comms_school_ids())::uuid[])`.
 5. Policies **adicionales** (permisivas, se suman) de las tablas de comunicación con `comms_school_ids()`:
    `bot_ofertas`, `bot_oferta_sesiones`, `bot_oferta_bloqueos`, `bot_ofertas_ajustes`, tablas de campañas,
-   plantillas, `whatsapp_anuncio_*`, `announcements`, `message_templates` — FOR SELECT/INSERT/UPDATE/DELETE
+   `whatsapp_anuncio_*`, `announcements` (INSERT), `school_settings` (SELECT) — FOR SELECT/INSERT/UPDATE/DELETE
    separadas, con `WITH CHECK` (I3). Nada con `FOR ALL`.
 6. `user_school_ids()`: el CM **es** miembro → lee lo que lee cualquier miembro. Antes de aplicar, listar
    las tablas sensibles cuya lectura usa `user_school_ids()` (children, school_athletes, payments,
    medical…) y decidir: sacar al CM de `user_school_ids()` también (recomendado, como el contador no lo
    está) o cerrarlas una por una.
+6b. RPC que solo dejaban pasar a admin y la CM necesita (hallado al construir el BFF): `wa_campana_aprobar`
+   (la CM aprueba si `campanas_cm_requiere_aprobacion` = false) y `wa_embudo_anuncios` (la CM entra; la RPC
+   misma devuelve `monto` NULL y `pagos_por_motivo` sin montos: D-CM4 vale aunque llame la RPC directo).
 7. Prueba de radio: `set local role authenticated` + claims de un CM de prueba →
    `select count(*)` de `payments`, `children`, `school_athletes`, `expenses`, `electronic_invoices`,
    `athlete_medical*` = 0; las de comunicación > 0. Y otra escuela = 0.
@@ -96,7 +99,7 @@ Dos piezas:
 ### 2.4 Frontend
 
 - `navigation.ts`: árbol propio `community_manager` con un solo grupo «Comunicación» (WhatsApp, Anuncios a
-  familias, Plantillas de Mensajes, Métricas de Meta). Entrada al iniciar sesión: `/whatsapp`.
+  familias; «Métricas de Meta» es una pestaña dentro de WhatsApp). Entrada al iniciar sesión: `/whatsapp`.
 - `WhatsAppPage`: pestañas visibles según rol (tabla 2.1). Ocultar no es seguridad: el BFF ya responde 403.
 - `ProtectedRoute` / `roleContexts`: el CM no entra a rutas de escuela fuera de su lista.
 
@@ -170,7 +173,14 @@ Si la revisión se demora: la Fase 1 del plan de anuncios (gasto por CSV) sigue 
 | **D — Abrir a todas las escuelas** | App Review aprobada, guía de 1 página para el CM, checklist de onboarding | Meta |
 | (después) | API de Conversiones (devolver «inscrito/pagó» a Meta) — Fase 3 del plan de anuncios | D, consentimiento |
 
-## 5. Decisiones abiertas
+## 5. Decisiones
+
+**Resueltas 2026-12-02 por Brayan: «dale con las propuestas»** → D-CM2 no ve precios · D-CM3 envía sola,
+con interruptor por escuela para exigir aprobación de admin · D-CM4 conteos, sin montos recaudados ·
+D-CM5 Seguimiento y Cortesías fuera, se corrige el manual · D-CM6 conecta Meta solo un admin · D-CM7
+primero Instagram + anuncios, la Página de Facebook después.
+
+Texto original de cada una:
 
 - ~~**D-CM1.** Correo exacto de Luisa.~~ Resuelta 2026-12-02: `luisafer.albarracin@gmail.com`.
 - **D-CM2.** Precios del bot: propuesta **no lo ve** (son valores de cobro). ¿O solo lectura?
@@ -189,3 +199,27 @@ Si la revisión se demora: la Fase 1 del plan de anuncios (gasto por CSV) sigue 
 - Quitar «marcas el estado en Deportistas › Convocatorias».
 - Nota interna: «como staff» **no funciona** (403 en WhatsApp); hoy solo admin, que ve todo. Reemplazar por
   «rol Community Manager (en construcción)».
+
+## 7. Estado de construcción (2026-12-02, rama `wt-community-manager`)
+
+| Pieza | Estado |
+|---|---|
+| Migraciones `20261202195101` (enum), `20261202195104` (rol + RPC), `20261202195609` (Meta) | escritas, gate en verde, **sin aplicar** |
+| BFF rol CM (`rolDeComunicacion` / `puedeComunicar`, buzón sin comprobantes, D-CM3) | hecho, tsc + 315 pruebas |
+| Frontend rol CM (menú, rutas, pestañas, invitación, interruptor, anuncios) | hecho, tsc + 138 pruebas |
+| BFF Meta (`/api/v1/meta`, `meta-graph.service`, `meta-sync.service`, job 4:30 Bogotá) | hecho, tsc + 267 pruebas, con Meta simulado |
+| Frontend pestaña «Métricas de Meta» (dentro de WhatsApp; exige canal de WhatsApp conectado) | hecho, tsc + 103 pruebas |
+| Verificación del worktree completo | tsc BFF y frontend 0 · eslint 0 errores · BFF 11.623 pruebas en verde · migrations:check en verde |
+
+**Variables del BFF (Render):** `META_APP_ID`, `META_APP_SECRET` (obligatorias; el secreto también firma el
+`state` y el `appsecret_proof`), `META_LOGIN_CONFIG_ID` (opcional, configuración de Facebook Login for Business),
+`META_OAUTH_REDIRECT_URI` (opcional; por defecto `${BFF_PUBLIC_URL}/api/v1/meta/oauth/callback`),
+`META_GRAPH_VERSION` (opcional; por defecto la de WhatsApp), `DISABLE_META_SYNC`, `META_SYNC_FUERA_DE_PROD`.
+Reutiliza `WHATSAPP_TOKEN_ENC_KEY` y `FRONTEND_URL`. El job corre solo donde corren los crons y con
+`NODE_ENV=production`.
+
+**Pendiente de Meta:**
+- Al desconectar no se revoca el permiso en Meta (`DELETE /me/permissions`); solo se borra el token.
+- El sync todavía no alimenta `whatsapp_anuncio_catalogo` (esa tabla es de la Fase 1 del plan de anuncios y no existe).
+- No hay RPC `meta_metricas_panel`: el BFF lee las tablas con service_role detrás de `puedeComunicar`.
+- El alcance agregado suma alcances diarios: no deduplica personas entre días.

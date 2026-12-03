@@ -37,6 +37,7 @@ import { useRolActivo } from '@/hooks/useRolActivo';
 import { resolveOnboardingGateStatus } from '@/lib/onboardingGate';
 import { shouldShowSchoolChecklist } from '@/lib/onboarding/schoolOnboardingRules';
 import { JoinSchoolCodeBanner } from '@/components/school-join/JoinSchoolCodeBanner';
+import { INICIO_COMMUNITY_MANAGER, ROL_COMMUNITY_MANAGER } from '@/lib/communityManager';
 
 /**
  * Dueño de espacios (facility_manager, escuela school_type 'venue'): su Inicio
@@ -54,6 +55,10 @@ export default function DashboardPage() {
   // Organizador: su inicio es el motor de torneos (el «Panel de Organizador» eran tarjetas fijas en 0).
   if ((profile?.role as string | undefined) === 'organizer') {
     return <Navigate to="/school/tournaments" replace />;
+  }
+  // Community manager: no tiene panel de escuela (cobros, alumnos); su inicio es WhatsApp.
+  if (profile?.role === ROL_COMMUNITY_MANAGER) {
+    return <Navigate to={INICIO_COMMUNITY_MANAGER} replace />;
   }
   return <SchoolRoleDashboardPage />;
 }

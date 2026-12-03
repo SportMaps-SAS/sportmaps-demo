@@ -40,7 +40,12 @@ declare global {
             | 'facility_manager'
             // Contabilidad v2 F0: contador de la escuela (solo lectura financiera).
             // No entra a /reports en F0 (decisión U2): no está en ningún requireRole.
-            | 'accountant';
+            | 'accountant'
+            // Community Manager (spec community-manager-y-metricas-meta §2): SOLO
+            // comunicación. A propósito NO está en ningún requireRole ni en las
+            // listas de finanzas/cobros/deportistas: entra a WhatsApp por el gate
+            // `puedeComunicar` (whatsapp-admin.routes), que mira la membresía.
+            | 'community_manager';
             log: import('pino').Logger;
             id: string;
         }

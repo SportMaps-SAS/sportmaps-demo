@@ -445,6 +445,25 @@ export function useDashboardConfig(
           onboardingSteps: onboardingConfigs.organizer
         };
 
+      // Community manager: solo Comunicación. DashboardPage la manda a /whatsapp;
+      // esto es el respaldo si alguna pantalla pinta su panel.
+      case 'community_manager':
+        return {
+          role: 'community_manager' as UserRole,
+          title: 'Comunicación',
+          description: 'WhatsApp, campañas y anuncios de la escuela',
+          stats: [
+            { title: 'WhatsApp', value: '→', description: 'Conversaciones y campañas', icon: Bell },
+            { title: 'Notificaciones', value: stats.unreadNotifications, description: 'Sin leer', icon: Bell },
+          ],
+          activities: [],
+          quickActions: [
+            { label: 'WhatsApp', icon: Bell, href: '/whatsapp', variant: 'default' },
+            { label: 'Anuncios', icon: Bell, href: '/announcements', variant: 'outline' },
+          ],
+          onboardingSteps: []
+        };
+
       case 'accountant':
         return {
           role: 'accountant' as UserRole,

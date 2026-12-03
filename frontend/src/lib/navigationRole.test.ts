@@ -28,6 +28,10 @@ describe('roleForNavigation', () => {
     expect(roleForNavigation('athlete', 'coach')).toBe('coach');
     expect(roleForNavigation('athlete', 'school_admin')).toBe('school_admin');
   });
+  it('la community manager ve su menú (membresía community_manager), no el de la escuela', () => {
+    expect(roleForNavigation('community_manager', 'community_manager')).toBe('community_manager');
+    expect(roleForNavigation('athlete', 'community_manager')).toBe('community_manager');
+  });
   it('sin membresía vale el rol del perfil', () => {
     expect(roleForNavigation('parent', null)).toBe('parent');
     expect(roleForNavigation(undefined, undefined)).toBeUndefined();

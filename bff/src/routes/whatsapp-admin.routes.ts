@@ -9,6 +9,14 @@
  *   PATCH /api/v1/whatsapp/:schoolId/conversaciones/:id/tipo   → marcar/desmarcar personal
  *   POST  /api/v1/whatsapp/:schoolId/conversaciones/:id/cerrar → dar por atendida
  *
+ * Dos gates (rol Community Manager, docs/specs/community-manager-y-metricas-meta.md):
+ *   · `puedeComunicar` (admin o CM): GET /, PATCH /settings (la CM solo
+ *     `business_hours`), eventos, plantillas y catálogo, conversaciones
+ *     (listar, leer, cerrar, responder, tomar, soltar) y borradores. A la CM el
+ *     GET / le llega sin consumo ni bandeja, y el buzón sin comprobantes.
+ *   · `administraEstaEscuela` (solo admin): bandeja y notas de comprobantes,
+ *     ponerse al día, tipo de contacto (cierra filas de la bandeja), conectar.
+ *
  * Sobre la autorización: NO se reusa el `isSchoolAuthorized` que hay en
  * payment-providers.routes y reconciliation.routes. Ese termina en
  *
@@ -69,7 +77,23 @@ function inicioDelMesBogota(): string {
     return new Date(Date.UTC(bogota.getFullYear(), bogota.getMonth(), 1, 5, 0, 0)).toISOString();
 }
 
-export async function administraEstaEscuela(userId: string, schoolId: string): Promise<boolean> {
+/**
+ * Quién maneja la COMUNICACIÓN de esta escuela (rol Community Manager, spec
+ * docs/specs/community-manager-y-metricas-meta.md §2.3):
+ *   'admin' → lo que pasa `administraEstaEscuela` (plataforma, dueño por
+ *             schools.owner_id, miembro activo owner/admin/school_admin).
+ *   'cm'    → miembro activo con rol `community_manager`: buzón, plantillas,
+ *             campañas, anuncios, métricas y horarios del bot. NADA de
+ *             comprobantes, precios, seguimiento, cortesías, costos ni
+ *             configuración del canal (esas rutas siguen en `administraEstaEscuela`).
+ *   null    → nadie más (coach, padre, atleta, contador, otra escuela).
+ *
+ * Mismas tres consultas en paralelo que antes: es el gate de cada endpoint y
+ * cada viaje a esta Supabase ronda el medio segundo.
+ */
+export type RolDeComunicacion = 'admin' | 'cm';
+
+export async function rolDeComunicacion(userId: string, schoolId: string): Promise<RolDeComunicacion | null> {
     // Las tres preguntas van EN PARALELO. Encadenadas costaban ~1,6 s, y como
     // este chequeo corre en cada endpoint, la pantalla gastaba unos 6 segundos
     // verificando cuatro veces lo mismo. Cada consulta contra esta Supabase
@@ -84,11 +108,75 @@ export async function administraEstaEscuela(userId: string, schoolId: string): P
             .eq('school_id', schoolId).eq('profile_id', userId).maybeSingle(),
     ]);
 
-    if ((plataforma.data ?? []).length > 0) return true;
-    if (escuela.data?.owner_id === userId) return true;
+    if ((plataforma.data ?? []).length > 0) return 'admin';
+    if (escuela.data?.owner_id === userId) return 'admin';
 
-    return miembro.data?.status === 'active'
-        && ['owner', 'admin', 'school_admin'].includes(String(miembro.data?.role));
+    if (miembro.data?.status !== 'active') return null;
+    const rol = String(miembro.data?.role);
+    if (['owner', 'admin', 'school_admin'].includes(rol)) return 'admin';
+    if (rol === 'community_manager') return 'cm';
+    return null;
+}
+
+/** Administración REAL de esa escuela (plata, configuración, comprobantes). La CM NO pasa. */
+export async function administraEstaEscuela(userId: string, schoolId: string): Promise<boolean> {
+    return (await rolDeComunicacion(userId, schoolId)) === 'admin';
+}
+
+/** Administración o Community Manager de esa escuela: las rutas de comunicación. */
+export async function puedeComunicar(userId: string, schoolId: string): Promise<boolean> {
+    return (await rolDeComunicacion(userId, schoolId)) !== null;
+}
+
+/** Texto con el que la CM ve un comprobante en el buzón (sin imagen, pie ni monto). */
+export const TEXTO_COMPROBANTE_OCULTO = '📎 Comprobante (lo revisa la escuela)';
+
+/**
+ * ¿Este mensaje es un comprobante que la CM no debe ver? Todo adjunto ENTRANTE
+ * de foto o documento: el webhook encola cada uno como posible comprobante
+ * («un adjunto es, casi siempre, un comprobante», whatsapp.ts) y los soportes
+ * de ficha (documentos de menores) entran por el mismo tipo. Pura.
+ */
+export function esComprobanteOculto(m: { direction?: string | null; type?: string | null } | null | undefined): boolean {
+    return !!m && m.direction === 'inbound' && (m.type === 'image' || m.type === 'document');
+}
+
+/**
+ * El mensaje como lo ve la CM: si es comprobante, sin texto/pie, sin adjunto
+ * (`media: null`) y con `comprobante_oculto: true`. Los demás, tal cual. Pura.
+ */
+export function mensajeParaCm<T extends Record<string, any>>(m: T): T {
+    if (!esComprobanteOculto(m)) return m;
+    return {
+        ...m,
+        text_body: TEXTO_COMPROBANTE_OCULTO,
+        ...('media' in m ? { media: null } : {}),
+        ...('payload' in m ? { payload: null } : {}),
+        comprobante_oculto: true,
+    };
+}
+
+/**
+ * ¿Esta escuela exige que un admin apruebe las campañas que arma la CM?
+ * (D-CM3, `whatsapp_settings.campanas_cm_requiere_aprobacion`, migración
+ * 20261202195104). Sin la columna o sin canal: false (su default). `null` si la
+ * lectura falló por otra cosa: quien llama no debe adivinar.
+ */
+export async function campanasCmRequiereAprobacion(schoolId: string): Promise<boolean | null> {
+    const { data: integ, error: e1 } = await supabase.from('school_whatsapp_integrations')
+        .select('id').eq('school_id', schoolId).maybeSingle();
+    if (e1) return null;
+    if (!integ) return false;
+    return flagCmDe((integ as any).id);
+}
+
+/** El interruptor por integración. false sin columna o sin fila; null ante otro error. */
+async function flagCmDe(integrationId: string): Promise<boolean | null> {
+    const { data, error } = await supabase.from('whatsapp_settings')
+        .select('campanas_cm_requiere_aprobacion')
+        .eq('integration_id', integrationId).maybeSingle();
+    if (error) return esColumnaInexistente(error) ? false : null;
+    return (data as any)?.campanas_cm_requiere_aprobacion === true;
 }
 
 /**
@@ -134,7 +222,8 @@ async function integracionDe(schoolId: string) {
 // ── GET / — el estado completo del canal ────────────────────────────────────
 router.get('/:schoolId', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId } = req.params as { schoolId: string };
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    const rol = await rolDeComunicacion(req.user.id, schoolId);
+    if (!rol) {
         return res.status(403).json({ error: 'forbidden' });
     }
 
@@ -142,13 +231,42 @@ router.get('/:schoolId', requireAuth, async (req: AuthenticatedRequest, res: Res
     if (!integracion) {
         // La escuela no tiene el canal conectado. No es un error: es el estado
         // normal antes del Embedded Signup.
-        return res.json({ conectado: false, integracion: null, ajustes: null, consumo: null });
+        return res.json({ conectado: false, integracion: null, ajustes: null, consumo: null, rol_comunicacion: rol });
+    }
+
+    // Community Manager: el estado del canal, los ajustes (horarios) y los avisos
+    // de Meta. SIN consumo (mensajes facturables = plata de la escuela) ni bandeja
+    // de comprobantes: no se leen siquiera.
+    if (rol === 'cm') {
+        const [ajustesR, flagCm, eventosR] = await Promise.all([
+            ajustesDe(integracion.id),
+            flagCmDe(integracion.id),
+            supabase.from('whatsapp_account_events')
+                .select('id, field, template_name, estado_previo, nuevo_estado, motivo, visto_at, created_at')
+                .eq('school_id', schoolId)
+                .order('created_at', { ascending: false }).limit(50),
+        ]);
+        return res.json({
+            conectado: true,
+            integracion,
+            rol_comunicacion: rol,
+            ajustes: {
+                ...((ajustesR.data as any) ?? { mode: 'assisted', ai_enabled: false, business_hours: null, welcome_message: null,
+                                                responder_desconocidos: false, responder_prospectos: true }),
+                campanas_cm_requiere_aprobacion: flagCm === true,
+            },
+            borradores_huerfanos: { conversaciones: 0, borradores: 0 },
+            consumo: null,
+            bandeja: [],
+            bandeja_resumen: null,
+            eventos: eventosR.data ?? [],
+        });
     }
 
     // Todo lo que sale de la base, en un solo viaje de ida. La bandeja y los
     // eventos venian en endpoints aparte: eran dos verificaciones de permisos
     // mas y dos round-trips mas, para datos chicos de la misma consulta.
-    const [ajustesR, consumoR, bandejaR, eventosR] = await Promise.all([
+    const [ajustesR, consumoR, bandejaR, eventosR, flagCm] = await Promise.all([
         ajustesDe(integracion.id),
         // OJO: aca NO va `wa_consumo_del_mes`. Ese RPC lleva su propio candado
         // (`is_school_admin`) pensado para que el navegador lo llame directo. El
@@ -167,6 +285,9 @@ router.get('/:schoolId', requireAuth, async (req: AuthenticatedRequest, res: Res
             .select('id, field, template_name, estado_previo, nuevo_estado, motivo, visto_at, created_at')
             .eq('school_id', schoolId)
             .order('created_at', { ascending: false }).limit(50),
+        // D-CM3: en su propia consulta para no sumarle otro escalón de
+        // reintentos a `ajustesDe` (la columna puede no existir todavía).
+        flagCmDe(integracion.id),
     ]);
     const ajustes = ajustesR.data;
     // El barrido corre también acá (no solo al abrir la pestaña): si no, el
@@ -215,8 +336,12 @@ router.get('/:schoolId', requireAuth, async (req: AuthenticatedRequest, res: Res
         //
         // Sin fila de ajustes el asistente está APAGADO: así lo trata
         // whatsapp-atencion.service. La pantalla tiene que decir lo mismo que hace.
-        ajustes: ajustes ?? { mode: 'assisted', ai_enabled: false, business_hours: null, welcome_message: null,
-                              responder_desconocidos: false, responder_prospectos: true },
+        ajustes: {
+            ...((ajustes as any) ?? { mode: 'assisted', ai_enabled: false, business_hours: null, welcome_message: null,
+                                      responder_desconocidos: false, responder_prospectos: true }),
+            campanas_cm_requiere_aprobacion: flagCm === true,
+        },
+        rol_comunicacion: rol,
         borradores_huerfanos: borradoresHuerfanos,
         consumo: {
             ...(consumo as object ?? {}),
@@ -252,17 +377,31 @@ const AjustesSchema = z.object({
         // Claves '0'..'6' como Date.getDay(): 0 = domingo.
         dias: z.record(z.string().regex(/^[0-6]$/), z.tuple([HoraHHMM, HoraHHMM])),
     }).nullable().optional(),
+    // D-CM3 (migración 20261202195104): las campañas que arma la Community
+    // Manager las aprueba un admin. Solo un admin lo cambia.
+    campanas_cm_requiere_aprobacion: z.boolean().optional(),
 }).refine((v) => Object.keys(v).length > 0, { message: 'nada que cambiar' });
+
+/** Lo único de los ajustes del canal que la Community Manager puede cambiar: los horarios del bot. */
+export const AJUSTES_QUE_CAMBIA_LA_CM = ['business_hours'] as const;
 
 router.patch('/:schoolId/settings', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId } = req.params as { schoolId: string };
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    const rol = await rolDeComunicacion(req.user.id, schoolId);
+    if (!rol) {
         return res.status(403).json({ error: 'forbidden' });
     }
 
     const parsed = AjustesSchema.safeParse(req.body);
     if (!parsed.success) {
         return res.status(400).json({ error: 'datos_invalidos', details: parsed.error.issues });
+    }
+    if (rol === 'cm') {
+        const ajenos = Object.keys(parsed.data).filter((k) => !(AJUSTES_QUE_CAMBIA_LA_CM as readonly string[]).includes(k));
+        if (ajenos.length) {
+            return res.status(403).json({ error: 'solo_admin', code: 'solo_admin', campos: ajenos,
+                detalle: 'Solo un administrador de la escuela cambia esto. Tú puedes ajustar los horarios del bot.' });
+        }
     }
 
     // El horario se valida de verdad: una franja que cierra antes de abrir dejaría
@@ -282,20 +421,51 @@ router.patch('/:schoolId/settings', requireAuth, async (req: AuthenticatedReques
     const integracion = await integracionDe(schoolId);
     if (!integracion) return res.status(404).json({ error: 'sin_integracion' });
 
+    // D-CM3 va PRIMERO y en su propia escritura: sin la migración 20261202195104
+    // la columna no existe y se responde 409 antes de tocar lo demás.
+    const { campanas_cm_requiere_aprobacion: flagPedido, ...datos } = parsed.data;
+    let flagCm: boolean | null = null;
+    if (flagPedido !== undefined) {
+        const f = await supabase.from('whatsapp_settings')
+            .upsert({ integration_id: integracion.id, campanas_cm_requiere_aprobacion: flagPedido,
+                      updated_at: new Date().toISOString() }, { onConflict: 'integration_id' })
+            .select('campanas_cm_requiere_aprobacion')
+            .single();
+        if (f.error) {
+            if (esColumnaInexistente(f.error)) {
+                return res.status(409).json({ error: 'campanas_cm_requiere_aprobacion_no_disponible',
+                    detalle: 'Falta aplicar la migración 20261202195104 (rol Community Manager): '
+                           + 'todavía no se puede exigir aprobación de las campañas de la Community Manager.' });
+            }
+            return res.status(500).json({ error: f.error.message });
+        }
+        flagCm = (f.data as any)?.campanas_cm_requiere_aprobacion === true;
+        req.log?.info({ schoolId, campanas_cm_requiere_aprobacion: flagCm, por: req.user.id },
+            '[wa-admin] aprobación de campañas de la CM');
+    }
+    if (flagCm === null) flagCm = (await flagCmDe(integracion.id)) === true;
+
+    // Solo se pidió el interruptor: se devuelven los ajustes como están.
+    if (!Object.keys(datos).length) {
+        const { data: actuales } = await ajustesDe(integracion.id);
+        return res.json({ ...((actuales as any) ?? {}), campanas_cm_requiere_aprobacion: flagCm,
+                          borradores_huerfanos: { conversaciones: 0, borradores: 0 } });
+    }
+
     // Sin la migración 20261006110920 no hay `responder_prospectos`: si la
     // escuela pidió cambiarlo se le dice claro; si no, se sigue como antes.
     const conProspectos = await supabase
         .from('whatsapp_settings')
-        .upsert({ integration_id: integracion.id, ...parsed.data, updated_at: new Date().toISOString() },
+        .upsert({ integration_id: integracion.id, ...datos, updated_at: new Date().toISOString() },
             { onConflict: 'integration_id' })
         .select('mode, ai_enabled, business_hours, welcome_message, responder_desconocidos, responder_prospectos')
         .single();
     if (conProspectos.error && esColumnaInexistente(conProspectos.error)
-        && parsed.data.responder_prospectos !== undefined) {
+        && datos.responder_prospectos !== undefined) {
         return res.status(409).json({ error: 'responder_prospectos_no_disponible',
             detalle: 'Falta aplicar la migración 20261006110920 (responder_prospectos).' });
     }
-    const { responder_prospectos: _rp, ...sinProspectos } = parsed.data;
+    const { responder_prospectos: _rp, ...sinProspectos } = datos;
     const conColumna = !conProspectos.error ? conProspectos : await supabase
         .from('whatsapp_settings')
         .upsert({ integration_id: integracion.id, ...sinProspectos, updated_at: new Date().toISOString() },
@@ -339,7 +509,7 @@ router.patch('/:schoolId/settings', requireAuth, async (req: AuthenticatedReques
     const borradoresHuerfanos = (data as any)?.mode === 'auto'
         ? await contarBorradoresHuerfanos(integracion as any)
         : { conversaciones: 0, borradores: 0 };
-    return res.json({ ...data, borradores_huerfanos: borradoresHuerfanos });
+    return res.json({ ...data, campanas_cm_requiere_aprobacion: flagCm, borradores_huerfanos: borradoresHuerfanos });
 });
 
 /**
@@ -880,7 +1050,7 @@ router.post('/:schoolId/bandeja/cerrar-lote', requireAuth, async (req: Authentic
 // ── GET /eventos — lo que avisa Meta ────────────────────────────────────────
 router.get('/:schoolId/eventos', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId } = req.params as { schoolId: string };
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    if (!(await puedeComunicar(req.user.id, schoolId))) {
         return res.status(403).json({ error: 'forbidden' });
     }
 
@@ -910,7 +1080,7 @@ function tokenDe(integracion: { access_token_encrypted: string | null }): string
 
 router.get('/:schoolId/plantillas', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId } = req.params as { schoolId: string };
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    if (!(await puedeComunicar(req.user.id, schoolId))) {
         return res.status(403).json({ error: 'forbidden' });
     }
 
@@ -968,7 +1138,7 @@ export function cuerpoDePlantilla(p: z.infer<typeof PlantillaSchema>): any {
 
 router.post('/:schoolId/plantillas', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId } = req.params as { schoolId: string };
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    if (!(await puedeComunicar(req.user.id, schoolId))) {
         return res.status(403).json({ error: 'forbidden' });
     }
 
@@ -1070,7 +1240,7 @@ function leerDelCatalogo(nombre: string): any | null {
 
 router.get('/:schoolId/plantillas/catalogo', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId } = req.params as { schoolId: string };
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    if (!(await puedeComunicar(req.user.id, schoolId))) {
         return res.status(403).json({ error: 'forbidden' });
     }
     const catalogo = nombresDelCatalogo().flatMap((nombre) => {
@@ -1090,7 +1260,7 @@ router.get('/:schoolId/plantillas/catalogo', requireAuth, async (req: Authentica
 
 router.post('/:schoolId/plantillas/catalogo/:nombre', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId, nombre } = req.params as { schoolId: string; nombre: string };
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    if (!(await puedeComunicar(req.user.id, schoolId))) {
         return res.status(403).json({ error: 'forbidden' });
     }
     const plantilla = leerDelCatalogo(nombre);
@@ -1164,8 +1334,15 @@ export async function integracionParaEnviar(schoolId: string): Promise<WhatsAppI
  * Último mensaje, pendiente/requiere respuesta, borradores, toma, prospecto y
  * ventana de cada conversación. Sale de GET /conversaciones para que la
  * búsqueda en servidor (whatsapp-buzon.routes) devuelva filas idénticas.
+ *
+ * `ocultarComprobantes` (Community Manager): el `ultimo_mensaje` que sea un
+ * comprobante sale como `mensajeParaCm` (sin pie ni texto). Esta función no
+ * enriquece con `payments` ni cobros para nadie; si algún día lo hace, tiene
+ * que saltárselo con esta opción.
  */
-export async function enriquecerConversaciones(schoolId: string, data: any[]): Promise<{
+export async function enriquecerConversaciones(schoolId: string, data: any[], opciones: {
+    ocultarComprobantes?: boolean;
+} = {}): Promise<{
     filas: any[]; tomaDisponible: boolean;
 }> {
     const ids = data.map((c: any) => c.id);
@@ -1299,7 +1476,9 @@ export async function enriquecerConversaciones(schoolId: string, data: any[]): P
             // «gracias / ok / 👍», no hay nada que contestar.
             requiere_respuesta: estaPendiente(c.status, tiempos.get(c.id))
                 && !(ultimos.get(c.id)?.direction === 'inbound' && esCierreSuelto(ultimos.get(c.id)?.text_body, equipo)),
-            ultimo_mensaje: ultimos.get(c.id) ?? null,
+            ultimo_mensaje: ultimos.has(c.id)
+                ? (opciones.ocultarComprobantes ? mensajeParaCm(ultimos.get(c.id)) : ultimos.get(c.id))
+                : null,
             borradores_pendientes: borradores.get(c.id) ?? 0,
             toma: tomas.get(c.id) ?? null,
             es_prospecto: prospectos.has(c.id) || leads.has(c.id) || c.contact_kind === 'prospecto',
@@ -1314,7 +1493,8 @@ export async function enriquecerConversaciones(schoolId: string, data: any[]): P
 router.get('/:schoolId/conversaciones', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId } = req.params as { schoolId: string };
     const userId = req.user.id;
-    if (!(await administraEstaEscuela(userId, schoolId))) {
+    const rol = await rolDeComunicacion(userId, schoolId);
+    if (!rol) {
         return res.status(403).json({ error: 'Sin permiso sobre esta escuela' });
     }
 
@@ -1367,7 +1547,8 @@ router.get('/:schoolId/conversaciones', requireAuth, async (req: AuthenticatedRe
     const data = (vista === 'todas' ? todas : todas.filter((c) => vistaDeTipo(c.contact_kind) === vista))
         .slice(0, 200);
 
-    const { filas: conversaciones, tomaDisponible } = await enriquecerConversaciones(schoolId, data);
+    const { filas: conversaciones, tomaDisponible } = await enriquecerConversaciones(schoolId, data,
+        { ocultarComprobantes: rol === 'cm' });
 
     return res.json({
         vista,
@@ -1528,7 +1709,7 @@ router.patch('/:schoolId/conversaciones/:conversationId/tipo', requireAuth, asyn
  */
 router.post('/:schoolId/conversaciones/:conversationId/cerrar', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId, conversationId } = req.params as { schoolId: string; conversationId: string };
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    if (!(await puedeComunicar(req.user.id, schoolId))) {
         return res.status(403).json({ error: 'Sin permiso sobre esta escuela' });
     }
 
@@ -1549,7 +1730,8 @@ router.post('/:schoolId/conversaciones/:conversationId/cerrar', requireAuth, asy
 router.get('/:schoolId/conversaciones/:conversationId', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId, conversationId } = req.params as { schoolId: string; conversationId: string };
     const userId = req.user.id;
-    if (!(await administraEstaEscuela(userId, schoolId))) {
+    const rol = await rolDeComunicacion(userId, schoolId);
+    if (!rol) {
         return res.status(403).json({ error: 'Sin permiso sobre esta escuela' });
     }
 
@@ -1572,7 +1754,12 @@ router.get('/:schoolId/conversaciones/:conversationId', requireAuth, async (req:
         .select('id, direction, type, text_body, status, ai_generated, created_at, error_detail, payload')
         .eq('conversation_id', conversationId)
         .order('created_at');
-    const mensajes = ((mensajesCrudos ?? []) as any[]).map(({ payload, ...m }) => ({ ...m, media: medioDelMensaje(m.type, payload) }));
+    // Community Manager: los comprobantes van sin pie, sin adjunto y marcados
+    // (`mensajeParaCm`): ni la foto ni el monto que la familia escribió.
+    const mensajes = ((mensajesCrudos ?? []) as any[]).map(({ payload, ...m }) => {
+        const visto = { ...m, media: medioDelMensaje(m.type, payload) };
+        return rol === 'cm' ? mensajeParaCm(visto) : visto;
+    });
 
     const { data: drafts } = await supabase
         .from('whatsapp_message_drafts')
@@ -1600,7 +1787,7 @@ const RespuestaSchema = z.object({ texto: z.string().trim().min(1).max(4000) });
 router.post('/:schoolId/conversaciones/:conversationId/responder', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId, conversationId } = req.params as { schoolId: string; conversationId: string };
     const userId = req.user.id;
-    if (!(await administraEstaEscuela(userId, schoolId))) {
+    if (!(await puedeComunicar(userId, schoolId))) {
         return res.status(403).json({ error: 'Sin permiso sobre esta escuela' });
     }
 
@@ -1693,7 +1880,7 @@ const TomarSchema = z.object({
  */
 router.post('/:schoolId/conversaciones/:conversationId/tomar', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId, conversationId } = req.params as { schoolId: string; conversationId: string };
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    if (!(await puedeComunicar(req.user.id, schoolId))) {
         return res.status(403).json({ error: 'Sin permiso sobre esta escuela' });
     }
     const parsed = TomarSchema.safeParse(req.body ?? {});
@@ -1718,7 +1905,7 @@ router.post('/:schoolId/conversaciones/:conversationId/tomar', requireAuth, asyn
 /** POST /api/v1/whatsapp/:schoolId/conversaciones/:conversationId/soltar — el bot vuelve a atender. */
 router.post('/:schoolId/conversaciones/:conversationId/soltar', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId, conversationId } = req.params as { schoolId: string; conversationId: string };
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    if (!(await puedeComunicar(req.user.id, schoolId))) {
         return res.status(403).json({ error: 'Sin permiso sobre esta escuela' });
     }
     const r = await soltarConversacion(schoolId, conversationId);
@@ -1746,7 +1933,7 @@ const AprobarSchema = z.object({
 router.post('/:schoolId/borradores/:draftId/aprobar', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId, draftId } = req.params as { schoolId: string; draftId: string };
     const userId = req.user.id;
-    if (!(await administraEstaEscuela(userId, schoolId))) {
+    if (!(await puedeComunicar(userId, schoolId))) {
         return res.status(403).json({ error: 'Sin permiso sobre esta escuela' });
     }
 
@@ -1836,7 +2023,7 @@ router.post('/:schoolId/borradores/:draftId/aprobar', requireAuth, async (req: A
 router.post('/:schoolId/borradores/:draftId/descartar', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId, draftId } = req.params as { schoolId: string; draftId: string };
     const userId = req.user.id;
-    if (!(await administraEstaEscuela(userId, schoolId))) {
+    if (!(await puedeComunicar(userId, schoolId))) {
         return res.status(403).json({ error: 'Sin permiso sobre esta escuela' });
     }
 

@@ -218,6 +218,15 @@ const rolePermissions: Partial<Record<UserRole, Permission[]>> & Record<string, 
     'settings:view',
   ],
 
+  // Community manager: solo Comunicación (spec community-manager-y-metricas-meta.md).
+  // Sin finanzas, deportistas, equipos ni configuración de escuela.
+  community_manager: [
+    'dashboard:view',
+    'messages:view',
+    'messages:send',
+    'settings:view',
+  ],
+
   reporter: [
     'dashboard:view',
     'calendar:view',

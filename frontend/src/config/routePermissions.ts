@@ -13,7 +13,7 @@ import { Permission } from '@/lib/permissions';
 type UserRole =
     | 'athlete' | 'parent' | 'coach' | 'school' | 'school_admin'
     | 'super_admin' | 'wellness_professional' | 'store_owner'
-    | 'admin' | 'organizer' | 'reporter' | 'personal_trainer' | 'accountant' | 'facility_manager';
+    | 'admin' | 'organizer' | 'reporter' | 'personal_trainer' | 'accountant' | 'facility_manager' | 'community_manager';
 
 export interface RoutePermission {
     /** Roles que pueden acceder. Si vacío, cualquier autenticado puede acceder. */
@@ -102,7 +102,7 @@ export const ROLE_ROUTES: Record<string, RoutePermission> = {
     '/training-plans': { allowedRoles: ['coach', 'school', 'admin', 'school_admin', 'super_admin'], description: 'Métricas y rendimiento' },
     '/coach-reports': { allowedRoles: ['coach'], requiredPermission: 'reports:create', description: 'Reportes (coach)' },
     '/evaluations': { allowedRoles: ['coach'], description: 'Evaluaciones' },
-    '/announcements': { allowedRoles: ['coach'], description: 'Anuncios' },
+    '/announcements': { allowedRoles: ['coach', 'community_manager'], description: 'Anuncios a familias (coach y community manager)' },
 
     // ── Polls ──
     '/dashboard/polls': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'coach'], description: 'Encuestas' },
@@ -132,7 +132,7 @@ export const ROLE_ROUTES: Record<string, RoutePermission> = {
     '/facturacion-electronica': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], requiredPermission: 'finances:view', description: 'Facturación electrónica' },
     '/payments-automation': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], requiredPermission: 'finances:manage', description: 'Automatización de pagos' },
     '/payment-reminders': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], requiredPermission: 'finances:manage', description: 'Recordatorios de pago' },
-    '/whatsapp': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], description: 'Canal de WhatsApp' },
+    '/whatsapp': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'community_manager'], description: 'Canal de WhatsApp (la community manager ve solo las pestañas de Comunicación)' },
     '/message-templates': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], description: 'Plantillas de mensaje' },
     '/school-reports': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], requiredPermission: 'reports:view', description: 'Reportes escolares' },
     '/facilities': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'facility_manager'], description: 'Instalaciones' },

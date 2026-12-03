@@ -119,6 +119,29 @@ describe('Conversaciones · hilo', () => {
         expect(within(compositor).getByRole('button', { name: 'Enviar' })).toBeDisabled();
         expect(within(compositor).getByRole('button', { name: 'Enviar mensaje aprobado' })).toBeInTheDocument();
     });
+
+    it('community manager: el comprobante sale como «📎 Comprobante (lo revisa la escuela)», sin imagen, y sin «Agendar»', async () => {
+        const abierta = conv('cm', { ultimo_mensaje: { direction: 'inbound', text_body: null, type: 'image', created_at: iso(60_000), ai_generated: false, comprobante_oculto: true } });
+        rutearGet({
+            '/conversaciones?vista=todas': { conversaciones: [abierta], conteos: { todas: 1 }, clasificacion_disponible: true, toma_disponible: true },
+            '/conversaciones/cm': {
+                conversacion: abierta, toma_disponible: true, borradores: [],
+                mensajes: [
+                    { id: 'm1', direction: 'inbound', type: 'image', text_body: '📎 Comprobante (lo revisa la escuela)', status: null, ai_generated: false,
+                      created_at: iso(60_000), error_detail: null, comprobante_oculto: true,
+                      media: { tipo: 'image', mime: 'image/jpeg', nombre: null, caption: null, voz: false, disponible: true } },
+                    { id: 'm2', direction: 'inbound', type: 'text', text_body: '¿A qué hora es la clase?', status: null, ai_generated: false, created_at: iso(30_000), error_detail: null },
+                ],
+            },
+        });
+        render(<Conversaciones schoolId="s1" conversacionInicial="cm" soloComunicacion />);
+        const hilo = await screen.findByTestId('hilo');
+        await within(hilo).findByText('¿A qué hora es la clase?');
+        expect(within(hilo).getByTestId('comprobante-oculto')).toHaveTextContent('📎 Comprobante (lo revisa la escuela)');
+        expect(within(hilo).queryByText('Cargando foto…')).toBeNull();
+        expect(bff.getBlob).not.toHaveBeenCalled();
+        expect(within(hilo).queryByRole('button', { name: /Agendar/ })).toBeNull();
+    });
 });
 
 describe('EnviarPlantilla', () => {

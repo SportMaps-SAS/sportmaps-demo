@@ -104,8 +104,11 @@ vi.mock('../middlewares/authMiddleware', () => ({
 // arrastra el bot entero. La autorización real (`administraEstaEscuela`) tiene
 // su propia prueba en whatsapp-admin.*.test.
 vi.mock('./whatsapp-admin.routes', () => ({
-    administraEstaEscuela: async (userId: string, schoolId: string) =>
+    rolDeComunicacion: async (userId: string, schoolId: string) =>
+        ((estado.tablas.schools ?? []).some((s) => s.id === schoolId && s.owner_id === userId) ? 'admin' : null),
+    puedeComunicar: async (userId: string, schoolId: string) =>
         (estado.tablas.schools ?? []).some((s) => s.id === schoolId && s.owner_id === userId),
+    esComprobanteOculto: (m: any) => !!m && m.direction === 'inbound' && (m.type === 'image' || m.type === 'document'),
     enriquecerConversaciones: async (_s: string, data: any[]) => ({ tomaDisponible: true, filas: data }),
     estadoDeVentana: (l: string | null) => ({ ventana_abierta: !!l && Date.now() - Date.parse(l) < 86_400_000, ventana_vence: null }),
     integracionParaEnviar: async (schoolId: string) =>
