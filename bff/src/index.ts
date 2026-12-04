@@ -365,7 +365,8 @@ app.get('/health', (_req: Request, res: Response) => {
 // Sondea el metadato del modelo, que es gratis y no gasta tokens.
 // requireRole('super_admin') NO sirve: PRIVILEGED_ROLES deja pasar a owner/admin de escuela.
 app.get('/health/ai', requireAuth, requirePlatformAdmin, async (_req: Request, res: Response) => {
-    res.status(200).json(await probeAiProviders());
+    // Inferencia real de 1 token por proveedor: el metadato da 200 aunque no haya saldo (Gemini 402, 2026-11-20).
+    res.status(200).json(await probeAiProviders(8000, 'inferencia'));
 });
 
 // Bloqueo por fin del periodo de prueba. Va ANTES de todos los routers para que
