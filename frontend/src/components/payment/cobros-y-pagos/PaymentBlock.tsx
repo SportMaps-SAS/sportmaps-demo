@@ -118,12 +118,12 @@ export function PaymentBlock({
                             </button>
                         ))}
                     </div>
-                    <div className={compact ? 'contents' : 'grid grid-cols-2 gap-2'}>
-                        <div className={compact ? 'w-40 space-y-1' : 'space-y-1'}>
+                    <div className={compact ? 'grid grid-cols-2 items-end gap-2 basis-full sm:basis-auto sm:contents' : 'grid grid-cols-2 gap-2'}>
+                        <div className={compact ? 'min-w-0 sm:w-40 space-y-1' : 'space-y-1'}>
                             <Label htmlFor="cyp-pay-date" className="text-xs">Fecha del pago</Label>
-                            <Input id="cyp-pay-date" type="date" max={today} value={p.date} onChange={(e) => set({ date: e.target.value })} className="h-9 w-full min-w-0 max-w-full appearance-none" />
+                            <Input id="cyp-pay-date" type="date" max={today} value={p.date} onChange={(e) => set({ date: e.target.value })} className="h-9 w-full min-w-0 max-w-full appearance-none py-0 leading-none [&::-webkit-date-and-time-value]:min-h-0 [&::-webkit-date-and-time-value]:text-left" />
                         </div>
-                        <div className={compact ? 'w-36 space-y-1' : 'space-y-1'}>
+                        <div className={compact ? 'min-w-0 sm:w-36 space-y-1' : 'space-y-1'}>
                             <Label htmlFor="cyp-pay-ref" className="text-xs">Referencia <span className="text-muted-foreground font-normal">(opcional)</span></Label>
                             <Input id="cyp-pay-ref" value={p.reference} onChange={(e) => set({ reference: e.target.value })} className="h-9" maxLength={80} />
                         </div>

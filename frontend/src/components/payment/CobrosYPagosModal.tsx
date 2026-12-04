@@ -828,7 +828,7 @@ export function CobrosYPagosDialog({
                     </div>
                 ) : (
                     <>
-                        <div className="flex-1 overflow-y-auto">
+                        <div className={v2 ? 'flex-1 overflow-y-auto overflow-x-hidden [&_input]:min-w-0 [&_input]:max-w-full [&_button]:max-w-full' : 'flex-1 overflow-y-auto'}>
                             <div className={v2 ? 'min-w-0' : 'grid lg:grid-cols-[minmax(0,1fr)_19rem] min-w-0'}>
                                 {/* ── Columna principal ── */}
                                 <div className="p-3 sm:p-4 space-y-3 min-w-0">
