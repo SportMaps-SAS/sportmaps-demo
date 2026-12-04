@@ -67,8 +67,9 @@ export async function runTurnoAgenteEnChat(p: {
         return true;
     }
 
-    const [{ data: perfil }, pantalla] = await Promise.all([
+    const [{ data: perfil }, { data: escuela }, pantalla] = await Promise.all([
         supabase.from('profiles').select('full_name').eq('id', p.alcance.userId).maybeSingle(),
+        supabase.from('schools').select('name').eq('id', p.alcance.schoolId).maybeSingle(),
         validarPantalla(p.alcance, p.pantallaCruda).catch(() => null),
     ]);
     const historial: MensajeHistorial[] = [...((filas as any[]) ?? [])].reverse()
@@ -80,6 +81,7 @@ export async function runTurnoAgenteEnChat(p: {
         historial,
         pantalla,
         nombreUsuario: (perfil as any)?.full_name ?? null,
+        nombreEscuela: (escuela as any)?.name ?? null,
         crearMensaje: p.crearMensaje,
     });
 
