@@ -31,6 +31,7 @@ import { useAthleteAttendance, useAthleteTeams, useMisInformes, useMyKudos } fro
 import { useDeportista } from './useDeportista';
 import { SegmentedTabs } from './SegmentedTabs';
 import { useAhora } from './useAhora';
+import { BateriaInforme } from '@/components/bateria/informe/BateriaInforme';
 
 type Tab = 'fue' | 'mejoro' | 'informes' | 'felicitaciones';
 const RATING_TONE: Record<SessionRating, Tone> = { Bien: 'good', Normal: 'neutral', 'Le costó': 'bad' };
@@ -75,7 +76,13 @@ export function AthleteProgressV2({ inicial, hoy }: AthleteProgressV2Props) {
         <SegmentedTabs<Tab> tabs={tabs} value={actual} onChange={setTab} label="Progreso" />
       </header>
       {actual === 'fue' && <ComoMeFue userId={d.userId} ahora={ahora} />}
-      {actual === 'mejoro' && <EnQueMejoro userId={d.userId} />}
+      {actual === 'mejoro' && (
+        <div className="space-y-4">
+          {/* Pruebas técnicas y físicas (batería): solo si el club cerró alguna. */}
+          {d.userId && <BateriaInforme subjectType="profile" subjectId={d.userId} modo="familia" ocultarSiVacio />}
+          <EnQueMejoro userId={d.userId} />
+        </div>
+      )}
       {actual === 'informes' && <Informes userId={d.userId} ahora={ahora} />}
       {actual === 'felicitaciones' && kudos.isError && (
         <InlineError message="No pudimos cargar tus felicitaciones." onRetry={() => { void kudos.refetch(); }} />

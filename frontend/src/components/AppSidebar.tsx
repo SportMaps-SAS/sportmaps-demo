@@ -4,7 +4,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useSchoolContext } from '@/hooks/useSchoolContext';
 import { roleForNavigation } from '@/lib/navigationRole';
 import { esPerfilDeEscuela } from '@/hooks/useRolActivo';
-import { LogOut, ChevronDown, Repeat } from 'lucide-react';
+import { LogOut, ChevronDown, Repeat, ClipboardCheck } from 'lucide-react';
 import {
   Sidebar,
   SidebarContent,
@@ -30,7 +30,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
-import { getNavigationByRole, getVendorNavGroup, type NavRole } from '@/config/navigation';
+import { getNavigationByRole, getVendorNavGroup, type NavGroup, type NavRole } from '@/config/navigation';
 import { UserRole } from '@/types/dashboard';
 import { useVendorProfile } from '@/hooks/useVendorProfile';
 import { useSchoolStore } from '@/hooks/useSchoolStore';
@@ -38,6 +38,7 @@ import { useIsMultiSport } from '@/hooks/useSportVisual';
 import { useEntitlements } from '@/hooks/useEntitlements';
 import { useStoreEnabled } from '@/hooks/useStoreEnabled';
 import { useMySchoolStore } from '@/hooks/useMySchoolStore';
+import { useBateriaHabilitada } from '@/lib/bateria/useBateriaHabilitada';
 // NOTE: el SchoolSwitcher viejo (src/components/common/SchoolSwitcher.tsx,
 // escuela + sede en un solo dropdown) sigue apagado. En su lugar va el
 // BranchSelector (multisede S1, docs/specs/multisede-selector-y-sede-del-atleta.md):
@@ -162,11 +163,20 @@ export function AppSidebar() {
   const showSchoolStoreGroup = isSchoolRole && hasAddon('store') && storeEnabled;
   const showVendorGroup = !isSchoolRole && hasVendorProfile && !isVendorPrimaryRole
     && (storeEnabled || canSellServices);
-  const navigationGroupsBase = showSchoolStoreGroup
+  const navigationGroupsSinBateria = showSchoolStoreGroup
     ? [...baseNavigationGroups, getVendorNavGroup({ canSellProducts, canSellServices, verificationStatus, storeEnabled, isSchool: true, storeOpen: schoolStoreOpen })]
     : showVendorGroup
       ? [...baseNavigationGroups, getVendorNavGroup({ canSellProducts, canSellServices, verificationStatus, storeEnabled })]
       : baseNavigationGroups;
+
+  // Batería de pruebas (docs/specs/bateria-de-pruebas.md): solo para el staff de
+  // una escuela con batería activa (Monster primero). El gate real está en las RPCs.
+  const bateriaHabilitada = useBateriaHabilitada();
+  const muestraBateria = bateriaHabilitada && (isSchoolRole || effectiveRole === 'coach' || effectiveRole === 'admin');
+  const grupoBateria: NavGroup = { title: 'Rendimiento', items: [{ title: 'Pruebas', href: '/pruebas', icon: ClipboardCheck }] };
+  const navigationGroupsBase: NavGroup[] = muestraBateria
+    ? [...navigationGroupsSinBateria, grupoBateria]
+    : navigationGroupsSinBateria;
 
   // ── Escuelas que no cobran por SportMaps (CAR-2) ──────────────────────────
   // Club Carmel y los que vengan igual: las membresías se pagan en el club, así

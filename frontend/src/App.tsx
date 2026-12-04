@@ -42,6 +42,10 @@ const PageLoader = () => (
 
 // ─── Public pages (lazy) ──────────────────────────────────────────────────────
 const PendientesPage = lazy(() => import("./components/coach/v2/PendientesPage"));
+// Batería de pruebas técnicas y físicas (docs/specs/bateria-de-pruebas.md).
+const BateriaCanchaPage = lazy(() => import("./components/bateria/cancha/BateriaCanchaPage"));
+const BateriaImportarExcelPage = lazy(() => import("./components/bateria/importar/ImportarExcelPage"));
+const BateriaRevisionJornadaPage = lazy(() => import("./components/bateria/revision/RevisionJornadaPage"));
 const Index = lazy(() => import("./pages/Index"));
 const LoginPage = lazy(() => import("./pages/LoginPage"));
 const RegisterPage = lazy(() => import("./pages/RegisterPage"));
@@ -520,6 +524,28 @@ const App = () => (
                       <Route path="pendientes" element={
                         <ProtectedRoute allowedRoles={['coach', 'athlete', 'parent']}>
                           <PendientesPage />
+                        </ProtectedRoute>
+                      } />
+                      {/* Batería de pruebas: cancha (todos los entrenadores), revisión e importador.
+                          El alcance real lo validan las RPCs bateria_* (flag + escuela + grupo). */}
+                      <Route path="pruebas" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaCanchaPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="pruebas/:jornadaId/resumen" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaRevisionJornadaPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="pruebas/:jornadaId/importar" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaImportarExcelPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="pruebas/:jornadaId/:pruebaClave" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaCanchaPage />
                         </ProtectedRoute>
                       } />
                       {/* Entrenador V2: evaluar al equipo en una pantalla. */}

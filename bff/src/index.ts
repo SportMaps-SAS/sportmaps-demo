@@ -117,6 +117,7 @@ import storeCouponsRouter from './routes/store-coupons.routes';
 import ogPreviewRouter from './routes/og-preview.routes';
 import certificatesRouter from './routes/certificates';
 import athleteReportsPdfRouter from './routes/athlete-reports-pdf';
+import bateriaRouter from './routes/bateria.routes';
 import equipmentActaRouter from './routes/equipment.route';
 import joinQrRouter from './routes/join-qr';
 import { assertMpEnvCoherente } from './services/mercadopago.service';
@@ -560,6 +561,7 @@ app.use('/api/v1/store', storeRateLimit, storeCouponsRouter);
 app.use('/api/v1/store', storeRateLimit, storeOrdersRouter);
 app.use('/api/v1/certificates', generalLimiter, certificatesRouter);
 app.use('/api/v1/athlete-reports', generalLimiter, athleteReportsPdfRouter);
+app.use('/api/v1/bateria', generalLimiter, bateriaRouter);
 app.use('/api/v1/join-qr', generalLimiter, joinQrRouter);
 app.use('/api/v1/access', generalLimiter, accessApiRouter);
 // Canal para scripts locales (SDK pyzk, ej. scripts/gymrm-door-bridge/) que
