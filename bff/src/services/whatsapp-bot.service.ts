@@ -111,7 +111,7 @@ import {
     preguntaPorConvocatoria, textoParaConvocatoria, textoSinClaseDePrueba,
 } from './whatsapp-clase-cortesia.service';
 import {
-    estadoDeOfertas, estadoCerrado, reglasDeOfertasParaIa, textoOfertasParaIa, datosDeRespuesta, detectarGenero,
+    estadoDeOfertas, textoHorariosSoloConvocatorias, estadoCerrado, reglasDeOfertasParaIa, textoOfertasParaIa, datosDeRespuesta, detectarGenero,
     fechaLegible as fechaDeOferta, sumarDias as sumarDiasOferta, type EstadoOfertas, type OfertaBot,
     datosDeTextoLibre, sedesDeOfertas, variosDeportistas, resumenDeValores, bloqueComoPagar, CIERRE_COMO_PAGAR, bloqueQueIncluye, anioDeLosMensajes, ofertaPorAnio, type DatosOferta,
 } from './bot-ofertas.service';
@@ -4820,9 +4820,21 @@ export async function responderHorarioDeHoy(
     if (!preguntaHorarioDeHoy(texto) && !preguntaHorarioDeHoy(rafaga)) return null;
     if (humanoReciente(await mensajesRecientes(conversationId), SILENCIO_HUMANO_MIN)) return null;
     if (await pasoReciente(conversationId, PASO_HORARIOS_DE_HOY, 6)) return 'frenado';
+    const alBuzon = mencionaCambioOCierre([rafaga, texto].filter(Boolean).join('\n'));
+    // (2026-12-04, club Monster) Solo convocatorias: con convocatorias por venir, el horario es el de ellas, no el semanal.
+    const soloConvocatorias = textoHorariosSoloConvocatorias(await estadoDeOfertas(integration.school_id), await nombreDeEscuela(integration.school_id));
+    if (soloConvocatorias) {
+        const saludoC = await saludoDePresentacion(conversationId, await nombreDeEscuela(integration.school_id));
+        await deliver(integration, conversationId, contactWaId, (saludoC ? `${saludoC}
+
+` : '') + soloConvocatorias
+            + (alBuzon ? ' Ya le pasé tu mensaje para que te lo confirme.' : ''),
+            { step: PASO_HORARIOS_DE_HOY, solo_convocatorias: true, al_buzon: alBuzon });
+        if (alBuzon) await abrirEnBuzon(integration, conversationId, contactWaId);
+        return 'horarios_de_hoy';
+    }
     const horario = await horariosDelDia(integration.school_id);
     if (!horario) return null;
-    const alBuzon = mencionaCambioOCierre([rafaga, texto].filter(Boolean).join('\n'));
     const cuerpo = textoHorarioDeHoy(horario, alBuzon);
     if (!cuerpo) return null;
     const saludo = await saludoDePresentacion(conversationId, await nombreDeEscuela(integration.school_id));

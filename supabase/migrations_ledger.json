@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
-  "count": 1001,
+  "count": 1002,
   "head": "20261204114102",
   "migrations": [
     {"v":"20260217000001","file":"20260217000001_schema_refactored.sql","sha256":"efc763aeafd8e73e55d3800e7211e9a89f32c7bfc29ffaa4eae56e2147e1455c","added":"","by":""},
@@ -1004,6 +1004,7 @@
     {"v":"20261202195104","file":"20261202195104_rol_community_manager.sql","sha256":"6a7be064951d19404b8de1acacda37f9a2b1478e0267c65e64aa158ad5c7abf9","added":"2026-12-03","by":"Brayan Steven Lopez"},
     {"v":"20261202195609","file":"20261202195609_meta_conexion_y_metricas.sql","sha256":"007cfb3863e054173e17bdeb3288ad353e4a41b3f9a83af550cee07917f8bb77","added":"2026-12-03","by":"Brayan Steven Lopez"},
     {"v":"20261203154948","file":"20261203154948_bateria_f1_modelo.sql","sha256":"130c9737e25836fa262326381f29d917af804928c7139bbd8869e683087b8fec","added":"2026-12-03","by":"Brayan Steven Lopez"},
+    {"v":"20261204092944","file":"20261204092944_saldo_a_favor_solo_mensualidades.sql","sha256":"00335bb949a2c2ea929a8011bd2c7bc308ba9551fa8c564a3a6d3823d5bd6ff4","added":"2026-12-04","by":"Brayan Steven Lopez"},
     {"v":"20261204114102","file":"20261204114102_invariantes_i7_gates_bateria_ficha.sql","sha256":"defef0d475e6a991e8f077c8cbfb4a7ed66f7a3f5416cc1756214fc487cde47d","added":"2026-12-04","by":"Brayan Steven Lopez"}
   ]
 }
