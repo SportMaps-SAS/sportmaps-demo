@@ -17,7 +17,7 @@ export interface RecibidoDraft {
 }
 
 export function RecibidoSinComprobanteCampos({
-  value, onChange, hoy, mostrarMetodo = true, mostrarFecha = true, idPrefix = 'recibido', error,
+  value, onChange, hoy, mostrarMetodo = true, mostrarFecha = true, idPrefix = 'recibido', error, compact = false,
 }: {
   value: RecibidoDraft;
   onChange: (next: RecibidoDraft) => void;
@@ -27,8 +27,27 @@ export function RecibidoSinComprobanteCampos({
   idPrefix?: string;
   /** Mensaje de lo que falta; se pinta solo cuando el padre quiere mostrarlo. */
   error?: string | null;
+  /** Franja de pago del rediseño: solo el campo «quién lo recibió», en una fila. */
+  compact?: boolean;
 }) {
   const set = (patch: Partial<RecibidoDraft>) => onChange({ ...value, ...patch });
+  if (compact) {
+    return (
+      <div className="min-w-[14rem] flex-1 space-y-1" data-testid="recibido-sin-comprobante">
+        <Label htmlFor={`${idPrefix}-por`} className="text-xs font-semibold">¿Quién lo recibió?</Label>
+        <Input
+          id={`${idPrefix}-por`}
+          value={value.por}
+          maxLength={MAX_RECIBIDO_POR}
+          placeholder="Nombre de quien lo recibió"
+          title="Este pago no tiene comprobante: deja constancia de quién lo recibió."
+          onChange={(e) => set({ por: e.target.value })}
+          className={value.por.trim().length < 2 ? 'h-9 border-amber-500' : 'h-9'}
+        />
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      </div>
+    );
+  }
   return (
     <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50/60 p-3" data-testid="recibido-sin-comprobante">
       <p className="flex items-start gap-1.5 text-xs font-semibold text-amber-800">

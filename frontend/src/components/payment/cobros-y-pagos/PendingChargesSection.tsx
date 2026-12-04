@@ -39,6 +39,8 @@ interface PendingChargesSectionProps {
     /** Sugerencia «varios meses» cuando se marcan ≥ N mensualidades (Q-D3). */
     severalMonthsMin?: number | null;
     onUseSeveralMonths?: () => void;
+    /** Rediseño: cada pendiente en una línea (sin etiqueta repetida ni «Saldo»). */
+    compact?: boolean;
 }
 
 /**
@@ -47,7 +49,7 @@ interface PendingChargesSectionProps {
  * revisión o pago en línea en curso sale deshabilitado con su motivo (Q22).
  */
 export function PendingChargesSection({
-    charges, drafts, calcByRef, paymentOn, canDiscount, loading, error, onChange, severalMonthsMin, onUseSeveralMonths,
+    charges, drafts, calcByRef, paymentOn, canDiscount, loading, error, onChange, severalMonthsMin, onUseSeveralMonths, compact = false,
 }: PendingChargesSectionProps) {
     const [openDiscount, setOpenDiscount] = useState<Record<string, boolean>>({});
 
@@ -81,7 +83,7 @@ export function PendingChargesSection({
                 return (
                     <div
                         key={c.id}
-                        className={cn('rounded-xl border p-3 space-y-2', d.selected && !blocked ? 'border-primary/50 bg-primary/5' : 'bg-background', blocked && 'opacity-70')}
+                        className={cn('rounded-xl border space-y-2', compact ? 'px-3 py-2' : 'p-3', d.selected && !blocked ? 'border-primary/50 bg-primary/5' : 'bg-background', blocked && 'opacity-70')}
                         data-testid={`cyp-pending-${c.id}`}
                     >
                         <div className="flex items-start gap-3">
@@ -102,16 +104,16 @@ export function PendingChargesSection({
                                         </span>
                                     </Label>
                                     <span className="text-sm tabular-nums">
-                                        Saldo <b>{formatPesos(d.selected && calc ? calc.balance : balanceNow)}</b>
+                                        {!compact && 'Saldo '}<b>{formatPesos(d.selected && calc ? calc.balance : balanceNow)}</b>
                                         {d.selected && calc && calc.balance !== balanceNow && (
                                             <span className="ml-1 text-xs text-muted-foreground line-through">{formatPesos(balanceNow)}</span>
                                         )}
                                     </span>
                                 </div>
                                 <p className="text-xs text-muted-foreground">
-                                    <Badge variant="outline" className="mr-1.5 text-[10px] py-0">{mensual ? 'Mensualidad' : `Pago único · ${tipoDeCobro(c).etiqueta}`}</Badge>
-                                    {c.due_date ? `Vence ${formatDayCO(c.due_date)} · ` : ''}
-                                    Valor {formatPesos(list)}
+                                    {(!compact || !mensual) && <Badge variant="outline" className="mr-1.5 text-[10px] py-0">{mensual ? 'Mensualidad' : `Pago único · ${tipoDeCobro(c).etiqueta}`}</Badge>}
+                                    {c.due_date ? `Vence ${formatDayCO(c.due_date)}${compact && !(Number(c.discount_amount) > 0 || late > 0 || paid > 0) ? '' : ' · '}` : ''}
+                                    {(!compact || Number(c.discount_amount) > 0 || late > 0 || paid > 0) && <>Valor {formatPesos(list)}</>}
                                     {Number(c.discount_amount) > 0 ? ` − descuentos ${formatPesos(Number(c.discount_amount))}` : ''}
                                     {late > 0 ? ` + recargo ${formatPesos(late)}` : ''}
                                     {paid > 0 ? ` · abonado ${formatPesos(paid)}` : ''}
