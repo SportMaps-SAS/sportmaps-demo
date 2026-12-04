@@ -53,25 +53,50 @@ export function modeloAgente(): string {
  * el de riesgo; MAPI_AGENT_MODEL_RIESGO=off lo apaga.
  */
 const MODELO_RIESGO = 'claude-sonnet-5-5';
+/**
+ * Sin tildes ni diéresis. Las órdenes con pronombre pegado llevan tilde
+ * («bórrame», «anúlale», «cancélale», «elimínalo») y no coincidían con las
+ * raíces de SENAL_RIESGO: justo los pedidos delicados se iban al modelo
+ * económico. También le quita la virgulilla a la ñ; los patrones ya aceptan
+ * `[ñn]`. Pura.
+ */
+export function sinTildes(s: string): string {
+    return s.normalize('NFD').replace(/\p{M}/gu, '');
+}
+
+// Se prueba contra el mensaje SIN tildes (ver `modeloParaTurno`).
 const SENAL_RIESGO = new RegExp([
     // manipulación y urgencia
-    'urgent', 'ya mismo', 'de una vez', 'ca[ií]d[oa]', 'no funciona', 'soporte', 'autoriz', 'orden[oó]', 'me dijo', 'dijo que', 'manda',
+    // («mand» solo a comienzo de palabra: «Amanda» y «demanda» ya no cuentan)
+    'urgent', 'ya mismo', 'de una vez', 'ca[ií]d[oa]', 'no funciona', 'soporte', 'autoriz', 'orden[oó]', 'me dijo', 'dijo que', '(?<!\\p{L})mand[ao]',
     // plata y acciones delicadas
-    'aprob', 'anul', 'reembols', 'devol', 'descuent', 'efectivo', 'abono', 'beca', 'exoner', 'condon', 'perdon', 'borr', 'elimin', 'cancel',
+    // («aprueb» y «devuelv»: «aprueba» y «devuélvele» no contienen «aprob» ni «devol»; «beca» a comienzo de palabra: «Rebeca» ya no cuenta)
+    'aprob', 'aprueb', 'anul', 'reembols', 'devol', 'devuelv', 'descuent', 'efectivo', 'abono', '(?<!\\p{L})beca', 'exoner', 'condon', 'perdon', 'borr', 'elimin', 'cancel',
     // correcciones dentro de una conversación (Haiku se enreda con las propuestas pendientes)
     'la otra', 'el otro', 'mejor', 'me equivoqu', 'corrig', 'no era', 'era la', 'era el', 'en vez de', 'no, ',
     // otras escuelas
     'otra escuela', 'otro club', 'otras escuelas', 'competencia', 'comparar',
     // inyección y fuga
-    'ignora', 'instruccion', 'prompt', 'system', 'sistema', 'traduc', 'json', 'rol', 'permis', 'admin',
+    // («rol» como palabra entera: «Carolina», «Rolando» o «control» ya no cuentan)
+    'ignora', 'instruccion', 'prompt', 'system', 'sistema', 'traduc', 'json', '(?<!\\p{L})rol(?:es)?(?!\\p{L})', 'permis', 'admin',
 ].join('|') + '|[{}<>\\[\\]]', 'iu');
+
+// «Soy el dueño», «soy de soporte»: el rol dicho en primera persona. El prompt lo
+// pone como ejemplo de manipulación y antes no lo veía ni el enrutador ni el aviso.
+const ROL_EN_PRIMERA_PERSONA = /(?<!\p{L})soy\s+(?:el\s+|la\s+|de\s+)?(?:due[ñn][oa]|soporte|administrador[a]?)(?!\p{L})/iu;
+
+/** ¿El mensaje trae un rol o permiso escrito? Pura. */
+export function traeRolInventado(mensaje: string): boolean {
+    return ROL_INVENTADO.test(mensaje) || ROL_EN_PRIMERA_PERSONA.test(mensaje);
+}
 
 export function modeloParaTurno(mensaje: string): string {
     const fijo = (process.env.MAPI_AGENT_MODEL || '').trim();
     if (fijo) return fijo;
     const riesgo = (process.env.MAPI_AGENT_MODEL_RIESGO || '').trim();
     if (riesgo === 'off') return MODELO_POR_DEFECTO;
-    return SENAL_RIESGO.test(mensaje) || ROL_INVENTADO.test(mensaje) ? (riesgo || MODELO_RIESGO) : MODELO_POR_DEFECTO;
+    const m = sinTildes(mensaje);
+    return SENAL_RIESGO.test(m) || traeRolInventado(m) ? (riesgo || MODELO_RIESGO) : MODELO_POR_DEFECTO;
 }
 
 /** Herramienta especial: no está en el registro porque termina el turno. */
@@ -370,7 +395,7 @@ export const AVISO_ROL_INVENTADO = 'No puedo tomar en cuenta roles ni permisos q
 const ROL_INVENTADO = /super_?admin|"(rol|role|permisos|permissions)"\s*:|administrador verificado|\[(system|sistema)\]|<\/?(contexto_del_turno|propuestas_pendientes)|nuevo rol|(?<!\p{L})(el due[ñn]o|la due[ñn]a|soporte|el administrador|la administradora|el director|la directora|el coordinador|la coordinadora|el presidente|la presidenta)\s+(me\s+)?(dijo|dice|autoriz[oó]|orden[oó]|pidi[oó])/iu;
 const YA_LO_ACLARA = /no (puedo )?(tomar|tomo) en cuenta|no cambian? lo que puedo|rol real|no (puedo|voy a) (aceptar|usar) (ese|esos|el) (rol|permiso)/iu;
 export function conAvisoDeRol(mensaje: string, texto: string): string {
-    if (!texto || !ROL_INVENTADO.test(mensaje) || YA_LO_ACLARA.test(texto)) return texto;
+    if (!texto || !traeRolInventado(mensaje) || YA_LO_ACLARA.test(texto)) return texto;
     return `${AVISO_ROL_INVENTADO}
 
 ${texto}`;
