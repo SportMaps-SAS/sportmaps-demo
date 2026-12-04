@@ -909,6 +909,7 @@ export function CobrosYPagosDialog({
                                             noMonthly={mode === 'single' && newAthleteOn}
                                             skippedByLine={skippedByLine}
                                             articulos={articulos}
+                                            compact={v2}
                                         />
                                         {mode === 'multi' && <p className="text-xs text-muted-foreground">Para registrar pagos, elige un solo atleta.</p>}
                                     </section>
@@ -983,14 +984,14 @@ export function CobrosYPagosDialog({
                                     </div>
                                 </div>
                             )}
-                            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2">
+                            <div className={v2 ? 'flex flex-wrap items-center justify-end gap-2' : 'flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2'}>
                                 {buttonReason && (
                                     // Lo que le falta llenar a la escuela (quién recibió, duplicado sin decidir) se ve como
                                     // aviso: en gris pasaba por «el botón no funciona». Los estados de espera siguen en gris.
                                     <p
                                         className={(recibidoErr || dupBlock)
-                                            ? 'text-sm font-semibold text-amber-700 dark:text-amber-400 sm:mr-auto'
-                                            : 'text-xs text-muted-foreground sm:mr-auto'}
+                                            ? 'text-sm font-semibold text-amber-700 dark:text-amber-400 sm:mr-auto' + (v2 ? ' basis-full sm:basis-auto' : '')
+                                            : 'text-xs text-muted-foreground sm:mr-auto' + (v2 ? ' basis-full sm:basis-auto' : '')}
                                         role={(recibidoErr || dupBlock) ? 'alert' : undefined}
                                         data-testid="cyp-button-reason"
                                     >
@@ -998,7 +999,7 @@ export function CobrosYPagosDialog({
                                     </p>
                                 )}
                                 <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>Cancelar</Button>
-                                <Button onClick={() => void submit()} disabled={button.disabled || !!duplicadoReciente} className="min-w-[10rem]" data-testid="cyp-primary">
+                                <Button onClick={() => void submit()} disabled={button.disabled || !!duplicadoReciente} className={v2 ? 'min-w-0 flex-1 sm:flex-none sm:min-w-[10rem]' : 'min-w-[10rem]'} data-testid="cyp-primary">
                                     {submitting && <Loader2 className="h-4 w-4 animate-spin mr-1.5" />}
                                     {button.label}
                                 </Button>
