@@ -121,7 +121,7 @@ export function PaymentBlock({
                     <div className={compact ? 'contents' : 'grid grid-cols-2 gap-2'}>
                         <div className={compact ? 'w-40 space-y-1' : 'space-y-1'}>
                             <Label htmlFor="cyp-pay-date" className="text-xs">Fecha del pago</Label>
-                            <Input id="cyp-pay-date" type="date" max={today} value={p.date} onChange={(e) => set({ date: e.target.value })} className="h-9" />
+                            <Input id="cyp-pay-date" type="date" max={today} value={p.date} onChange={(e) => set({ date: e.target.value })} className="h-9 w-full min-w-0 max-w-full appearance-none" />
                         </div>
                         <div className={compact ? 'w-36 space-y-1' : 'space-y-1'}>
                             <Label htmlFor="cyp-pay-ref" className="text-xs">Referencia <span className="text-muted-foreground font-normal">(opcional)</span></Label>

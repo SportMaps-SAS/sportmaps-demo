@@ -148,11 +148,11 @@ export function NewChargeLines({
                                 <Input
                                     aria-label="Detalle del cobro"
                                     className={compact ? 'h-9 min-w-0 text-sm order-3 col-span-2 sm:order-none sm:col-span-1' : 'h-9 text-sm'}
-                                    value={l.concept}
-                                    placeholder="Ej. Copa Pony 2026 — Sub-12"
+                                    value={compact && l.concept === CHARGE_CATEGORY_LABEL[l.category] ? '' : l.concept}
+                                    placeholder={compact ? 'Detalle opcional (ej. Copa Pony 2026)' : 'Ej. Copa Pony 2026 — Sub-12'}
                                     maxLength={120}
                                     readOnly={l.category === 'excedente' && l.extra_hours != null}
-                                    onChange={(e) => update(idx, { concept: e.target.value })}
+                                    onChange={(e) => update(idx, { concept: e.target.value === '' && compact ? CHARGE_CATEGORY_LABEL[l.category] : e.target.value })}
                                 />
                             )}
                             {mode === 'multi' && isMonthly && l.amount == null ? (
@@ -172,7 +172,7 @@ export function NewChargeLines({
                             <Input
                                 aria-label="Vence"
                                 type="date"
-                                className={compact ? 'h-9 w-full min-w-0 text-sm order-5 sm:order-none' : 'h-9 text-sm'}
+                                className={compact ? 'h-9 w-full min-w-0 max-w-full appearance-none text-sm order-5 sm:order-none' : 'h-9 text-sm'}
                                 min={minDue}
                                 value={l.due_date}
                                 onChange={(e) => update(idx, { due_date: e.target.value })}
