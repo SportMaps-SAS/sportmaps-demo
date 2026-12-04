@@ -31,10 +31,12 @@ import { supabase } from '../config/supabase';
 import { requireAuth, AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { emitInvoiceForPayment, backfillInvoices, voidInvoice } from '../services/invoicing.service';
 import { listSupportedProviders } from '../services/invoicing';
+import { precargarDesdeArchivo, resumenPrecarga } from '../services/precarga-factura.service';
 import {
     CorrectionConceptCode,
     isCorrectionConceptCode,
     CREDIT_NOTE_OBSERVATION_MAX,
+    validarBaseUrlFactus,
 } from '../services/invoicing/types';
 import { parseInvoiceListQuery, pageRange, totalPages } from '../services/invoicing/list-query';
 
@@ -45,8 +47,9 @@ const OWNER_TYPES: OwnerType[] = ['school', 'vendor', 'organizer'];
 
 const ProviderUpsertSchema = z.object({
     provider: z.string().min(2),                       // text libre: cualquier PAC soportado
-    credentials: z.record(z.string(), z.any()).default({}),   // {client_id, client_secret, username, password, base_url?}
-    config: z.record(z.string(), z.any()).default({}),        // {numbering_range_id, default_municipality_id?, ...}
+    // Opcionales A PROPÓSITO (sin .default({})): ausente = «no tocar», no «vaciar».
+    credentials: z.record(z.string(), z.any()).optional(),   // {client_id, client_secret, username, password, base_url?}
+    config: z.record(z.string(), z.any()).optional(),        // {numbering_range_id, default_municipality_id?, ...}
     sandbox: z.boolean().optional(),
     isDefault: z.boolean().optional(),
     enabled: z.boolean().optional(),
@@ -202,21 +205,42 @@ router.post('/providers/:ownerType/:ownerId', requireAuth, async (req: Authentic
 
     const p = parsed.data;
 
-    // `enabled` ausente NO prende el facturador. Antes valía `p.enabled ?? true`
-    // y el formulario mandaba siempre true: editar cualquier dato (p. ej. el
-    // rango de notas crédito) reactivaba en silencio la emisión de una escuela
-    // que alguien había apagado a propósito. Ahora: si no viene, se conserva el
-    // valor de la fila; solo una fila NUEVA nace encendida.
-    let enabled = p.enabled;
-    if (enabled === undefined) {
-        const { data: actual } = await supabase
-            .from('electronic_invoice_providers')
-            .select('enabled')
-            .eq('owner_type', ownerType)
-            .eq('owner_id', ownerId)
-            .eq('provider', p.provider)
-            .maybeSingle();
-        enabled = actual ? actual.enabled === true : true;
+    // Guardado PARCIAL = merge sobre la fila actual. Antes el upsert pisaba
+    // credentials con {} (borraba las credenciales del PAC), config con {} y
+    // devolvía sandbox a true / is_default a false por omisión: guardar solo el
+    // rango de notas crédito dejaba la escuela sin credenciales y en sandbox.
+    //
+    // `enabled` ausente tampoco prende el facturador: si no viene, se conserva
+    // el valor de la fila; solo una fila NUEVA nace encendida (antes valía
+    // `p.enabled ?? true` y editar cualquier dato reactivaba en silencio la
+    // emisión de una escuela que alguien había apagado a propósito).
+    const { data: actual } = await supabase
+        .from('electronic_invoice_providers')
+        .select('enabled, credentials, config, sandbox, is_default')
+        .eq('owner_type', ownerType)
+        .eq('owner_id', ownerId)
+        .eq('provider', p.provider)
+        .maybeSingle();
+
+    const enabled = p.enabled !== undefined ? p.enabled : (actual ? actual.enabled === true : true);
+
+    // Un valor vacío ('' o null) en credentials significa «no lo cambio»: los
+    // secretos son write-only y el formulario los manda en blanco si no se tocan.
+    const credentials: Record<string, any> = { ...((actual?.credentials as Record<string, any> | null) ?? {}) };
+    for (const [k, v] of Object.entries(p.credentials ?? {})) {
+        if (v !== '' && v !== null && v !== undefined) credentials[k] = v;
+    }
+    // En config, null borra la clave explícitamente; el resto se mezcla.
+    const config: Record<string, any> = { ...((actual?.config as Record<string, any> | null) ?? {}) };
+    for (const [k, v] of Object.entries(p.config ?? {})) {
+        if (v === null) delete config[k];
+        else if (v !== undefined) config[k] = v;
+    }
+
+    // base_url solo puede apuntar a un host de Factus (ver validarBaseUrlFactus).
+    if (/^factus/i.test(p.provider) && credentials.base_url) {
+        try { validarBaseUrlFactus(credentials.base_url); }
+        catch (e: any) { return res.status(400).json({ error: 'invalid_base_url', message: e?.message }); }
     }
 
     const { data, error } = await supabase
@@ -226,10 +250,10 @@ router.post('/providers/:ownerType/:ownerId', requireAuth, async (req: Authentic
                 owner_type: ownerType,
                 owner_id: ownerId,
                 provider: p.provider,
-                credentials: p.credentials,
-                config: p.config,
-                sandbox: p.sandbox ?? true,
-                is_default: p.isDefault ?? false,
+                credentials,
+                config,
+                sandbox: p.sandbox ?? (actual ? actual.sandbox !== false : true),
+                is_default: p.isDefault ?? (actual ? actual.is_default === true : false),
                 enabled,
                 updated_at: new Date().toISOString(),
             },
@@ -720,6 +744,66 @@ router.get('/by-payment/:paymentId', requireAuth, async (req: AuthenticatedReque
     if (!owns && !isPayer) return res.status(403).json({ error: 'forbidden' });
 
     return res.status(200).json({ invoice });
+});
+
+// ─── Precarga de datos de factura (spec factura-electronica-precarga-y-confirmacion) ──
+
+const FilaArchivoSchema = z.object({
+    docDeportista: z.string().max(40).nullish(),
+    nombreDeportista: z.string().max(200).nullish(),
+    telefono: z.string().max(40).nullish(),
+    correo: z.string().max(254).nullish(),
+    tipoDocumento: z.string().max(60).nullish(),
+    numeroDocumento: z.string().max(40).nullish(),
+    nombreFactura: z.string().max(200).nullish(),
+    correoFactura: z.string().max(254).nullish(),
+    direccion: z.string().max(200).nullish(),
+    ciudadDane: z.string().max(10).nullish(),
+});
+const PrecargaSchema = z.object({
+    filas: z.array(FilaArchivoSchema).max(5000),
+    dryRun: z.boolean().default(true),
+    plazoDias: z.number().int().min(1).max(60).optional(),
+    incluirSinDatos: z.boolean().default(true),
+    origen: z.string().max(120).optional(),
+});
+
+/**
+ * POST /precarga/school/:schoolId — casa el archivo de la escuela con sus
+ * pagadores y deja los datos 'por_confirmar'. dryRun (por defecto) solo
+ * devuelve el reporte. Nunca pisa a quien ya respondió (lo garantiza el SQL).
+ */
+router.post('/precarga/school/:schoolId', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const { schoolId } = req.params as { schoolId: string };
+    const parsed = PrecargaSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'invalid_body', details: parsed.error.issues });
+    if (!(await canManageFinances(req.user.id, 'school', schoolId))) {
+        return res.status(403).json({ error: 'forbidden' });
+    }
+    try {
+        const reporte = await precargarDesdeArchivo({ schoolId, ...parsed.data });
+        if (reporte.resultado && !reporte.resultado.ok) {
+            return res.status(reporte.resultado.error === 'no_disponible' ? 503 : 400).json(reporte);
+        }
+        return res.json(reporte);
+    } catch (err: any) {
+        (req as any).log?.error({ err: err?.message, schoolId }, 'precarga de factura falló');
+        return res.status(500).json({ error: 'precarga_fallo' });
+    }
+});
+
+/** GET /precarga/school/:schoolId/resumen — cuántos confirmados, por confirmar, etc. */
+router.get('/precarga/school/:schoolId/resumen', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const { schoolId } = req.params as { schoolId: string };
+    if (!(await canManageFinances(req.user.id, 'school', schoolId))) {
+        return res.status(403).json({ error: 'forbidden' });
+    }
+    try {
+        return res.json(await resumenPrecarga(schoolId));
+    } catch (err: any) {
+        (req as any).log?.error({ err: err?.message, schoolId }, 'resumen de precarga falló');
+        return res.status(500).json({ error: 'resumen_fallo' });
+    }
 });
 
 export default router;

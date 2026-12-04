@@ -27,6 +27,30 @@ export type Resultado =
     | { ok: true }
     | { ok: false; status: 403 | 404; error: string };
 
+/**
+ * Roles que ven DINERO en los reportes de escuela (D-ROL, contabilidad-v2 §3.3/§3.8):
+ * administración + contador (lectura total). coach/staff/viewer = cero dinero. El reporter y el auditor CONSERVAN la lectura de dinero (decisión del dueño del producto 2026-12-04; contradice a propósito la matriz D-ROL de contabilidad-v2 §3.8)
+ */
+export const ROLES_DINERO_REPORTES = ['owner', 'super_admin', 'admin', 'school_admin', 'accountant', 'auditor', 'reporter'] as const;
+
+export const puedeVerDinero = (role?: string | null): boolean =>
+    (ROLES_DINERO_REPORTES as readonly string[]).includes(role ?? '');
+
+/**
+ * Fórmula única de ingreso D-ING (réplica de finance_income_amount, mig 20261003202419):
+ *   paid    → LEAST(amount, COALESCE(amount_paid, amount))
+ *   partial → LEAST(amount, COALESCE(amount_paid, 0))
+ *   otro    → 0
+ * Un excedente (amount_paid > amount) NO es ingreso del cobro.
+ */
+export const ingresoRecibido = (p: { status?: string | null; amount?: unknown; amount_paid?: unknown }): number => {
+    if (p.status !== 'paid' && p.status !== 'partial') return 0;
+    const amount = Number(p.amount) || 0;
+    const paidRaw = p.amount_paid === null || p.amount_paid === undefined ? null : Number(p.amount_paid);
+    const paid = paidRaw === null || Number.isNaN(paidRaw) ? (p.status === 'paid' ? amount : 0) : paidRaw;
+    return Math.min(amount, paid);
+};
+
 const esAdmin = (role?: string | null) => (ROLES_ADMIN_INFORMES as readonly string[]).includes(role ?? '');
 
 /**

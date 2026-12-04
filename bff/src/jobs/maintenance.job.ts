@@ -7,7 +7,8 @@ import {
 } from '../services/wompi.service';
 import { reprocessOrphanWebhooks } from '../services/webhook-reprocess.service';
 import { tocaAvisarBloqueoPac, mensajeBloqueoPac } from '../services/invoicing/bloqueo-pac-aviso';
-import { autoEmitPendingInvoices, autoEmitPendingMarketplaceInvoices, autoEmitPendingOrders, reconcilePendingInvoices, FACTURA_ATASCADA_HORAS } from '../services/invoicing.service';
+import { enviarAvisosConfirmarFactura } from './factura-confirmar-avisos.job';
+import { autoEmitPendingInvoices, autoEmitRezagoPorEscuela, autoEmitPendingMarketplaceInvoices, autoEmitPendingOrders, reconcilePendingInvoices, FACTURA_ATASCADA_HORAS } from '../services/invoicing.service';
 
 import { runGlosaNotifications } from './glosa-notifications.job';
 import { isStoreEnabled } from '../services/store-flag.service';
@@ -315,6 +316,26 @@ export function initMaintenanceJobs() {
         } catch (err: any) {
             Sentry.captureException(err);
             console.error('[CRON] Error en auto-facturación (escuela):', err?.message || err);
+        }
+        // Rezago opt-in por escuela (config.facturar_desde): una vez por hora por escuela.
+        try {
+            const rz = await autoEmitRezagoPorEscuela();
+            if (rz.escuelas > 0) {
+                console.log(`[CRON] Rezago de facturas: escuelas=${rz.escuelas} emitted=${rz.emitted} skipped=${rz.skipped} failed=${rz.failed}`);
+            }
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en rezago de facturas:', err?.message || err);
+        }
+        // Aviso único «confirma tus datos de factura» (plantilla factura_confirmar_datos).
+        try {
+            const av = await enviarAvisosConfirmarFactura();
+            if (av.leidas > 0) {
+                console.log(`[CRON] Avisos de factura: leidas=${av.leidas} enviados=${av.enviados} descartados=${av.descartados} pendientes=${av.pendientes}`);
+            }
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en avisos de factura:', err?.message || err);
         }
         try {
             const rm = await autoEmitPendingMarketplaceInvoices();

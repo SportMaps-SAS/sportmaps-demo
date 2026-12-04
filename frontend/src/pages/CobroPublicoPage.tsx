@@ -51,11 +51,11 @@ import { BFFError } from '@/lib/api/bffClient';
 import { textoBotonLinkDePago } from '@/lib/payment-accounts';
 import { cargarWidgetWompi } from '@/lib/wompiWidget';
 import {
-    abrirWidgetWompi, guardarFacturaPublica, iniciarPagoCobroPublico, obtenerCobroPublico, obtenerFacturaPublica,
+    abrirWidgetWompi, confirmarFacturaPublica, guardarFacturaPublica, iniciarPagoCobroPublico, obtenerCobroPublico, obtenerFacturaPublica,
     subirComprobanteCobroPublico, type EstadoCobro, type VistaCobroPublico,
 } from '@/lib/api/cobroPublico';
 import { FacturaElectronicaPreferencia } from '@/components/billing/FacturaElectronicaPreferencia';
-import { ETIQUETA_TIPO, esTipoDocumento, type ResumenFacturaPublica } from '@/lib/facturaElectronica';
+import { ETIQUETA_TIPO, esTipoDocumento, mensajeErrorGuardarFactura, type ResumenFacturaPublica } from '@/lib/facturaElectronica';
 
 const cop = (n: number) =>
     new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(n);
@@ -503,6 +503,22 @@ function BloqueSubirComprobante({ token, hayWhatsApp, onSubido }: {
     );
 }
 
+/**
+ * Precarga de la escuela por confirmar, SOLO con lo enmascarado que da el GET
+ * (el enlace se puede reenviar: nunca el documento ni el correo completos).
+ */
+function lineasPorConfirmar(r: ResumenFacturaPublica): string[] {
+    const l: string[] = [];
+    if (r.documentoTermina) {
+        const tipo = esTipoDocumento(r.tipoDocumento) ? ETIQUETA_TIPO[r.tipoDocumento] : 'Documento';
+        l.push(`${tipo} terminada en ${r.documentoTermina}`);
+    }
+    if (r.nombreEnmascarado) l.push(`A nombre de ${r.nombreEnmascarado}`);
+    if (r.correoEnmascarado) l.push(`Correo ${r.correoEnmascarado}`);
+    if (r.tieneDireccion) l.push('Dirección registrada');
+    return l;
+}
+
 /** Línea enmascarada: "Cédula de ciudadanía terminada en 4050, correo ju•••@gmail.com". */
 function resumenEnmascarado(r: ResumenFacturaPublica): string | null {
     if (!r.tieneDatos) return null;
@@ -512,14 +528,21 @@ function resumenEnmascarado(r: ResumenFacturaPublica): string | null {
 
 function BloqueFacturaPublica({ token }: { token: string }) {
     const [resumen, setResumen] = useState<ResumenFacturaPublica | null>(null);
+    const [falloCarga, setFalloCarga] = useState(false);
     const ref = useRef<HTMLElement | null>(null);
     const desdeCorreo = typeof window !== 'undefined' && window.location.hash === '#factura';
 
     const recargar = useCallback(async () => {
         try {
             setResumen(await obtenerFacturaPublica(token));
-        } catch {
-            setResumen(null);   // sin bloque: la página de pago no depende de esto
+            setFalloCarga(false);
+        } catch (e) {
+            // La página de pago no depende de esto, pero no se esconde un
+            // fallo: 404 = el enlace no ofrece factura (sin bloque); otro
+            // error = aviso discreto con «Reintentar».
+            setResumen(null);
+            const status = (e as { status?: number } | null)?.status;
+            setFalloCarga(status !== 404 && status !== 410);
         }
     }, [token]);
 
@@ -530,6 +553,14 @@ function BloqueFacturaPublica({ token }: { token: string }) {
         if (resumen?.disponible && desdeCorreo) ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, [resumen, desdeCorreo]);
 
+    if (falloCarga) {
+        return (
+            <section id="factura" className="rounded-2xl bg-white p-5 shadow-sm space-y-2">
+                <p className="text-sm text-gray-700">No pudimos cargar tus datos de factura electrónica. Tu pago no se ve afectado.</p>
+                <Button type="button" variant="outline" size="sm" onClick={() => { void recargar(); }}>Reintentar</Button>
+            </section>
+        );
+    }
     if (!resumen?.disponible || !resumen.pagador) return null;
 
     return (
@@ -544,7 +575,25 @@ function BloqueFacturaPublica({ token }: { token: string }) {
                         await recargar();
                         return null;
                     } catch (e) {
-                        return (e as Error).message || 'No pudimos guardar tus datos. Intenta de nuevo.';
+                        return mensajeErrorGuardarFactura(e);
+                    }
+                }}
+                porConfirmar={resumen.porConfirmar
+                    ? { lineas: lineasPorConfirmar(resumen), faltan: resumen.faltan ?? [] }
+                    : null}
+                onConfirmar={async () => {
+                    const r = await confirmarFacturaPublica(token);
+                    if (r.ok) await recargar();
+                    return r;
+                }}
+                onCompletar={async (nuevo) => {
+                    // Solo lo nuevo: el BFF lo completa con lo precargado.
+                    try {
+                        await guardarFacturaPublica(token, { preferencia: 'quiere', ...nuevo });
+                        await recargar();
+                        return null;
+                    } catch (e) {
+                        return mensajeErrorGuardarFactura(e);
                     }
                 }}
             />

@@ -4,6 +4,7 @@ import { requireAuth, requireRole, AuthenticatedRequest } from '../middlewares/a
 import { todayInZone, addDaysToDateString } from '../utils/businessDate';
 import { armarInformeCartera, guardarAjusteInforme, informeACsv, leerAjusteInforme } from '../services/informe-cartera.service';
 import { resolverAccesoEquipo } from '../services/team-access.service';
+import { ingresoRecibido, puedeVerDinero } from '../services/report-access.service';
 
 const router = Router();
 
@@ -60,12 +61,8 @@ async function fetchRowsForIds<T>(ids: string[], build: (chunk: string[]) => any
     return pages.flat();
 }
 
-/**
- * Suma de dinero realmente recibido. `paid` cuenta por el total del cobro y
- * `partial` solo por lo abonado — sumar `amount` de un abono infla el ingreso.
- */
-const receivedAmount = (p: { status?: string | null; amount?: unknown; amount_paid?: unknown }): number =>
-    Number(p.status === 'partial' ? (p.amount_paid ?? 0) : p.amount) || 0;
+/** Dinero recibido por la fórmula única D-ING (ver report-access.service). */
+const receivedAmount = ingresoRecibido;
 
 /**
  * Días entre dos 'YYYY-MM-DD', positivo si `b` es posterior a `a`. Misma
@@ -221,7 +218,7 @@ export async function ocupacionYCrecimiento(schoolId: string, branchFilterId: st
 router.get(
     '/school/summary',
     requireAuth,
-    requireRole('owner', 'super_admin', 'admin', 'auditor', 'reporter', 'school_admin'),
+    requireRole('owner', 'super_admin', 'admin', 'accountant', 'auditor', 'reporter', 'school_admin'),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
         try {
             const { schoolId } = req;
@@ -235,8 +232,11 @@ router.get(
             //    Si esta consulta falla, el endpoint falla: devolver el reporte con
             //    `totalRevenue: 0` se lee como "no hubo ingresos". El frontend ya
             //    tiene su propio fallback contra Supabase para este caso.
-            const multiBranch = branchFilterId ? await schoolHasManyBranches(schoolId) : false;
-            const payments: any[] = await fetchAllRows<any>(() => {
+            // Sin dinero: viewer/coach/staff. El reporter y el auditor lo siguen viendo (decisión del producto 2026-12-04). Ni se
+            // consulta `payments`: no hay cifra que filtrar después.
+            const verDinero = puedeVerDinero(req.role);
+            const multiBranch = verDinero && branchFilterId ? await schoolHasManyBranches(schoolId) : false;
+            const payments: any[] = !verDinero ? [] : await fetchAllRows<any>(() => {
                 let q = supabase
                     .from('payments')
                     .select('amount, amount_paid, status, concept')
@@ -272,10 +272,11 @@ router.get(
                         : '0',
                     totalStudents,
                     totalCapacity: realTotalCapacity,
-                    totalRevenue: revenueSum,
+                    totalRevenue: verDinero ? revenueSum : null,
                     netGrowth: netGrowthThisMonth,
                 },
-                charts: { occupancyData, growthData: growthDataList, revenueData },
+                charts: { occupancyData, growthData: growthDataList, revenueData: verDinero ? revenueData : [] },
+                money_hidden: !verDinero,
             });
 
         } catch (err: any) {
@@ -289,11 +290,13 @@ router.get(
 router.get(
     '/reporter/dashboard',
     requireAuth,
-    requireRole('owner', 'super_admin', 'admin', 'auditor', 'reporter', 'school_admin'),
+    requireRole('owner', 'super_admin', 'admin', 'accountant', 'auditor', 'reporter', 'school_admin'),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
         try {
             const { schoolId } = req;
             const branchFilterId = getBranchFilter(req);
+            // Sin dinero: viewer/coach/staff. Reporter y auditor lo siguen viendo (decisión del producto 2026-12-04).
+            const verDinero = puedeVerDinero(req.role);
             const days = parseInt(req.query.days as string) || 30;
             const teamFilterId = (req.query.team_id as string) || undefined;
             const planFilterId = (req.query.offering_plan_id as string) || undefined;
@@ -513,7 +516,9 @@ router.get(
             // applyPaymentBranchFilter.
             paymentsQuery = applyPaymentBranchFilter(paymentsQuery, branchFilterId, multiBranch);
 
-            const { data: paymentsRaw, error: paymentsErr } = await paymentsQuery;
+            const { data: paymentsRaw, error: paymentsErr } = verDinero
+                ? await paymentsQuery
+                : { data: [] as any[], error: null };
             if (paymentsErr) throw paymentsErr;
 
             // Equipo/plan del cobro salen de la MISMA inscripción elegida arriba para
@@ -643,12 +648,14 @@ router.get(
                     .eq('school_id', schoolId)
                     .in('role', ['coach', 'staff'])
                     .order('id', { ascending: true })),
-                fetchAllRows<any>(() => supabase
-                    .from('payments')
-                    .select('id, amount, amount_paid, status, branch_id')
-                    .eq('school_id', schoolId)
-                    .in('status', ['paid', 'partial'])
-                    .order('id', { ascending: true })),
+                verDinero
+                    ? fetchAllRows<any>(() => supabase
+                        .from('payments')
+                        .select('id, amount, amount_paid, status, branch_id')
+                        .eq('school_id', schoolId)
+                        .in('status', ['paid', 'partial'])
+                        .order('id', { ascending: true }))
+                    : Promise.resolve([] as any[]),
             ]);
 
             const NO_BRANCH = '__sin_sede__';
@@ -673,7 +680,7 @@ router.get(
             staffRows.forEach((m: any) => { bucket(keyOf(m.branch_id)).coaches++; });
             paidRows.forEach((p: any) => { bucket(keyOf(p.branch_id)).income += receivedAmount(p); });
 
-            const sedes: { id: string; name: string; students: number; coaches: number; income: number }[] =
+            const sedes: { id: string; name: string; students: number; coaches: number; income: number | null }[] =
                 schoolBranches
                     .filter(b => !branchFilterId || b.id === branchFilterId)
                     .map(b => ({ id: b.id, name: b.name, ...(tally.get(b.id) ?? { students: 0, coaches: 0, income: 0 }) }));
@@ -709,8 +716,8 @@ router.get(
                         id: p.id,
                         name: p.name,
                         students: count || 0,
-                        monthly_fee: fee,
-                        revenue: (count || 0) * fee,
+                        monthly_fee: verDinero ? fee : null,
+                        revenue: verDinero ? (count || 0) * fee : null,
                     };
                 })
             );
@@ -730,13 +737,14 @@ router.get(
             // propósito: la lista está capada a 500 filas y ningún KPI puede depender
             // de cuántas quepan.
             return res.json({
-                students,
+                students: verDinero ? students : students.map(s => ({ ...s, fee: null })),
                 payments,
                 coaches,
-                sedes,
+                sedes: verDinero ? sedes : sedes.map(s => ({ ...s, income: null })),
                 teams,
                 plans,
-                revenue_potential: revenuePotential,
+                revenue_potential: verDinero ? revenuePotential : null,
+                money_hidden: !verDinero,
                 athletes_active: athletesInScope.length,
             });
 
@@ -1096,7 +1104,8 @@ router.get(
 // Misma lógica que el correo semanal (services/informe-cartera.service). Lo
 // usa Finanzas → Cartera: «Descargar informe» (CSV para Excel) y el
 // interruptor del correo de los lunes.
-const ROLES_CARTERA = ['owner', 'super_admin', 'admin', 'school_admin', 'auditor', 'reporter'] as const;
+// Cartera = dinero por cobrar: reporter, auditor y accountant leen (decisión del producto 2026-12-04).
+const ROLES_CARTERA = ['owner', 'super_admin', 'admin', 'school_admin', 'accountant', 'auditor', 'reporter'] as const;
 
 router.get(
     '/school/cartera',

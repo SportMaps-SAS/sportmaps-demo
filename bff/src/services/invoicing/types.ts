@@ -601,6 +601,30 @@ export function esRechazoPorBloqueoDelPac(message: string | null | undefined): b
 }
 
 /**
+ * Hosts a los que este BFF acepta hablarle como Factus. `credentials.base_url`
+ * lo escribe quien configura el facturador; sin allowlist, un valor arbitrario
+ * enviaba client_secret, usuario y contraseña de Factus (y los documentos) a
+ * cualquier servidor, incluido uno interno (SSRF). Extra opcional por entorno:
+ * FACTUS_ALLOWED_HOSTS="host1,host2".
+ */
+export const FACTUS_ALLOWED_HOSTS: readonly string[] = ['api.factus.com.co', 'api-sandbox.factus.com.co'];
+
+/** Devuelve la base_url normalizada (sin '/' final) o lanza un Error claro (NO de transporte). */
+export function validarBaseUrlFactus(raw: unknown): string {
+    const texto = String(raw ?? '').trim();
+    let u: URL;
+    try { u = new URL(texto); } catch { throw new Error(`Factus: credentials.base_url inválida (${texto.slice(0, 80)})`); }
+    const extra = String(process.env.FACTUS_ALLOWED_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+    const permitidos = new Set([...FACTUS_ALLOWED_HOSTS, ...extra]);
+    if (u.protocol !== 'https:' || u.username || u.password || u.port !== '' || !permitidos.has(u.hostname.toLowerCase())) {
+        throw new Error(
+            `Factus: credentials.base_url no permitida (${u.hostname}). Hosts autorizados: ${[...permitidos].join(', ')}.`,
+        );
+    }
+    return (u.origin + u.pathname).replace(/\/+$/, '');
+}
+
+/**
  * Fallo de transporte contra el PAC: la petición no llegó, no volvió, o volvió
  * ilegible. Lo importante es que en ese escenario el documento PUDO quedar
  * creado ante la DIAN con su número consumido, así que NO es un rechazo.
@@ -663,13 +687,22 @@ export async function pacJsonFetch(
 ): Promise<PacResponse> {
     let res: Response;
     try {
-        res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+        // redirect manual: las credenciales/Authorization no deben seguir una
+        // redirección a otro host.
+        res = await fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
     } catch (e: any) {
         const esTimeout = e?.name === 'TimeoutError' || e?.name === 'AbortError';
         throw new PacTransportError(
             esTimeout
                 ? `${label} sin respuesta en ${timeoutMs}ms (${url})`
                 : `${label} fallo de red: ${e?.message ?? String(e)}`,
+        );
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+        throw new PacTransportError(
+            `${label} respondió una redirección (HTTP ${res.status}) y no se sigue por seguridad; revise credentials.base_url`,
+            res.status,
         );
     }
 
@@ -708,7 +741,15 @@ export function isRetryablePacError(e: unknown): boolean {
     // fetch lanza TypeError en fallo de red y AbortError al vencer el timeout;
     // ninguna de las dos dice nada sobre si el documento existe o no.
     const name = (e as any)?.name;
-    if (name === 'AbortError' || name === 'TimeoutError' || name === 'TypeError') return true;
+    if (name === 'AbortError' || name === 'TimeoutError') return true;
     const code = (e as any)?.cause?.code ?? (e as any)?.code;
-    return typeof code === 'string' && /^(ECONN|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|UND_ERR)/.test(code);
+    if (typeof code === 'string' && /^(ECONN|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|UND_ERR)/.test(code)) return true;
+    // TypeError SOLO si es el de fetch (red caída). Cualquier otro TypeError
+    // —«Cannot read properties of undefined», un bug nuestro armando la
+    // petición— NO es transporte: tratarlo como reintentable dejaba un error de
+    // programación en 'queued' para siempre, sin que nadie lo viera.
+    if (name === 'TypeError') {
+        return /fetch failed|failed to fetch|network|socket|terminated|load failed/i.test(String((e as any)?.message ?? ''));
+    }
+    return false;
 }

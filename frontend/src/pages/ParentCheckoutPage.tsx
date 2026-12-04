@@ -193,8 +193,8 @@ export default function ParentCheckoutPage() {
     if (user?.id) {
       const checkProfile = async () => {
         setCheckingDian(true);
-        const { data } = await supabase.from('profiles').select('document_type, document_number, billing_address, billing_city_dane').eq('id', user.id).single();
-        if (data && data.document_type && data.document_number && data.billing_address && data.billing_city_dane) {
+        const { data } = await supabase.from('profiles').select('document_type, document_number, billing_address, billing_city_dane').eq('id', user.id).maybeSingle();
+        if (data && data.document_type && data.document_number && data.billing_address && /^\d{5}$/.test(String(data.billing_city_dane ?? ''))) {
           setHasCompleteDianData(true);
         } else {
           setHasCompleteDianData(false);

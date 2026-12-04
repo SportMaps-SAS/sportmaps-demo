@@ -12,129 +12,21 @@ import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { MunicipalitySelect, type MunicipalityValue } from '@/components/billing/MunicipalitySelect';
+import {
+    DOCUMENT_RULES, TIPOS_DOCUMENTO, digitoVerificacionNit, errorDeNumeroDocumento,
+    normalizarDocumentoConAvisos as normalizarDocumento, type TipoDocumento,
+} from '@/lib/documentoColombia';
 
-const DOCUMENT_TYPES = ['CC', 'CE', 'NIT', 'PASAPORTE', 'TI', 'RC'] as const;
-type DocumentType = (typeof DOCUMENT_TYPES)[number];
-
-/**
- * Reglas por tipo de documento.
- *
- * Los rangos están del lado permisivo a propósito: un documento válido que se
- * rechaza acá deja a una familia real sin poder pagar, mientras que uno raro
- * que pasa lo ataja después el propio rechazo de la DIAN. De donde salen los
- * topes: la cédula vieja llega hasta 8 dígitos y la nueva es el NUIP de 10
- * (mismo número para registro civil, tarjeta de identidad y cédula), y el NIT
- * de persona jurídica es de 9 dígitos — rangos 800000000-899999999 y desde
- * 900000000 en adelante — y se guarda SIN el dígito de verificación.
- */
-const DOCUMENT_RULES: Record<DocumentType, {
-    soloDigitos: boolean;
-    min: number;
-    max: number;
-    /** Cómo se nombra en los mensajes de error, ya con su artículo. */
-    nombre: string;
-    placeholder: string;
-}> = {
-    CC:        { soloDigitos: true,  min: 5, max: 10, nombre: 'La cédula',                placeholder: 'Ej: 1020304050' },
-    TI:        { soloDigitos: true,  min: 6, max: 11, nombre: 'La tarjeta de identidad',  placeholder: 'Ej: 1012345678' },
-    RC:        { soloDigitos: true,  min: 6, max: 11, nombre: 'El registro civil',        placeholder: 'Ej: 1012345678' },
-    NIT:       { soloDigitos: true,  min: 6, max: 10, nombre: 'El NIT',                   placeholder: 'Ej: 901929705 (sin el -1)' },
-    CE:        { soloDigitos: false, min: 4, max: 15, nombre: 'La cédula de extranjería', placeholder: 'Ej: E1234567' },
-    PASAPORTE: { soloDigitos: false, min: 5, max: 20, nombre: 'El pasaporte',             placeholder: 'Ej: AV123456' },
-};
-
-/** Pesos del DV del NIT que asigna la DIAN, aplicados de derecha a izquierda. */
-const PESOS_DV_NIT = [3, 7, 13, 17, 19, 23, 29, 37, 41, 43, 47, 53, 59, 67, 71];
-
-/**
- * Dígito de verificación del NIT: suma ponderada módulo 11; el DV es el
- * residuo cuando da 0 o 1, y si no `11 - residuo`.
- *
- * Se usa SOLO para mostrarlo como ayuda y para avisar cuando el DV que
- * alguien pegó no cuadra con el número. El DV que termina en la factura lo
- * calcula la DIAN a partir del número, así que este cálculo nunca se guarda
- * ni se manda: aunque estuviera mal, no puede quemar un número de la
- * resolución.
- */
-function digitoVerificacionNit(digitos: string): number | null {
-    if (!/^\d+$/.test(digitos) || digitos.length > PESOS_DV_NIT.length) return null;
-    const suma = digitos
-        .split('')
-        .reverse()
-        .reduce((acc, digito, i) => acc + Number(digito) * PESOS_DV_NIT[i], 0);
-    const residuo = suma % 11;
-    return residuo <= 1 ? residuo : 11 - residuo;
+type DocumentType = TipoDocumento;
+// Un código DANE de municipio tiene 5 dígitos; los de departamento con cero inicial (05001)
+// a veces quedaron guardados sin él (5001). Solo se completa el de 4 dígitos: un valor
+// vacío NO debe volverse '00000'.
+function normalizarDane(v: unknown): string {
+    const s = String(v ?? '');
+    return /^\d{4}$/.test(s) ? '0' + s : s;
 }
 
-type AvisoDocumento = { tono: 'info' | 'alerta'; texto: string };
-
-/**
- * Deja el número como se va a guardar, y devuelve qué se cambió para poder
- * decirlo en pantalla.
- *
- * La gente escribe la cédula con puntos ("1.020.304.050") y pega el NIT con
- * su dígito de verificación ("901929705-1"). Rechazar eso sería
- * técnicamente correcto y humanamente inútil: se limpia, y lo que quedó se
- * pinta debajo del campo para que quien llena el formulario vea el número
- * exacto que se guarda. La validación de abajo también corre sobre ESTE
- * valor, no sobre el tecleado, para que nunca se guarde algo distinto de lo
- * que se validó.
- */
-function normalizarDocumento(tipo: DocumentType, escrito: string): { valor: string; avisos: AvisoDocumento[] } {
-    const avisos: AvisoDocumento[] = [];
-    const crudo = (escrito ?? '').trim();
-    if (!crudo) return { valor: '', avisos };
-
-    // Separadores de miles, apóstrofos y espacios internos: nunca son parte
-    // del documento, son la forma en que se escribe a mano.
-    let valor = crudo.replace(/[\s.,'’]/g, '');
-
-    if (!DOCUMENT_RULES[tipo].soloDigitos) {
-        // La cédula de extranjería y el pasaporte sí traen letras; van en
-        // mayúscula porque así están impresas y así se comparan después.
-        valor = valor.toUpperCase();
-        if (valor !== crudo) avisos.push({ tono: 'info', texto: `Se guardará ${valor}` });
-        return { valor, avisos };
-    }
-
-    if (tipo === 'NIT') {
-        const conSeparador = valor.match(/^(\d+)[-–—/](\d)$/);
-        let dvPegado: string | null = null;
-        if (conSeparador) {
-            dvPegado = conSeparador[2];
-            valor = conSeparador[1];
-        } else if (/^[89]\d{9}$/.test(valor)) {
-            // Diez dígitos que arrancan en 8 o 9 no pueden ser una cédula (las
-            // de 10 dígitos son NUIP y empiezan en 1) y el NIT de empresa es de
-            // 9: ese dígito de más es el de verificación, escrito sin guion. Un
-            // NIT de 10 dígitos que empieza en 1 (persona natural facturando
-            // con su cédula) se deja intacto justamente por eso.
-            dvPegado = valor.slice(-1);
-            valor = valor.slice(0, -1);
-        }
-
-        if (dvPegado !== null) {
-            avisos.push({ tono: 'info', texto: `Quitamos el dígito de verificación (${dvPegado}): se guardará ${valor}.` });
-            const dv = digitoVerificacionNit(valor);
-            // Un DV que no cuadra casi siempre significa que el número base
-            // está mal tecleado. No se bloquea (el DV que vale lo calcula la
-            // DIAN), pero se dice, porque es la última oportunidad de atajarlo
-            // antes de quemar una factura.
-            if (dv !== null && String(dv) !== dvPegado) {
-                avisos.push({
-                    tono: 'alerta',
-                    texto: `El dígito de verificación de ${valor} es ${dv}, no ${dvPegado}. Revisa el número antes de guardar.`,
-                });
-            }
-        } else if (valor !== crudo) {
-            avisos.push({ tono: 'info', texto: `Se guardará ${valor}` });
-        }
-        return { valor, avisos };
-    }
-
-    if (valor !== crudo) avisos.push({ tono: 'info', texto: `Se guardará ${valor}` });
-    return { valor, avisos };
-}
+const DOCUMENT_TYPES = TIPOS_DOCUMENTO;
 
 const billingSchema = z.object({
     // Zod 4 quito `required_error` en favor de `error`. Era el unico uso que
@@ -161,43 +53,10 @@ const billingSchema = z.object({
     // resolución. Por eso la regla vive acá y no en un `min(5)` genérico.
     // Todos los issues apuntan a `document_number` para que el mensaje salga
     // donde ya está su <p> de error.
-    const regla = DOCUMENT_RULES[data.document_type];
     const { valor } = normalizarDocumento(data.document_type, data.document_number);
-    const problema = (message: string) => ctx.addIssue({ code: 'custom', path: ['document_number'], message });
-
-    if (!valor) {
-        problema('Escribe el número de documento');
-        return;
-    }
-
-    if (regla.soloDigitos) {
-        if (!/^\d+$/.test(valor)) {
-            problema(
-                tipoConLetras(data.document_type)
-                    ? `${regla.nombre} debe tener solo números, sin puntos, guiones ni espacios. Si el documento trae letras, es cédula de extranjería o pasaporte.`
-                    : `${regla.nombre} debe tener solo números, sin puntos, guiones ni espacios.`,
-            );
-            return;
-        }
-    } else if (!/^[0-9A-Z]+$/.test(valor)) {
-        problema(`${regla.nombre} solo admite letras y números, sin guiones ni otros símbolos.`);
-        return;
-    }
-
-    const unidad = regla.soloDigitos ? 'dígitos' : 'caracteres';
-    if (valor.length < regla.min) {
-        problema(`${regla.nombre} debe tener al menos ${regla.min} ${unidad} y escribiste ${valor.length}. Revisa que no falte ningún número.`);
-        return;
-    }
-    if (valor.length > regla.max) {
-        problema(`${regla.nombre} tiene máximo ${regla.max} ${unidad} y escribiste ${valor.length}. Revisa que no sobre ningún número.`);
-    }
+    const problema = errorDeNumeroDocumento(data.document_type, valor);
+    if (problema) ctx.addIssue({ code: 'custom', path: ['document_number'], message: problema });
 });
-
-/** Los tipos donde una letra es señal de que se eligió el tipo equivocado. */
-function tipoConLetras(tipo: DocumentType) {
-    return tipo === 'CC' || tipo === 'TI' || tipo === 'RC';
-}
 
 type BillingFormValues = z.infer<typeof billingSchema>;
 
@@ -274,7 +133,7 @@ export function BillingDetailsForm({
                     // para facturar y dejarlo pasar como válido reviviría el
                     // bug que el selector vino a cerrar.
                     billing_city_dane: /^\d{4,5}$/.test(String(data.billing_city_dane ?? ''))
-                        ? String(data.billing_city_dane)
+                        ? normalizarDane(data.billing_city_dane)
                         : '',
                 });
 
@@ -282,7 +141,7 @@ export function BillingDetailsForm({
                 // resolver el código contra el catálogo (el mismo import
                 // diferido que usa MunicipalitySelect: si ya se cargó, sale
                 // de la caché del bundler y no cuesta otra descarga).
-                const codigo = String(data.billing_city_dane ?? '');
+                const codigo = normalizarDane(data.billing_city_dane);
                 if (/^\d{4,5}$/.test(codigo)) {
                     try {
                         const mod = await import('@/data/dane-municipios.json');

@@ -5,7 +5,7 @@
  */
 
 import { bffClient, BFFError, BFF_URL } from '@/lib/api/bffClient';
-import type { DatosFactura, ResumenFacturaPublica } from '@/lib/facturaElectronica';
+import { filtrarFaltantes, type DatosFactura, type ResultadoConfirmarFactura, type ResumenFacturaPublica } from '@/lib/facturaElectronica';
 
 export type EstadoCobro = 'pendiente' | 'vencido' | 'en_revision' | 'pagado' | 'abono' | 'anulado' | 'rechazado';
 
@@ -126,6 +126,24 @@ export const obtenerFacturaPublica = (token: string) =>
 
 export const guardarFacturaPublica = (token: string, datos: DatosFactura) =>
     bffClient.put<{ ok: true }>(`/api/v1/public/cobro/${enc(token)}/factura`, datos, undefined, 'public');
+
+/**
+ * «Sí, están bien»: confirma lo que precargó la escuela sin reenviarlo (el
+ * enlace solo ve lo enmascarado). 422 `{code:'faltan_datos', faltan}` → el
+ * formulario pide solo eso por el PUT de arriba (el BFF completa lo demás).
+ */
+export async function confirmarFacturaPublica(token: string): Promise<ResultadoConfirmarFactura> {
+    try {
+        await bffClient.post<{ ok: true }>(`/api/v1/public/cobro/${enc(token)}/factura/confirmar`, {}, undefined, 'public');
+        return { ok: true };
+    } catch (e) {
+        const err = e as BFFError;
+        const body = (err?.body ?? null) as { code?: string; faltan?: unknown } | null;
+        const faltan = filtrarFaltantes(body?.faltan);
+        if (err?.status === 422 && faltan.length > 0) return { ok: false, faltan };
+        return { ok: false, error: err?.message || 'No pudimos confirmar tus datos. Intenta de nuevo.' };
+    }
+}
 
 // ─── Comprobante por el enlace (escuelas sin WhatsApp) ──────────────────────
 

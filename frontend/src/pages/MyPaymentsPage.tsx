@@ -151,7 +151,7 @@ export default function MyPaymentsPage() {
   // Facturas electrónicas emitidas, mapeadas por payment_id (para mostrar el
   // botón "Factura" en los pagos que ya la tienen). La RLS deja al padre leer
   // la factura de su propio pago.
-  const [invoiceMap, setInvoiceMap] = useState<Record<string, { number: string | null; public_url: string | null }>>({});
+  const [invoiceMap, setInvoiceMap] = useState<Record<string, { number: string | null; public_url: string | null; status?: string | null }>>({});
 
   useEffect(() => {
     if (user && profile) {
@@ -375,16 +375,26 @@ export default function MyPaymentsPage() {
 
       // ── PASO 3.5: Facturas electrónicas emitidas por pago ─────────────────
       if (paymentIds.length > 0) {
-        const { data: invRows } = await supabase
+        const { data: invRows, error: invError } = await supabase
           .from('electronic_invoices')
           .select('payment_id, number, public_url, status')
           .in('payment_id', paymentIds)
           .in('status', ['accepted', 'sent']);
+        if (invError) {
+          // No rompe la vista de pagos, pero tampoco se calla: sin esto un
+          // fallo se ve como «no hay facturas».
+          console.error('Error cargando facturas electrónicas:', invError);
+          toast({
+            title: 'No pudimos cargar tus facturas',
+            description: 'Tus pagos se ven bien; las facturas pueden no aparecer. Recarga la página para reintentar.',
+            variant: 'destructive',
+          });
+        }
         setInvoiceMap(
           Object.fromEntries(
             (invRows || [])
               .filter((r: any) => r.payment_id)
-              .map((r: any) => [r.payment_id, { number: r.number, public_url: r.public_url }]),
+              .map((r: any) => [r.payment_id, { number: r.number, public_url: r.public_url, status: r.status }]),
           ),
         );
       }
