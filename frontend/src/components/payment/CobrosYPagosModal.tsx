@@ -4,6 +4,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { cobrosV2Activo } from '@/lib/cobrosV2Flag';
 import { Label } from '@/components/ui/label';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { useSchoolContext } from '@/hooks/useSchoolContext';
@@ -149,6 +150,10 @@ export function CobrosYPagosDialog({
     const canOverage = canChargeOverage(currentUserRole);
 
     const [mode, setMode] = useState<'single' | 'multi'>(initialMode);
+    // Rediseño (una columna + franja de pago fija): apagado salvo `?cobros=v2` (lib/cobrosV2Flag).
+    const v2 = useMemo(() => cobrosV2Activo(), []);
+    // Si la escuela tocó «Ya lo pagaron», el rediseño deja de encenderlo solo.
+    const pagoTocado = useRef(false);
     const clientRequestId = useRef<string>(newClientRequestId());
     const enviando = useRef(false);
 
@@ -167,7 +172,7 @@ export function CobrosYPagosDialog({
     const [chargesError, setChargesError] = useState<string | null>(null);
     const [severalMonthsMin, setSeveralMonthsMin] = useState<number | null>(3);
     const [suggestions, setSuggestions] = useState<ChargeSuggestions | null>(null);
-    const [payment, setPayment] = useState<PaymentDraft>(emptyPaymentDraft(today, true));
+    const [payment, setPayment] = useState<PaymentDraft>(emptyPaymentDraft(today, !v2));
 
     // Común
     const [lines, setLines] = useState<NewLineDraft[]>([]);
@@ -208,6 +213,7 @@ export function CobrosYPagosDialog({
         clientRequestId.current = newClientRequestId();
         setDuplicadoReciente(null);
         setMode(initialMode);
+        pagoTocado.current = false;
         setAthleteId(null);
         setNewAthleteOn(false);
         setNewAthlete(emptyNewAthlete());
@@ -216,7 +222,7 @@ export function CobrosYPagosDialog({
         setDrafts({});
         setChargesError(null);
         setSuggestions(null);
-        setPayment(emptyPaymentDraft(todayColombia(), true));
+        setPayment(emptyPaymentDraft(todayColombia(), !v2));
         setLines(initialMode === 'multi' ? [newLineDraft({ category: 'torneo', due_date: addDays(todayColombia(), 10), amount: null, pay: false })] : []);
         setGlobal({ ...emptyDiscount(), enabled: false });
         setNotify(false);
@@ -383,7 +389,7 @@ export function CobrosYPagosDialog({
         setVentaDeHoras(null);
         setLines(h.lineas);
         setHorasAparte(null);
-        setPayment(emptyPaymentDraft(todayColombia(), true));
+        setPayment(emptyPaymentDraft(todayColombia(), !v2));
         setDrafts({});
         setGlobal({ ...emptyDiscount(), enabled: false });
         setNotify(false);
@@ -679,16 +685,111 @@ export function CobrosYPagosDialog({
         }
     };
 
+    // Rediseño: «Ya lo pagaron» arranca apagado y se enciende solo al marcar el primer pendiente.
+    useEffect(() => {
+        if (!v2 || pagoTocado.current || payment.on || mode !== 'single') return;
+        if (Object.values(drafts).some((d) => d.selected)) {
+            setPayment((p) => ({ ...p, on: true }));
+            setLines((ls) => ls.map((l) => ({ ...l, pay: true })));
+        }
+    }, [v2, drafts, payment.on, mode]);
+
     const locked = lockAthlete ?? !!initialAthleteId;
     const title = mode === 'multi' ? 'Cobros y pagos · varios atletas' : 'Cobros y pagos';
     const subtitle = mode === 'multi'
         ? `${schoolName ?? 'La escuela'} · genera los mismos cobros a varios atletas`
         : `${schoolName ?? 'La escuela'} · registra lo que pagó y crea cobros nuevos`;
 
+    // Piezas del panel derecho. En el modo clásico van juntas en una columna lateral; en el rediseño (v2)
+    // se reparten: el pago va en una franja fija sobre el total y el resto debajo de los cobros.
+    const descuentoNode = (<>{canDiscount && (
+                                        <GlobalDiscount
+                                            mode={mode}
+                                            value={global}
+                                            onChange={onGlobalChange}
+                                            targets={globalTargets}
+                                            onToggleTarget={toggleGlobalTarget}
+                                            error={mode === 'single' ? single.generalError : null}
+                                        />
+                                    )}
+                                    </>);
+    const horasAparteNode = (<>{mode === 'single' && horasAparte && (
+                                        <div className="rounded-lg border border-primary/30 bg-primary/5 p-2.5 text-xs space-y-1.5" data-testid="cyp-horas-aparte">
+                                            <p>
+                                                <b>Horas aparte:</b> {formatHoras(horasAparte.horas)} h por {formatPesos(horasAparte.monto)}. Se registran en una segunda operación, con su propio pago, al terminar esta.
+                                            </p>
+                                            <Button type="button" variant="ghost" size="sm" className="h-7 text-xs px-2" onClick={volverAIncluirHoras}>Volver a incluirlas aquí</Button>
+                                        </div>
+                                    )}
+                                    </>);
+    const paymentNode = (<>{mode === 'single' && (
+                                        <PaymentBlock
+                                            compact={v2}
+                                            value={payment}
+                                            onChange={(p) => {
+                                                if (p.on !== payment.on) { pagoTocado.current = true; setLines((ls) => ls.map((l) => ({ ...l, pay: p.on }))); }
+                                                setPayment(p);
+                                            }}
+                                            today={today}
+                                            schoolId={schoolId}
+                                            totalToPay={payTotal}
+                                            expectedAmount={payTotal}
+                                            paymentCategory={receiptCategory}
+                                            payerProfileId={newAthleteOn ? null : payerProfileId}
+                                            payerName={payerName}
+                                            payerKind={selected?.athlete_type === 'adult' ? 'adult_athlete' : 'guardian'}
+                                            invoicingEnabled={hasAddon('invoicing')}
+                                            comprobante={comprobante}
+                                            onSepararHoras={separarHoras}
+                                        />
+                                    )}
+                                    </>);
+    const avisosNode = (<>{previewFresh && preview?.recent_duplicates?.length ? (
+                                        <p className="rounded-lg border border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 p-2 text-xs flex items-start gap-1.5" data-testid="cyp-aviso-duplicado">
+                                            <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-amber-600" />
+                                            Ojo: este mismo cobro ya se registró {textoCobroReciente(preview.recent_duplicates[0])}. Si lo confirmas te pediremos una confirmación más.
+                                        </p>
+                                    ) : null}
+                                    {previewFresh && preview?.saldo_a_favor?.length ? (
+                                        <p className="rounded-lg border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 p-2 text-xs flex items-start gap-1.5" data-testid="cyp-aviso-saldo-a-favor">
+                                            <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-emerald-600" />
+                                            {preview.saldo_a_favor.length === 1
+                                                ? `Tiene ${formatCurrency(preview.saldo_a_favor[0].disponible)} de saldo a favor: se descuenta solo del cobro pendiente más antiguo al generar. El total final puede quedar menor que el que ves.`
+                                                : `${preview.saldo_a_favor.length} atletas tienen saldo a favor (${formatCurrency(preview.saldo_a_favor.reduce((s, x) => s + x.disponible, 0))} en total): se descuenta solo de su cobro pendiente más antiguo al generar. El total final puede quedar menor.`}
+                                        </p>
+                                    ) : null}
+                                    </>);
+    const previewNode = (<><PreviewSummary
+                                        mode={mode}
+                                        local={mode === 'single'
+                                            ? single
+                                            : { toCreate: { n: multiCalc.estimatedRows, total: multiCalc.total }, toPay: { n: 0, total: 0 }, discountsTotal: multiCalc.discountsTotal, lateFeeWaived: 0, lateFeeIncluded: 0, exonerated: 0, listTotal: multiCalc.listTotal, perAthleteAmounts: multiCalc.hasPerAthleteAmounts }}
+                                        preview={preview}
+                                        fresh={previewFresh}
+                                        loading={previewLoading}
+                                        error={previewError}
+                                        onRefresh={refreshPreview}
+                                        overrides={overrides}
+                                        onToggleOverride={(o, on) => setOverrides((list) => (on
+                                            ? [...list.filter((x) => !(x.athlete === o.athlete && x.line_idx === o.line_idx)), o]
+                                            : list.filter((x) => !(x.athlete === o.athlete && x.line_idx === o.line_idx))))}
+                                        withoutPayer={mode === 'multi' ? multiResolved.withoutPayer : undefined}
+                                        omitWithoutPayer={omitWithoutPayer}
+                                        onOmitWithoutPayer={setOmitWithoutPayer}
+                                    />
+                                    </>);
+    const notaNode = (<><details className="text-[11px] text-muted-foreground">
+                                        <summary className="cursor-pointer select-none">Qué queda registrado</summary><p className="pt-1">
+                                        Queda registrado quién creó cada cobro, quién aplicó cada descuento y con qué motivo, y el valor original. Un doble clic no crea nada dos veces.
+                                    </p></details>
+                                </>);
+
     return (
         <Dialog open={open} onOpenChange={(o) => { if (!submitting) onOpenChange(o); }}>
             <DialogContent
-                className="max-w-none sm:max-w-4xl w-full h-[100dvh] sm:h-auto sm:max-h-[88vh] p-0 gap-0 flex flex-col overflow-hidden rounded-none sm:rounded-2xl"
+                className={v2
+                    ? 'max-w-none sm:max-w-3xl w-full h-[100dvh] sm:h-auto sm:max-h-[92vh] p-0 gap-0 flex flex-col overflow-hidden rounded-none sm:rounded-2xl'
+                    : 'max-w-none sm:max-w-4xl w-full h-[100dvh] sm:h-auto sm:max-h-[88vh] p-0 gap-0 flex flex-col overflow-hidden rounded-none sm:rounded-2xl'}
                 data-testid="cobros-y-pagos-modal"
             >
                 <DialogHeader className="px-4 sm:px-5 pt-3 pb-2.5 border-b shrink-0 text-left space-y-0.5">
@@ -726,7 +827,7 @@ export function CobrosYPagosDialog({
                 ) : (
                     <>
                         <div className="flex-1 overflow-y-auto">
-                            <div className="grid lg:grid-cols-[minmax(0,1fr)_19rem] min-w-0">
+                            <div className={v2 ? 'min-w-0' : 'grid lg:grid-cols-[minmax(0,1fr)_19rem] min-w-0'}>
                                 {/* ── Columna principal ── */}
                                 <div className="p-3 sm:p-4 space-y-3 min-w-0">
                                     {mode === 'single' ? (
@@ -775,6 +876,7 @@ export function CobrosYPagosDialog({
                                         <section className="space-y-1.5">
                                             <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Cobros pendientes · marca los que cubre</p>
                                             <PendingChargesSection
+                                                compact={v2}
                                                 charges={charges}
                                                 drafts={drafts}
                                                 calcByRef={singleCalcByRef}
@@ -813,84 +915,38 @@ export function CobrosYPagosDialog({
                                 </div>
 
                                 {/* ── Columna lateral (en el celular va debajo) ── */}
-                                <aside className="p-3 sm:p-4 lg:border-l bg-muted/20 space-y-3 min-w-0">
-                                    {canDiscount && (
-                                        <GlobalDiscount
-                                            mode={mode}
-                                            value={global}
-                                            onChange={onGlobalChange}
-                                            targets={globalTargets}
-                                            onToggleTarget={toggleGlobalTarget}
-                                            error={mode === 'single' ? single.generalError : null}
-                                        />
-                                    )}
-                                    {mode === 'single' && horasAparte && (
-                                        <div className="rounded-lg border border-primary/30 bg-primary/5 p-2.5 text-xs space-y-1.5" data-testid="cyp-horas-aparte">
-                                            <p>
-                                                <b>Horas aparte:</b> {formatHoras(horasAparte.horas)} h por {formatPesos(horasAparte.monto)}. Se registran en una segunda operación, con su propio pago, al terminar esta.
-                                            </p>
-                                            <Button type="button" variant="ghost" size="sm" className="h-7 text-xs px-2" onClick={volverAIncluirHoras}>Volver a incluirlas aquí</Button>
-                                        </div>
-                                    )}
-                                    {mode === 'single' && (
-                                        <PaymentBlock
-                                            value={payment}
-                                            onChange={(p) => {
-                                                if (p.on !== payment.on) setLines((ls) => ls.map((l) => ({ ...l, pay: p.on })));
-                                                setPayment(p);
-                                            }}
-                                            today={today}
-                                            schoolId={schoolId}
-                                            totalToPay={payTotal}
-                                            expectedAmount={payTotal}
-                                            paymentCategory={receiptCategory}
-                                            payerProfileId={newAthleteOn ? null : payerProfileId}
-                                            payerName={payerName}
-                                            payerKind={selected?.athlete_type === 'adult' ? 'adult_athlete' : 'guardian'}
-                                            invoicingEnabled={hasAddon('invoicing')}
-                                            comprobante={comprobante}
-                                            onSepararHoras={separarHoras}
-                                        />
-                                    )}
-                                    {previewFresh && preview?.recent_duplicates?.length ? (
-                                        <p className="rounded-lg border border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 p-2 text-xs flex items-start gap-1.5" data-testid="cyp-aviso-duplicado">
-                                            <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-amber-600" />
-                                            Ojo: este mismo cobro ya se registró {textoCobroReciente(preview.recent_duplicates[0])}. Si lo confirmas te pediremos una confirmación más.
-                                        </p>
-                                    ) : null}
-                                    {previewFresh && preview?.saldo_a_favor?.length ? (
-                                        <p className="rounded-lg border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 p-2 text-xs flex items-start gap-1.5" data-testid="cyp-aviso-saldo-a-favor">
-                                            <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-emerald-600" />
-                                            {preview.saldo_a_favor.length === 1
-                                                ? `Tiene ${formatCurrency(preview.saldo_a_favor[0].disponible)} de saldo a favor: se descuenta solo del cobro pendiente más antiguo al generar. El total final puede quedar menor que el que ves.`
-                                                : `${preview.saldo_a_favor.length} atletas tienen saldo a favor (${formatCurrency(preview.saldo_a_favor.reduce((s, x) => s + x.disponible, 0))} en total): se descuenta solo de su cobro pendiente más antiguo al generar. El total final puede quedar menor.`}
-                                        </p>
-                                    ) : null}
-                                    <PreviewSummary
-                                        mode={mode}
-                                        local={mode === 'single'
-                                            ? single
-                                            : { toCreate: { n: multiCalc.estimatedRows, total: multiCalc.total }, toPay: { n: 0, total: 0 }, discountsTotal: multiCalc.discountsTotal, lateFeeWaived: 0, lateFeeIncluded: 0, exonerated: 0, listTotal: multiCalc.listTotal, perAthleteAmounts: multiCalc.hasPerAthleteAmounts }}
-                                        preview={preview}
-                                        fresh={previewFresh}
-                                        loading={previewLoading}
-                                        error={previewError}
-                                        onRefresh={refreshPreview}
-                                        overrides={overrides}
-                                        onToggleOverride={(o, on) => setOverrides((list) => (on
-                                            ? [...list.filter((x) => !(x.athlete === o.athlete && x.line_idx === o.line_idx)), o]
-                                            : list.filter((x) => !(x.athlete === o.athlete && x.line_idx === o.line_idx))))}
-                                        withoutPayer={mode === 'multi' ? multiResolved.withoutPayer : undefined}
-                                        omitWithoutPayer={omitWithoutPayer}
-                                        onOmitWithoutPayer={setOmitWithoutPayer}
-                                    />
-                                    <details className="text-[11px] text-muted-foreground">
-                                        <summary className="cursor-pointer select-none">Qué queda registrado</summary><p className="pt-1">
-                                        Queda registrado quién creó cada cobro, quién aplicó cada descuento y con qué motivo, y el valor original. Un doble clic no crea nada dos veces.
-                                    </p></details>
-                                </aside>
+                                {v2 ? (
+                                    <div className="px-3 sm:px-4 pb-4 space-y-3 min-w-0">
+                                        {horasAparteNode}
+                                        {avisosNode}
+                                        {previewNode}
+                                        {canDiscount && (
+                                            <details className="rounded-lg border px-3 py-2 text-sm" data-testid="cyp-avanzadas">
+                                                <summary className="cursor-pointer select-none font-semibold">Opciones avanzadas · descuento general</summary>
+                                                <div className="pt-2">{descuentoNode}</div>
+                                            </details>
+                                        )}
+                                        {notaNode}
+                                    </div>
+                                ) : (
+                                    <aside className="p-3 sm:p-4 lg:border-l bg-muted/20 space-y-3 min-w-0">
+                                        {descuentoNode}
+                                        {horasAparteNode}
+                                        {paymentNode}
+                                        {avisosNode}
+                                        {previewNode}
+                                        {notaNode}
+                                    </aside>
+                                )}
                             </div>
                         </div>
+
+                        {/* ── Rediseño: franja de pago fija (siempre visible) ── */}
+                        {v2 && mode === 'single' && (
+                            <div className="shrink-0 max-h-[45vh] overflow-y-auto border-t bg-muted/30 px-4 sm:px-5 py-2.5" data-testid="cyp-franja-pago">
+                                {paymentNode}
+                            </div>
+                        )}
 
                         {/* ── Pie fijo: resumen + botón ── */}
                         <div className="border-t bg-background px-4 sm:px-5 py-2.5 shrink-0 space-y-1.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
