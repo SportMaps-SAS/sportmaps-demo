@@ -124,7 +124,7 @@ export function NewChargeLines({
                 const tallasDelElegido = elegido ? tallasDe(elegido.item) : [];
                 return (
                     <div key={l.key} className="rounded-xl border p-2.5 space-y-1.5 bg-background" data-testid={`cyp-line-${idx}`}>
-                        <div className="grid gap-1.5 grid-cols-2 sm:grid-cols-[11rem_minmax(0,1fr)_7rem_8.5rem_auto]">
+                        <div className="grid gap-1.5 grid-cols-2 sm:grid-cols-[11rem_minmax(0,1fr)_7rem_8.5rem_auto] [&>*]:min-w-0">
                             <Select value={l.category} onValueChange={(v) => changeCategory(idx, v as PaymentChargeCategory)}>
                                 <SelectTrigger className={compact ? 'h-9 min-w-0 text-sm order-1 sm:order-none' : 'h-9 text-sm'} aria-label="Tipo de cobro"><SelectValue /></SelectTrigger>
                                 <SelectContent>
@@ -172,7 +172,7 @@ export function NewChargeLines({
                             <Input
                                 aria-label="Vence"
                                 type="date"
-                                className={compact ? 'h-9 w-full min-w-0 max-w-full appearance-none text-sm order-5 sm:order-none' : 'h-9 text-sm'}
+                                className={compact ? 'h-9 w-full min-w-0 max-w-full appearance-none text-sm py-0 leading-none [&::-webkit-date-and-time-value]:min-h-0 [&::-webkit-date-and-time-value]:text-left order-5 sm:order-none' : 'h-9 text-sm'}
                                 min={minDue}
                                 value={l.due_date}
                                 onChange={(e) => update(idx, { due_date: e.target.value })}
