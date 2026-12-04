@@ -82,3 +82,67 @@ Documento vivo para retomar el trabajo si la sesión se corta. Spec: `docs/specs
 - Informe montado: `HijosV2.tsx` (pestaña «Progreso», `subjectType="child"`) y `AthleteProgressV2.tsx` («En qué mejoro», `subjectType="profile"`), con `ocultarSiVacio` para que no aparezca en escuelas sin batería.
 - Tests: batería + pantallas tocadas **378/378** (con las variables mock `VITE_SUPABASE_URL`/`VITE_SUPABASE_PUBLISHABLE_KEY`); BFF 29/29.
 - **Pendiente nuevo (F2c, DDL, pide OK):** la RLS de `bateria_pruebas` y `bateria_jornadas` solo deja leer al staff. La familia ve el informe con un catálogo de respaldo (la plantilla de Monster o un nombre inferido de la clave), y **no ve el progreso entre jornadas**, porque no puede saber qué jornada es de qué batería. Hace falta una policy de SELECT para la familia sobre las pruebas y jornadas de las baterías donde su hijo tiene un resultado cerrado (helper `SECURITY DEFINER`, sin recursión).
+
+## 2026-12-04 noche: push, F2b y F5/F6 en curso
+
+- **SUBIDO a develop** `9457be98` (F1 + types + F2–F4 + merge de origin/develop). El ledger une `20261203154948` (aplicada el 12-03, antes que `20261204092944` de develop) y `20261204114102`.
+- **F2b APLICADA** el 2026-12-04 y registrada. Invariantes: 0 CRÍTICAS, 3 ALTAS y 1 MEDIA (todas anteriores; 0 de batería y ficha).
+- **BFF en Render: NO se despliega solo.** El PDF (`/api/v1/bateria/...`) no estará vivo hasta un despliegue manual del BFF.
+- **Migración F2c + F5 + F6** (borrador en `scratchpad/bat/f5f6_cuerpo.sql`, copia en `docs/specs/_borradores/migracion_f5_f6_contrato.sql` de los worktrees F5/F6):
+  - política para que la familia lea la definición y las jornadas de su batería (solo con un resultado cerrado);
+  - `bateria_guardar_definicion` y `bateria_habilitar`;
+  - bucket privado `bateria-documentos`, `bateria_documentos` y `bateria_ia_cache`.
+  - Casos escritos en `scratchpad/bat/tests_f5f6.sql`.
+  - **Falta:** ensayarla en el gemelo (Docker Desktop cayó con error 500; reiniciando), crearla con `migrations:new` y aplicarla.
+- **Agentes F5/F6** (worktrees `C:/tmp/wt-bat-{f5ui,f6bff,f6ui}`, ramas `bat-*` desde `b55cc5c2`):
+  - F5: UI de configuración (`/pruebas/configuracion`), plantillas y pegar el baremo desde Excel.
+  - F6 BFF: `/api/v1/bateria/ia/*`, con el cupo de la pizarra y sin nombres a la IA.
+  - F6 UI: configurar desde documentos, leer planillas y fotos, «Analizar con IA», y progreso de la familia (F2c).
+  - Integrarlos como se integró F2–F4 y conectar sus rutas en `App.tsx`.
+- **Migración `20261204133341_bateria_f2c_f5_f6` APLICADA** el 2026-12-04 y registrada.
+  - Se ensayó en producción dentro de una transacción que siempre aborta (Docker del gemelo caído con error 500): 34/34 casos.
+  - El ensayo encontró y corrigió un bug: `aplica_a: null` rompía `jsonb_array_elements_text` (helper `_bateria_jarr`).
+  - Verificada viva. Invariantes: 0 CRÍTICAS, 0 de batería.
+  - `types.ts` regenerado una vez (sin commit todavía).
+  - El armador del ensayo en producción está en `scratchpad/bat/armar_ensayo_prod.py` (con `seed_prod.sql` y `tests_f5f6.sql`).
+
+## Corte 2026-12-04 (noche, 2)
+
+**Integrado en `C:/tmp/wt-bateria` SIN commit** (encima de `9457be98`, que ya está en develop):
+- F6 frontend (copiado de `wt-bat-f6ui`): `lib/bateria/ia.ts` (+test), `components/bateria/ia/*`, informe F2c (`BateriaInforme.tsx`, `informeModel.ts` +test).
+- Conexión hecha por el hilo principal: botón «Léela con IA» en `ImportarExcelPage` (la prueba de cruce se oculta con lectura de IA), `AnalizarJornadaConIA` en `RevisionJornadaPage`, `BorradorObservacionIA` en `DetalleResultado`, ruta `/pruebas/configuracion/desde-documentos` en `App.tsx`; mocks en los tests de importar.
+- F6 BFF (copiado de `wt-bat-f6bff`): `routes/bateria-ia.routes.ts` (+test), `services/bateria-ia*.ts` (+tests, fixtures), montaje en `index.ts` (`/api/v1/bateria/ia`, antes de `/api/v1/bateria`).
+- Migración `20261204133341_bateria_f2c_f5_f6.sql` + ledger (YA APLICADA) y `types.ts` regenerado.
+- Tests: BFF batería 65/65; importar + revisión 19/19.
+
+**Pendiente, en orden:**
+1. El agente F6 UI (retomado) ajusta `ia.ts` y los componentes de IA al contrato REAL del BFF. Hay 4 diferencias: `/analizar` usa objetos y ids d1…; `/analizar-deportista` devuelve `borrador.observacion`; `/configurar` trae `categorias` como objeto y marcas `pruebas.<clave>…`; `/leer-planilla` trae `campos_dudosos`. Después hay que volver a copiar `ia.ts`, `ia.test.ts` y `components/bateria/ia/*`.
+2. Integrar el agente F5 (`wt-bat-f5ui`: `lib/bateria/configuracion.ts`, `plantillas.ts`, `components/bateria/configuracion/*`) y montar la ruta `/pruebas/configuracion` (solo admin).
+3. vitest de la batería y de las pantallas tocadas, eslint, `tsc` del frontend (correrlo en segundo plano) y del BFF. Commit y push a develop.
+4. Desplegar el BFF en Render a mano (no tiene autodespliegue): sin eso no funcionan ni el PDF ni la IA. Revisar que `ANTHROPIC_API_KEY` esté puesta en Render.
+5. Probar la IA real (falta: esquemas `anyOf`, bloques `document`, costo real) y hacer QA en celular (`bateria-de-pruebas-qa-celular.md`).
+6. Menores del BFF de IA:
+   - el cupo se etiqueta con el `sport_key` de la batería, porque el CHECK de `tactical_ai_runs.sport` no admite `bateria`;
+   - el uso del modelo se registra como `pizarra_ia`, porque el CHECK de `llm_usage.feature` no admite otra cosa;
+   - para saber si el usuario es staff se usa `bateria_puede_ver('aspirante', null, school)`: funciona, pero conviene una RPC propia;
+   - falta enlazar ejercicios de la biblioteca en las propuestas del análisis.
+7. Mandarle a Monster el mensaje «así quedó» (el borrador está arriba).
+
+## 2026-12-04 (noche, 3): F5 y F6 integradas
+
+- **F5b APLICADA** (`20261204140713`): `bateria_guardar_definicion` conserva el estado si no viene (antes una edición desactivaba la batería activa), y encender o apagar una prueba sube la versión. Ensayada en producción con transacción que aborta: 10/10.
+- Integrado en `wt-bateria`:
+  - F5 (`lib/bateria/configuracion.ts`, `plantillas.ts`, `components/bateria/configuracion/*`, ruta `/pruebas/configuracion`, menú «Rendimiento › Configurar pruebas» para el admin);
+  - F6 frontend, con el cliente ajustado al contrato real del BFF y los nombres de deportistas y pruebas en el análisis;
+  - F6 BFF.
+- Verificación: frontend 457/457 (batería + pantallas tocadas), eslint 0 errores, BFF 65/65, `tsc` del BFF 0.
+
+**Pendiente después del push:**
+1. Desplegar el BFF en Render a mano (PDF + IA) y revisar `ANTHROPIC_API_KEY`.
+2. Probar la IA con el modelo real.
+3. QA en celular.
+4. Mandar el mensaje a Monster.
+5. Menores de la IA:
+   - el CHECK de `tactical_ai_runs.sport` y `llm_usage.feature` no admite `bateria`;
+   - conviene una RPC propia para saber si el usuario es staff;
+   - falta enlazar ejercicios de la biblioteca en las propuestas.

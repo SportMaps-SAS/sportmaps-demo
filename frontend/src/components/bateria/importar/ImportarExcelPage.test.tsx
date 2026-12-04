@@ -18,6 +18,8 @@ const api = vi.hoisted(() => ({
   mensajeDeError: (e: unknown) => String(e),
 }));
 vi.mock('@/lib/bateria/api', () => api);
+// El diálogo de lectura con IA se prueba aparte (components/bateria/ia).
+vi.mock('@/components/bateria/ia/LeerPlanillaDialog', () => ({ LeerPlanillaDialog: () => null }));
 
 const lectura = vi.hoisted(() => ({ valor: null as unknown }));
 vi.mock('@/lib/bateria/importarExcel', async (orig) => ({

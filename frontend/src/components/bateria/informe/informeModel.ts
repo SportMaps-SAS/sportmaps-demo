@@ -179,6 +179,16 @@ export function resultadoAnterior(
   return candidatos[0] ?? null;
 }
 
+/**
+ * Ids de las jornadas que el informe necesita leer (nombres de las pruebas por batería y
+ * progreso entre jornadas). Familia: solo las de resultados CERRADOS (F2c: la RLS le deja
+ * leer esas). Staff: todas menos las anuladas. Únicos y ordenados (clave de caché estable).
+ */
+export function jornadaIdsDelInforme(resultados: Resultado[], modo: 'familia' | 'staff'): string[] {
+  const lista = resultados.filter((r) => r.estado !== 'anulado' && (modo === 'staff' || r.estado === 'cerrado'));
+  return [...new Set(lista.map((r) => r.jornada_id).filter(Boolean))].sort();
+}
+
 // ---------------------------------------------------------------- informe
 
 interface FilaBase {

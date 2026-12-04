@@ -17,6 +17,7 @@ import { pct } from '@/lib/bateria/calculo';
 import type { Medicion, Prueba } from '@/lib/bateria/types';
 import { BateriaInforme } from '../informe/BateriaInforme';
 import { NivelBadge } from '../informe/NivelBadge';
+import { BorradorObservacionIA } from '../ia/AnalizarConIA';
 import { aplicaAPosicion, formatearFecha, formatearValor } from '../informe/informeModel';
 import { ETIQUETA_ESTADO, type FilaResumen } from './revisionModel';
 import type { RolBateria } from './useRevisionData';
@@ -142,6 +143,8 @@ export function DetalleResultado({ fila, pruebas, mediciones, rol, schoolId, onC
                 onChange={(e) => setObs(e.target.value)}
                 placeholder="Lo que la familia va a leer en el informe"
               />
+              {/* Borrador con IA: solo se pega en el campo; se guarda cuando la persona guarda. */}
+              <BorradorObservacionIA resultadoId={r.id} textoActual={obs} onUsar={setObs} disabled={!!ocupado} />
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>{obs.length}/1000</span>
                 <Button

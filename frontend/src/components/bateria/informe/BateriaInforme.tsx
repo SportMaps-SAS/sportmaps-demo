@@ -23,7 +23,7 @@ import { pct } from '@/lib/bateria/calculo';
 import type { Jornada, Resultado, SubjectType } from '@/lib/bateria/types';
 import { EmptyNote, InlineError, Section, SectionSkeleton } from '@/components/parent/v2/hijos/parts';
 import {
-  armarInforme, formatearFecha, formatearValor, rutaPdfResultado, resultadoAnterior, textoNivelFisico, textoProgreso,
+  armarInforme, formatearFecha, jornadaIdsDelInforme, formatearValor, rutaPdfResultado, resultadoAnterior, textoNivelFisico, textoProgreso,
   tituloJornada, type InformeArmado, type Progreso,
 } from './informeModel';
 import { FlechaProgreso, NivelBadge } from './NivelBadge';
@@ -64,17 +64,35 @@ async function nombresDePerfiles(ids: string[]): Promise<Record<string, string>>
   return out;
 }
 
+/**
+ * Jornadas por id (familia, F2c): la RLS deja leer las jornadas de una batería donde su
+ * hijo tiene un resultado CERRADO. Si la policy aún no está o falla, [] y el informe usa el
+ * catálogo de respaldo (sin progreso por batería).
+ */
+async function jornadasPorIds(ids: string[]): Promise<Jornada[]> {
+  if (!ids.length) return [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabase as any).from('bateria_jornadas').select('*').in('id', ids);
+  if (error) return [];
+  return (data ?? []) as Jornada[];
+}
+
 function useInformeData(subjectType: SubjectType, subjectId: string, schoolId: string, modo: 'familia' | 'staff') {
   const resultados = useQuery({
     queryKey: ['bateria', 'resultados-de', subjectType, subjectId],
     queryFn: () => api.listarResultadosDe(subjectType, subjectId),
     enabled: !!subjectId,
   });
-  // Staff: una sola consulta trae todas las jornadas. Familia: la RLS no deja leerlas → [].
+  // Staff: una sola consulta trae todas las jornadas de la escuela.
+  // Familia: solo las de SUS resultados cerrados, por id (no depende de schoolId).
+  const jornadaIds = useMemo(() => jornadaIdsDelInforme(resultados.data ?? [], modo), [resultados.data, modo]);
   const jornadas = useQuery({
-    queryKey: ['bateria', 'jornadas', schoolId],
-    queryFn: () => api.listarJornadas(schoolId).catch(() => [] as Jornada[]),
-    enabled: !!schoolId && modo === 'staff',
+    queryKey: modo === 'staff' ? ['bateria', 'jornadas', schoolId] : ['bateria', 'jornadas-por-id', ...jornadaIds],
+    queryFn: () => (modo === 'staff'
+      ? api.listarJornadas(schoolId).catch(() => [] as Jornada[])
+      : jornadasPorIds(jornadaIds)),
+    enabled: modo === 'staff' ? !!schoolId : jornadaIds.length > 0,
+    staleTime: modo === 'familia' ? 10 * 60_000 : 0,
   });
   const posiciones = useQuery({
     queryKey: ['bateria', 'posiciones', schoolId],

@@ -4,7 +4,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useSchoolContext } from '@/hooks/useSchoolContext';
 import { roleForNavigation } from '@/lib/navigationRole';
 import { esPerfilDeEscuela } from '@/hooks/useRolActivo';
-import { LogOut, ChevronDown, Repeat, ClipboardCheck } from 'lucide-react';
+import { LogOut, ChevronDown, Repeat, ClipboardCheck, Settings2 } from 'lucide-react';
 import {
   Sidebar,
   SidebarContent,
@@ -173,7 +173,14 @@ export function AppSidebar() {
   // una escuela con batería activa (Monster primero). El gate real está en las RPCs.
   const bateriaHabilitada = useBateriaHabilitada();
   const muestraBateria = bateriaHabilitada && (isSchoolRole || effectiveRole === 'coach' || effectiveRole === 'admin');
-  const grupoBateria: NavGroup = { title: 'Rendimiento', items: [{ title: 'Pruebas', href: '/pruebas', icon: ClipboardCheck }] };
+  const grupoBateria: NavGroup = {
+    title: 'Rendimiento',
+    items: [
+      { title: 'Pruebas', href: '/pruebas', icon: ClipboardCheck },
+      // Configurar la batería (pruebas, baremo, categorías, metodólogos, jornadas): el admin.
+      ...(isSchoolRole || effectiveRole === 'admin' ? [{ title: 'Configurar pruebas', href: '/pruebas/configuracion', icon: Settings2 }] : []),
+    ],
+  };
   const navigationGroupsBase: NavGroup[] = muestraBateria
     ? [...navigationGroupsSinBateria, grupoBateria]
     : navigationGroupsSinBateria;

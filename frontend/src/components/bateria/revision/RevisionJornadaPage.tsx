@@ -35,6 +35,7 @@ import { pct } from '@/lib/bateria/calculo';
 import type { Aspirante, Nivel } from '@/lib/bateria/types';
 import { EmptyNote, InlineError, SectionSkeleton } from '@/components/parent/v2/hijos/parts';
 import { NivelBadge } from '../informe/NivelBadge';
+import { AnalizarJornadaConIA } from '../ia/AnalizarConIA';
 import { SEMAFORO } from '../informe/informeModel';
 import { AspirantesPanel } from './AspirantesPanel';
 import { DetalleResultado } from './DetalleResultado';
@@ -204,6 +205,16 @@ export default function RevisionJornadaPage() {
   const resumen = (
     <div className="space-y-4">
       {filtrosUI}
+
+      {jornadaId && (
+        <AnalizarJornadaConIA
+          jornadaId={jornadaId}
+          teamId={filtros.teamId ?? null}
+          nombreGrupo={filtros.teamId ? equipos[filtros.teamId] ?? null : null}
+          nombres={Object.fromEntries(filas.map((f) => [f.subjectId, f.nombre]))}
+          nombresPruebas={Object.fromEntries(pruebas.map((p) => [p.clave, p.nombre]))}
+        />
+      )}
 
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm text-muted-foreground">

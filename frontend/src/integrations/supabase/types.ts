@@ -5304,6 +5304,194 @@ export type Database = {
           },
         ]
       }
+      bateria_documentos: {
+        Row: {
+          bateria_id: string | null
+          borrar_despues: string | null
+          bytes: number
+          created_at: string
+          id: string
+          jornada_id: string | null
+          mime: string
+          nombre: string
+          school_id: string
+          storage_path: string
+          subido_por: string | null
+          tipo: string
+        }
+        ComputedFields: never
+        Insert: {
+          bateria_id?: string | null
+          borrar_despues?: string | null
+          bytes: number
+          created_at?: string
+          id?: string
+          jornada_id?: string | null
+          mime: string
+          nombre: string
+          school_id: string
+          storage_path: string
+          subido_por?: string | null
+          tipo: string
+        }
+        Update: {
+          bateria_id?: string | null
+          borrar_despues?: string | null
+          bytes?: number
+          created_at?: string
+          id?: string
+          jornada_id?: string | null
+          mime?: string
+          nombre?: string
+          school_id?: string
+          storage_path?: string
+          subido_por?: string | null
+          tipo?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "bateria_documentos_bateria_id_fkey"
+            columns: ["bateria_id"]
+            isOneToOne: false
+            referencedRelation: "bateria_definiciones"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_documentos_jornada_id_fkey"
+            columns: ["jornada_id"]
+            isOneToOne: false
+            referencedRelation: "bateria_jornadas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_documentos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "bateria_documentos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_documentos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_documentos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_documentos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_documentos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "bateria_documentos_subido_por_fkey"
+            columns: ["subido_por"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "bateria_documentos_subido_por_fkey"
+            columns: ["subido_por"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      bateria_ia_cache: {
+        Row: {
+          created_at: string
+          hash: string
+          modelo: string | null
+          respuesta: NonNullable<Json>
+          school_id: string
+          tipo: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          hash: string
+          modelo?: string | null
+          respuesta: NonNullable<Json>
+          school_id: string
+          tipo: string
+        }
+        Update: {
+          created_at?: string
+          hash?: string
+          modelo?: string | null
+          respuesta?: NonNullable<Json>
+          school_id?: string
+          tipo?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "bateria_ia_cache_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "bateria_ia_cache_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_ia_cache_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_ia_cache_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_ia_cache_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_ia_cache_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+        ]
+      }
       bateria_jornadas: {
         Row: {
           bateria_id: string
@@ -48207,6 +48395,7 @@ export type Database = {
         }
         Returns: string
       }
+      _bateria_jarr: { Args: { p: Json }; Returns: string[] }
       _bateria_nacimiento: {
         Args: { p_sid: string; p_st: string }
         Returns: string
@@ -50582,9 +50771,17 @@ export type Database = {
         }
         Returns: boolean
       }
+      bateria_familia_ve_bateria: {
+        Args: { p_bateria_id: string }
+        Returns: boolean
+      }
       bateria_guardar_ajustes: {
         Args: { p_bateria_id: string; p_datos: Json }
         Returns: undefined
+      }
+      bateria_guardar_definicion: {
+        Args: { p_payload: Json; p_school_id: string }
+        Returns: Json
       }
       bateria_guardar_lote: {
         Args: { p_filas: Json; p_jornada_id: string; p_prueba_clave: string }
@@ -50604,6 +50801,10 @@ export type Database = {
       }
       bateria_guardar_observacion: {
         Args: { p_resultado_id: string; p_texto: string }
+        Returns: undefined
+      }
+      bateria_habilitar: {
+        Args: { p_school_id: string; p_valor: boolean }
         Returns: undefined
       }
       bateria_nivel: {

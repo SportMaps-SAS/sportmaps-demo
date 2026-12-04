@@ -46,6 +46,8 @@ const PendientesPage = lazy(() => import("./components/coach/v2/PendientesPage")
 const BateriaCanchaPage = lazy(() => import("./components/bateria/cancha/BateriaCanchaPage"));
 const BateriaImportarExcelPage = lazy(() => import("./components/bateria/importar/ImportarExcelPage"));
 const BateriaRevisionJornadaPage = lazy(() => import("./components/bateria/revision/RevisionJornadaPage"));
+const BateriaConfigurarDesdeDocumentosPage = lazy(() => import("./components/bateria/ia/ConfigurarDesdeDocumentosPage"));
+const BateriaConfiguracionPage = lazy(() => import("./components/bateria/configuracion/ConfiguracionBateriaPage"));
 const Index = lazy(() => import("./pages/Index"));
 const LoginPage = lazy(() => import("./pages/LoginPage"));
 const RegisterPage = lazy(() => import("./pages/RegisterPage"));
@@ -531,6 +533,16 @@ const App = () => (
                       <Route path="pruebas" element={
                         <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
                           <BateriaCanchaPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="pruebas/configuracion" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaConfiguracionPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="pruebas/configuracion/desde-documentos" element={
+                        <ProtectedRoute allowedRoles={['school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaConfigurarDesdeDocumentosPage />
                         </ProtectedRoute>
                       } />
                       <Route path="pruebas/:jornadaId/resumen" element={

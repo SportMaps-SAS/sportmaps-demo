@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Medicion, Prueba, Resultado } from '@/lib/bateria/types';
 import {
   armarInforme, catalogo, cerrados, compararValores, formatearFecha, formatearValor, humanizarClave,
-  inferirPrueba, resultadoAnterior, textoNivelFisico, textoProgreso, tituloJornada,
+  inferirPrueba, jornadaIdsDelInforme, resultadoAnterior, textoNivelFisico, textoProgreso, tituloJornada,
 } from './informeModel';
 
 function prueba(clave: string, grupo: Prueba['grupo'], orden: number, extra: Partial<Prueba> = {}): Prueba {
@@ -204,5 +204,31 @@ describe('Informe: formato', () => {
     expect(formatearFecha('2026-12-04')).toBe('4 dic 2026');
     expect(tituloJornada('T1 2027', '2027-02-01')).toBe('T1 2027');
     expect(tituloJornada(null, '2027-02-01')).toBe('Pruebas del 1 feb 2027');
+  });
+});
+
+describe('Informe: jornadas que se leen (F2c)', () => {
+  const lista = [
+    resultado('a', { jornada_id: 'j2' }),
+    resultado('b', { jornada_id: 'j1' }),
+    resultado('c', { jornada_id: 'j2' }),
+    resultado('d', { jornada_id: 'j3', estado: 'borrador' }),
+    resultado('e', { jornada_id: 'j4', estado: 'anulado' }),
+  ];
+
+  it('familia: solo las jornadas de sus resultados CERRADOS, únicas y ordenadas', () => {
+    expect(jornadaIdsDelInforme(lista, 'familia')).toEqual(['j1', 'j2']);
+  });
+
+  it('staff: también los borradores, nunca los anulados', () => {
+    expect(jornadaIdsDelInforme(lista, 'staff')).toEqual(['j1', 'j2', 'j3']);
+    expect(jornadaIdsDelInforme([], 'familia')).toEqual([]);
+  });
+
+  it('con las jornadas leídas, el progreso de la familia respeta la batería', () => {
+    const actual = resultado('r3', { fecha_prueba: '2027-03-01' });
+    const todos = [actual, resultado('r1', { fecha_prueba: '2026-06-01' }), resultado('r2', { fecha_prueba: '2026-12-01' })];
+    const jornadas = new Map([['j-r3', 'b1'], ['j-r2', 'b-vieja'], ['j-r1', 'b1']]);
+    expect(resultadoAnterior(todos, actual, (j) => jornadas.get(j))?.id).toBe('r1');
   });
 });

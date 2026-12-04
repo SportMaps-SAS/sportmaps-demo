@@ -8,7 +8,8 @@
  */
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, CheckCircle2, FileSpreadsheet, Loader2, RefreshCw, Upload } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, FileSpreadsheet, Loader2, RefreshCw, Sparkles, Upload } from 'lucide-react';
+import { LeerPlanillaDialog } from '@/components/bateria/ia/LeerPlanillaDialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -74,6 +75,9 @@ export default function ImportarExcelPage() {
   const [importando, setImportando] = useState(false);
   const [progreso, setProgreso] = useState<string | null>(null);
   const [estado, setEstado] = useState<EstadoImportacion | null>(null);
+  // Lectura con IA (foto o planilla propia del club): reutiliza el mismo emparejamiento y confirmación.
+  const [dialogoIa, setDialogoIa] = useState(false);
+  const [lecturaDeIa, setLecturaDeIa] = useState(false);
 
   // ------------------------------------------------------------ carga de la jornada
   const cargar = useCallback(async () => {
@@ -108,20 +112,26 @@ export default function ImportarExcelPage() {
     setNombreArchivo(file.name);
     setLeyendo(true);
     try {
-      const l = await leerExcelBateria(file);
-      const props = emparejar(l, ctx.evaluados, ctx.aspirantes);
-      const iniciales: Record<number, Decision | null> = {};
-      for (const p of props) {
-        iniciales[p.fila.fila] = p.estado === 'coincide' && p.confianza === 'exacta' ? decisionDe(p.candidatos[0]) : null;
-      }
-      setLectura(l);
-      setPropuestas(props);
-      setDecisiones(iniciales);
+      aplicarLectura(await leerExcelBateria(file), false);
     } catch (e) {
       setErrorArchivo(e instanceof PlantillaInvalidaError ? e.message : 'No se pudo leer el archivo. ¿Es el Excel de la batería (.xlsx)?');
     } finally {
       setLeyendo(false);
     }
+  }
+
+  /** Empareja una lectura (del Excel o de la IA) y deja las decisiones iniciales. */
+  function aplicarLectura(l: LecturaExcel, deIa: boolean) {
+    if (!ctx) return;
+    const props = emparejar(l, ctx.evaluados, ctx.aspirantes);
+    const iniciales: Record<number, Decision | null> = {};
+    for (const p of props) {
+      iniciales[p.fila.fila] = p.estado === 'coincide' && p.confianza === 'exacta' ? decisionDe(p.candidatos[0]) : null;
+    }
+    setLecturaDeIa(deIa);
+    setLectura(l);
+    setPropuestas(props);
+    setDecisiones(iniciales);
   }
 
   // ------------------------------------------------------------ derivados
@@ -260,6 +270,27 @@ export default function ImportarExcelPage() {
                 <AlertDescription>{errorArchivo}</AlertDescription>
               </Alert>
             )}
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={leyendo || importando}
+              onClick={() => setDialogoIa(true)}
+            >
+              <Sparkles className="mr-2 h-4 w-4" /> ¿Otra planilla o una foto de la hoja? Léela con IA
+            </Button>
+            <LeerPlanillaDialog
+              open={dialogoIa}
+              onOpenChange={setDialogoIa}
+              schoolId={ctx.jornada.school_id}
+              jornadaId={ctx.jornada.id}
+              temporada={ctx.jornada.temporada}
+              pruebas={ctx.pruebas}
+              baremos={ctx.baremos}
+              bateria={ctx.bateria}
+              onLeida={(r) => { setErrorArchivo(null); setEstado(null); setNombreArchivo(null); aplicarLectura(r.lectura, true); setDialogoIa(false); }}
+              onUsarParser={() => setDialogoIa(false)}
+            />
           </CardContent>
         </Card>
       )}
@@ -295,8 +326,8 @@ export default function ImportarExcelPage() {
             </Alert>
           )}
 
-          {/* 2. Cruce */}
-          <Card>
+          {/* 2. Cruce (solo con el Excel: la lectura con IA no trae columnas calculadas que cruzar) */}
+          {!lecturaDeIa && <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-base">Prueba de cruce</CardTitle>
             </CardHeader>
@@ -325,7 +356,7 @@ export default function ImportarExcelPage() {
                 </div>
               )}
             </CardContent>
-          </Card>
+          </Card>}
 
           {/* 3. Emparejamiento */}
           <Card>
