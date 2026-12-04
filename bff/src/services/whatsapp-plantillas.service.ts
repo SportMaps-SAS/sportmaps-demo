@@ -64,7 +64,9 @@ export type ConceptoCobro =
     // Cobros ÚNICOS (torneo, uniforme, clase extra…): NO dicen «mensualidad». 2026-11-20.
     | 'cobro_unico_nuevo'            // el cobro se acaba de generar
     | 'cobro_unico_vence_manana'     // vence mañana
-    | 'cobro_unico_pendiente';       // quedó pendiente
+    | 'cobro_unico_pendiente'        // quedó pendiente
+    // Factura electrónica (2026-12-04): la escuela precargó los datos; confirmar o completar. No es cobro.
+    | 'factura_confirmar_datos';
 
 /** Datos del cobro ya formateados para mostrar (COP, fechas en español). */
 export interface DatosCobro {
@@ -198,6 +200,12 @@ export const CONCEPTOS: Record<ConceptoCobro, DefConcepto> = {
     cobro_unico_pendiente: {
         plantilla: 'cobro_unico_pendiente', idioma: 'es_CO', esCobro: true,
         variables: (d) => [d.nombreContacto, d.conceptoPago, d.monto, d.nombreAtleta, d.nombreEscuela],
+    },
+    // "Hola {{1}}, {{2}} ya tiene tus datos para la factura electrónica de tus pagos. ¿Los revisas?"
+    //  [Revisar mis datos] [No quiero factura] — las respuestas las atiende whatsapp-factura.service.
+    factura_confirmar_datos: {
+        plantilla: 'factura_confirmar_datos', idioma: 'es_CO', esCobro: false,
+        variables: (d) => [d.nombreContacto, d.nombreEscuela],
     },
 };
 

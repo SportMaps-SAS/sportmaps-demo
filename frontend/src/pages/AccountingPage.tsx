@@ -87,7 +87,8 @@ interface Category {
     is_system: boolean;
 }
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
+// Fecha de hoy en Bogotá (toISOString daba el día siguiente después de las 7 p. m.).
+const todayIso = () => todayColombia();
 
 export default function AccountingPage() {
     const { schoolId, activeBranchId } = useSchoolContext();
@@ -251,6 +252,7 @@ export default function AccountingPage() {
         },
     });
     const hasReceipt = (id: string) => attachmentsQuery.data?.has(id) ?? false;
+    const attachmentsFailed = attachmentsQuery.isError;
 
     // ─── Anular gasto (void_expense: motivo ≥ 10, permiso 'void') ───────────
     // Lo decide la base; el contador no ve el botón (canManage) y si lo forzara,
@@ -389,6 +391,26 @@ export default function AccountingPage() {
                 : directionCounts.income + directionCounts.expense)
         + (includeUndated ? undatedN : 0);
 
+    // Módulo de pago: requiere el add-on 'accounting' (incluido en Elite).
+    if (!entLoading && !hasAddon('accounting')) {
+        return (
+            <div className="container mx-auto p-6">
+                <div className="max-w-lg mx-auto text-center rounded-2xl border bg-card p-10 mt-8">
+                    <div className="mx-auto h-14 w-14 rounded-2xl bg-primary/10 flex items-center justify-center mb-4">
+                        <Lock className="h-7 w-7 text-primary" />
+                    </div>
+                    <h1 className="text-2xl font-bold">Contabilidad</h1>
+                    <p className="text-muted-foreground mt-2">
+                        Este módulo no está activo en tu plan. La <strong>Contabilidad</strong> viene incluida en el plan <strong>Elite</strong>, o se activa como módulo aparte.
+                    </p>
+                    <a href="/mi-plan" className="inline-flex mt-6 items-center justify-center rounded-lg bg-primary text-primary-foreground px-5 py-2.5 text-sm font-semibold hover:opacity-90">
+                        Ver planes y activar
+                    </a>
+                </div>
+            </div>
+        );
+    }
+
     if (ledgerQuery.isError || totalsQuery.isError || storeQuery.isError) {
         return (
             <div className="container mx-auto p-6 space-y-6">
@@ -409,26 +431,6 @@ export default function AccountingPage() {
         );
     }
 
-    // Módulo de pago: requiere el add-on 'accounting' (incluido en Elite).
-    if (!entLoading && !hasAddon('accounting')) {
-        return (
-            <div className="container mx-auto p-6">
-                <div className="max-w-lg mx-auto text-center rounded-2xl border bg-card p-10 mt-8">
-                    <div className="mx-auto h-14 w-14 rounded-2xl bg-primary/10 flex items-center justify-center mb-4">
-                        <Lock className="h-7 w-7 text-primary" />
-                    </div>
-                    <h1 className="text-2xl font-bold">Contabilidad</h1>
-                    <p className="text-muted-foreground mt-2">
-                        Este módulo no está activo en tu plan. La <strong>Contabilidad</strong> viene incluida en el plan <strong>Elite</strong>, o se activa como módulo aparte.
-                    </p>
-                    <a href="/admin/mi-plan" className="inline-flex mt-6 items-center justify-center rounded-lg bg-primary text-primary-foreground px-5 py-2.5 text-sm font-semibold hover:opacity-90">
-                        Ver planes y activar
-                    </a>
-                </div>
-            </div>
-        );
-    }
-
     return (
         <div className="container mx-auto p-6 space-y-6">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -444,7 +446,7 @@ export default function AccountingPage() {
                     categories={categoriesQuery.data ?? []}
                     disabled={!schoolId}
                     onSubmit={async (payload) => {
-                        if (!schoolId || !user?.id) return;
+                        if (!schoolId || !user?.id) throw new Error('Sesión o escuela no disponible. Recarga la página.');
                         const { data: created, error } = await supabase.from('expenses').insert({
                             owner_type: 'school',
                             owner_id: schoolId,
@@ -463,21 +465,21 @@ export default function AccountingPage() {
                             created_by: user.id,
                         }).select('id').single();
                         if (error || !created) {
-                            toast({ title: 'Error al registrar el gasto', description: error?.message, variant: 'destructive' });
-                            return;
+                            // Lanzar: el diálogo conserva el formulario y muestra el error.
+                            throw new Error(error?.message ?? 'No se pudo crear el gasto.');
                         }
                         // Fase 1: subir comprobante opcional y registrar el puntero.
+                        // El gasto YA existe: un fallo aquí no debe decir "no se pudo registrar".
                         if (payload.file) {
-                            const fileC = await comprimirParaSubir(payload.file, 'documento');
-                            const safeName = fileC.name.replace(/[^\w.-]/g, '_');
-                            const path = `${created.id}/${Date.now()}-${safeName}`;
-                            const up = await supabase.storage
-                                .from('accounting-receipts')
-                                .upload(path, fileC, { upsert: false, contentType: fileC.type || undefined });
-                            if (up.error) {
-                                toast({ title: 'Gasto guardado, pero el comprobante falló', description: up.error.message, variant: 'destructive' });
-                            } else {
-                                await supabase.from('expense_attachments').insert({
+                            try {
+                                const fileC = await comprimirParaSubir(payload.file, 'documento');
+                                const safeName = fileC.name.replace(/[^\w.-]/g, '_');
+                                const path = `${created.id}/${Date.now()}-${safeName}`;
+                                const up = await supabase.storage
+                                    .from('accounting-receipts')
+                                    .upload(path, fileC, { upsert: false, contentType: fileC.type || undefined });
+                                if (up.error) throw up.error;
+                                const att = await supabase.from('expense_attachments').insert({
                                     expense_id: created.id,
                                     storage_path: path,
                                     file_name: payload.file.name,
@@ -485,12 +487,24 @@ export default function AccountingPage() {
                                     size_bytes: payload.file.size,
                                     uploaded_by: user.id,
                                 });
+                                if (att.error) throw att.error;
+                            } catch (e: any) {
+                                toast({
+                                    title: 'Gasto registrado, pero el comprobante falló',
+                                    description: `${e?.message ?? 'Error al subir el archivo'}. Anula el gasto y vuelve a registrarlo con el comprobante, o adjúntalo de otra forma.`,
+                                    variant: 'destructive',
+                                });
+                                setDialogOpen(false);
+                                queryClient.invalidateQueries({ queryKey: ['cash-ledger', schoolId] });
+                                queryClient.invalidateQueries({ queryKey: ['expense-attachments-exist', schoolId] });
+                                return;
                             }
                         }
                         toast({ title: 'Gasto registrado', description: `${payload.concept} · ${formatCurrency(payload.amount)}` });
                         setDialogOpen(false);
                         // Prefijo: invalida todas las páginas, meses, sedes y los totales.
                         queryClient.invalidateQueries({ queryKey: ['cash-ledger', schoolId] });
+                        queryClient.invalidateQueries({ queryKey: ['expense-attachments-exist', schoolId] });
                     }}
                 />}
             </div>
@@ -539,7 +553,7 @@ export default function AccountingPage() {
                         <div className="text-2xl font-bold text-emerald-600" data-testid="accounting-income-total">{totals ? formatCurrency(totals.income) : '—'}</div>
                         {totals && storeIncome !== null && (
                             <p className="text-xs text-muted-foreground mt-1" data-testid="accounting-income-breakdown">
-                                Mensualidades {formatCurrency(totals.cobros)} · Tienda {formatCurrency(storeIncome)}
+                                Cobros de la escuela {formatCurrency(totals.cobros)} · Tienda {formatCurrency(storeIncome)}
                             </p>
                         )}
                     </CardContent>
@@ -584,6 +598,17 @@ export default function AccountingPage() {
                             ]}
                         />
                     </div>
+                    {attachmentsFailed && (
+                        <div className="px-6 pb-3">
+                            <Alert variant="destructive">
+                                <AlertCircle className="h-4 w-4" />
+                                <AlertDescription>
+                                    No se pudo verificar qué gastos tienen comprobante; el clip puede no aparecer aunque exista.
+                                    <Button size="sm" variant="link" className="px-1" onClick={() => attachmentsQuery.refetch()}>Reintentar</Button>
+                                </AlertDescription>
+                            </Alert>
+                        </div>
+                    )}
                     {ledgerQuery.isLoading ? (
                         <div className="flex items-center justify-center py-12">
                             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
@@ -631,6 +656,7 @@ export default function AccountingPage() {
                                                     type="button"
                                                     onClick={() => viewReceipts(r.id)}
                                                     title="Ver comprobante"
+                                                    aria-label="Ver comprobante"
                                                     className="ml-2 align-middle text-muted-foreground hover:text-primary"
                                                 >
                                                     <Paperclip className="inline h-3.5 w-3.5" />
@@ -698,9 +724,9 @@ export default function AccountingPage() {
                             </div>
                             <h3 className="text-lg font-bold">Facturación electrónica</h3>
                             <p className="text-muted-foreground text-sm mt-2">
-                                Módulo no activo. La facturación electrónica DIAN viene incluida en <strong>Elite</strong> o se activa aparte (cobro por volumen de documentos).
+                                Módulo no activo en esta escuela. La integración de facturación electrónica DIAN es gratis en todos los planes; solo pagas el paquete según la cantidad de facturas. Actívala desde tu plan.
                             </p>
-                            <a href="/admin/mi-plan" className="inline-flex mt-5 items-center justify-center rounded-lg bg-primary text-primary-foreground px-5 py-2.5 text-sm font-semibold hover:opacity-90">
+                            <a href="/mi-plan" className="inline-flex mt-5 items-center justify-center rounded-lg bg-primary text-primary-foreground px-5 py-2.5 text-sm font-semibold hover:opacity-90">
                                 Ver planes y activar
                             </a>
                         </div>
@@ -810,8 +836,11 @@ function RegisterExpenseDialog({
     });
 
     const handleSubmit = () => {
+        if (mutation.isPending) return; // evita doble clic
         const r = validate(expenseSchema, { category_id: categoryId, concept, amount });
-        if (r.errors) { setErrors(r.errors); return; }
+        const errs: Record<string, string> = { ...(r.errors ?? {}) };
+        if (!expenseDate) errs.expense_date = 'Indica la fecha del gasto';
+        if (Object.keys(errs).length > 0) { setErrors(errs); return; }
         setErrors({}); mutation.mutate();
     };
 
@@ -853,7 +882,8 @@ function RegisterExpenseDialog({
                         </div>
                         <div className="grid gap-2">
                             <Label>Fecha</Label>
-                            <Input type="date" value={expenseDate} onChange={(e) => setExpenseDate(e.target.value)} />
+                            <Input type="date" value={expenseDate} onChange={(e) => setExpenseDate(e.target.value)} aria-invalid={!!errors.expense_date} />
+                            <ExpErr msg={errors.expense_date} />
                         </div>
                     </div>
                     <div className="grid grid-cols-2 gap-4">

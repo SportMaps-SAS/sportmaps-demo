@@ -1,7 +1,7 @@
 /**
  * MiPlanPage — Facturación y plan SaaS de la escuela actual.
  *
- * Ruta: /admin/mi-plan
+ * Ruta: /mi-plan
  * Roles: school, admin, school_admin, super_admin
  *
  * Modelo de cobro: por ALUMNOS ACTIVOS (school_athletes.is_active) contra el

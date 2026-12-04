@@ -5,6 +5,13 @@ import { useSchoolContext } from '@/hooks/useSchoolContext';
 import { useToast } from '@/hooks/use-toast';
 import { useCanManageFinances } from '@/hooks/useCanManageFinances';
 import { formatCurrency } from '@/lib/utils';
+import { todayColombia } from '@/lib/dateUtils';
+import { escapeHtml } from '@/lib/accounting/escapeHtml';
+import { useYearInput } from '@/lib/accounting/year';
+import {
+    AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+    AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -35,7 +42,6 @@ function FieldError({ msg }: { msg?: string }) {
 }
 
 const MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
-const now = new Date();
 
 interface Employee {
     id: string; full_name: string; document_id: string; contract_type: string;
@@ -60,8 +66,15 @@ export default function PayrollPage() {
     const queryClient = useQueryClient();
     const [empOpen, setEmpOpen] = useState(false);
     const [editEmp, setEditEmp] = useState<Employee | null>(null);
-    const [year, setYear] = useState(now.getFullYear());
-    const [month, setMonth] = useState(now.getMonth() + 1);
+    // Hoy en Bogotá, calculado al montar (no al cargar el módulo: una pestaña
+    // abierta de un mes a otro se quedaba con el mes viejo).
+    const today = todayColombia();
+    const { year, text: yearText, setText: setYearText, onBlur: onYearBlur, invalid: yearInvalid } =
+        useYearInput(Number(today.slice(0, 4)));
+    const [month, setMonth] = useState(() => Number(today.slice(5, 7)));
+    const [payTarget, setPayTarget] = useState<Run | null>(null);
+    const [payDate, setPayDate] = useState(today);
+    const [inactTarget, setInactTarget] = useState<Employee | null>(null);
     const [selectedRun, setSelectedRun] = useState<string | null>(null);
     const [runStatusFilter, setRunStatusFilter] = useState<string | null>(null);
 
@@ -102,14 +115,27 @@ export default function PayrollPage() {
         },
     });
 
+    // Aviso: desde el 1 de diciembre debe existir la config del año siguiente.
+    const configYearsQuery = useQuery({
+        queryKey: ['payroll-config-years'],
+        queryFn: async () => {
+            const { data, error } = await supabase.from('payroll_config').select('year');
+            if (error) throw error;
+            return (data ?? []).map((c: { year: number }) => Number(c.year));
+        },
+    });
+    const nextYear = Number(today.slice(0, 4)) + 1;
+    const missingNextConfig = today.slice(5, 7) === '12' && configYearsQuery.isSuccess
+        && configYearsQuery.data.length > 0 && !configYearsQuery.data.includes(nextYear);
+
     const printPayslip = () => {
         const run = runsQuery.data?.find((r) => r.id === selectedRun);
         const items = itemsQuery.data ?? [];
         if (!run || items.length === 0) return;
-        const title = `Desprendible ${MONTHS[run.period_month - 1]} ${run.period_year}`;
+        const title = escapeHtml(`Desprendible ${MONTHS[run.period_month - 1]} ${run.period_year}`);
         const body = items.map((it) => `
             <tr>
-              <td>${it.employee_name}</td>
+              <td>${escapeHtml(it.employee_name)}</td>
               <td class="r">${formatCurrency(Number(it.base_salary))}</td>
               <td class="r">${formatCurrency(Number(it.transport_aid))}</td>
               <td class="r">-${formatCurrency(Number(it.total_deductions))}</td>
@@ -141,8 +167,8 @@ export default function PayrollPage() {
             const { error } = await supabase.from('payroll_employees').update({ active: false }).eq('id', id);
             if (error) throw error;
         },
-        onError: (e: any) => toast({ title: 'No se pudo inactivar', description: e.message, variant: 'destructive' }),
-        onSuccess: () => { toast({ title: 'Empleado inactivado' }); invalidateEmployees(); },
+        onError: (e: any) => { setInactTarget(null); toast({ title: 'No se pudo inactivar', description: e.message, variant: 'destructive' }); },
+        onSuccess: () => { setInactTarget(null); toast({ title: 'Empleado inactivado' }); invalidateEmployees(); },
     });
 
     const runMutation = useMutation({
@@ -153,7 +179,7 @@ export default function PayrollPage() {
             if (error) throw error;
             const res = data as any;
             if (res?.ok === false) throw new Error(res.error === 'no_config_for_year'
-                ? `Faltan los parámetros de nómina de ${year} (salario mínimo, auxilio, UVT). Los carga SportMaps: escríbenos por soporte.`
+                ? `Faltan los parámetros de nómina de ${year} (salario mínimo, auxilio, UVT). Los carga el equipo de SportMaps: escríbele al equipo de SportMaps desde el Centro de Ayuda pidiendo los parámetros de nómina de ${year} y vuelve a calcular cuando te confirmen.`
                 : res.error === 'run_locked' ? 'Ese período ya está pagado/cerrado.'
                 : res.error);
             return res;
@@ -167,15 +193,17 @@ export default function PayrollPage() {
     });
 
     const payMutation = useMutation({
-        mutationFn: async (runId: string) => {
-            const { data, error } = await supabase.rpc('post_payroll_run', { p_run_id: runId, p_paid_date: null });
+        mutationFn: async ({ runId, paidDate }: { runId: string; paidDate: string }) => {
+            if (!paidDate) throw new Error('Indica la fecha de pago');
+            const { data, error } = await supabase.rpc('post_payroll_run', { p_run_id: runId, p_paid_date: paidDate });
             if (error) throw error;
             const res = data as any;
             if (res?.ok === false) throw new Error(res.error);
             return res;
         },
-        onError: (e: any) => toast({ title: 'No se pudo pagar', description: e.message, variant: 'destructive' }),
+        onError: (e: any) => { setPayTarget(null); toast({ title: 'No se pudo pagar', description: e.message, variant: 'destructive' }); },
         onSuccess: (res: any) => {
+            setPayTarget(null);
             toast({ title: 'Nómina pagada', description: `Egreso ${formatCurrency(res.amount)} registrado en el libro.` });
             invalidateRuns();
             queryClient.invalidateQueries({ queryKey: ['cash-ledger', schoolId] });
@@ -220,6 +248,17 @@ export default function PayrollPage() {
                 <p className="text-muted-foreground">Calcula, revisa y paga la nómina mensual. El pago entra al libro de caja.</p>
             </div>
 
+            {canManage && missingNextConfig && (
+                <Alert>
+                    <AlertCircle className="h-4 w-4" />
+                    <AlertTitle>Faltan los parámetros de nómina de {nextYear}</AlertTitle>
+                    <AlertDescription>
+                        Sin salario mínimo, auxilio de transporte y UVT de {nextYear} no se podrá calcular la nómina de enero.
+                        Escríbele al equipo de SportMaps desde el <a href="/ayuda" className="underline font-medium">Centro de Ayuda</a> pidiendo que los carguen antes de fin de año.
+                    </AlertDescription>
+                </Alert>
+            )}
+
             <Tabs defaultValue="nomina" className="space-y-6">
                 <TabsList>
                     <TabsTrigger value="nomina">Nómina</TabsTrigger>
@@ -240,7 +279,8 @@ export default function PayrollPage() {
                             </div>
                             <div className="grid gap-1.5">
                                 <Label className="text-xs">Año</Label>
-                                <Input type="number" className="w-28" value={year} onChange={(e) => setYear(Number(e.target.value))} />
+                                <Input type="number" min={2000} max={2100} className="w-28" value={yearText} aria-invalid={yearInvalid}
+                                    onChange={(e) => setYearText(e.target.value)} onBlur={onYearBlur} />
                             </div>
                             {canManage && <Button onClick={() => runMutation.mutate()} disabled={runMutation.isPending || (employeesQuery.data ?? []).length === 0}>
                                 {runMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Play className="mr-2 h-4 w-4" />}
@@ -268,7 +308,7 @@ export default function PayrollPage() {
                                         <FileText className="mr-2 h-4 w-4" /> PDF
                                     </Button>
                                     {canManage && selected.status !== 'paid' && (
-                                        <Button size="sm" onClick={() => payMutation.mutate(selected.id)} disabled={payMutation.isPending}>
+                                        <Button size="sm" onClick={() => { setPayDate(todayColombia()); setPayTarget(selected); }} disabled={payMutation.isPending}>
                                             {payMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <DollarSign className="mr-2 h-4 w-4" />}
                                             Pagar (caja {formatCurrency(Number(selected.total_gross) + Number(selected.total_employer))})
                                         </Button>
@@ -410,7 +450,7 @@ export default function PayrollPage() {
                                                 <TableCell className="text-right whitespace-nowrap">
                                                     {canManage && <>
                                                         <Button size="sm" variant="ghost" onClick={() => setEditEmp(e)}>Editar</Button>
-                                                        <Button size="sm" variant="ghost" className="text-red-600" onClick={() => inactivateMutation.mutate(e.id)} disabled={inactivateMutation.isPending}>Inactivar</Button>
+                                                        <Button size="sm" variant="ghost" className="text-red-600" onClick={() => setInactTarget(e)} disabled={inactivateMutation.isPending}>Inactivar</Button>
                                                     </>}
                                                 </TableCell>
                                             </TableRow>
@@ -427,6 +467,54 @@ export default function PayrollPage() {
                     </Card>
                 </TabsContent>
             </Tabs>
+
+            <AlertDialog open={!!payTarget} onOpenChange={(v) => { if (!v && !payMutation.isPending) setPayTarget(null); }}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>¿Pagar la nómina de {payTarget ? `${MONTHS[payTarget.period_month - 1]} ${payTarget.period_year}` : ''}?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            Se registra un egreso de {payTarget ? formatCurrency(Number(payTarget.total_gross) + Number(payTarget.total_employer)) : ''} en el libro de caja
+                            y el período queda cerrado. Si te equivocas, se anula desde Contabilidad.
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <div className="grid gap-1.5 py-1">
+                        <Label htmlFor="payroll-paid-date" className="text-xs">Fecha de pago</Label>
+                        <Input id="payroll-paid-date" type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} aria-invalid={!payDate} />
+                    </div>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel disabled={payMutation.isPending}>Cancelar</AlertDialogCancel>
+                        <AlertDialogAction
+                            disabled={payMutation.isPending || !payDate}
+                            onClick={(ev) => {
+                                ev.preventDefault();
+                                if (payTarget && payDate && !payMutation.isPending) payMutation.mutate({ runId: payTarget.id, paidDate: payDate });
+                            }}
+                        >
+                            {payMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />} Confirmar pago
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+
+            <AlertDialog open={!!inactTarget} onOpenChange={(v) => { if (!v && !inactivateMutation.isPending) setInactTarget(null); }}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>¿Inactivar a {inactTarget?.full_name}?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            Dejará de entrar en las próximas nóminas. Las nóminas ya calculadas no cambian.
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel disabled={inactivateMutation.isPending}>Cancelar</AlertDialogCancel>
+                        <AlertDialogAction
+                            disabled={inactivateMutation.isPending}
+                            onClick={(ev) => { ev.preventDefault(); if (inactTarget && !inactivateMutation.isPending) inactivateMutation.mutate(inactTarget.id); }}
+                        >
+                            Inactivar
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
 
             <EmployeeDialog open={empOpen} onOpenChange={setEmpOpen} schoolId={schoolId} onSaved={invalidateEmployees} />
             {editEmp && (

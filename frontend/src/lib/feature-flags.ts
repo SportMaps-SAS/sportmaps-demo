@@ -34,3 +34,8 @@ export const GLOSAS_HABILITADAS = import.meta.env.VITE_GLOSAS_HABILITADAS === 't
 export function mostrarInterruptorAutoGlosa(glosasHabilitadas: boolean, autoGlosaPrendida: boolean | null | undefined): boolean {
   return glosasHabilitadas || autoGlosaPrendida === true;
 }
+
+// Finanzas V2 (docs/specs/finanzas-v2-front.md): hub «Dinero» con pestañas y
+// facturación electrónica con asistente. Reversa: VITE_FINANZAS_V2=false en Vercel
+// y redesplegar: vuelven las páginas actuales, intactas.
+export const FINANZAS_V2 = import.meta.env.VITE_FINANZAS_V2 !== 'false';

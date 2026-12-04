@@ -300,6 +300,7 @@ describe('enviarCobroPorPlantilla — variables de _v3 / _v4', () => {
             clase_prueba_reprogramada: 'clase_prueba_reprogramada.json',
             cobro_unico_nuevo: 'cobro_unico_nuevo.json', cobro_unico_vence_manana: 'cobro_unico_vence_manana.json',
             cobro_unico_pendiente: 'cobro_unico_pendiente.json',
+            factura_confirmar_datos: 'factura_confirmar_datos.json',
         };
         const datos = {
             ...DATOS, diasVencido: 7, montoAbono: '$75.000', saldoPendiente: '$75.000', motivo: 'no coincide el valor',

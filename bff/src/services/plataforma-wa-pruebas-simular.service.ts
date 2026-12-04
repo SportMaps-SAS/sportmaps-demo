@@ -493,6 +493,7 @@ const CUANDO_SALE: Record<ConceptoCobro, string> = {
     cobro_unico_nuevo: 'estado de cuenta: familia con solo cobros únicos (torneo, uniforme…) recién generados',
     cobro_unico_vence_manana: 'cobranza de un cobro único, el día anterior al vencimiento',
     cobro_unico_pendiente: 'cobranza de un cobro único que quedó pendiente',
+    factura_confirmar_datos: 'una vez por pagador: la escuela precargó sus datos de factura electrónica y debe confirmarlos',
 };
 
 const normalizarNombre = (s: string) => s.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')

@@ -1,0 +1,19 @@
+{
+  "name": "factura_confirmar_datos",
+  "language": "es_CO",
+  "category": "UTILITY",
+  "components": [
+    {
+      "type": "BODY",
+      "text": "Hola {{1}}, {{2}} ya tiene tus datos para emitir la factura electrónica de tus pagos. Revísalos y confírmalos, o dinos qué corregir. Si falta algún dato, te lo pedimos por aquí.",
+      "example": { "body_text": [["Carolina", "Monster´s Volley Club"]] }
+    },
+    {
+      "type": "BUTTONS",
+      "buttons": [
+        { "type": "QUICK_REPLY", "text": "Revisar mi factura" },
+        { "type": "QUICK_REPLY", "text": "No quiero factura" }
+      ]
+    }
+  ]
+}

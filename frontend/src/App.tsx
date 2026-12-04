@@ -18,7 +18,7 @@ import AuthLayout from "@/layouts/AuthLayout";
 import { MobileBottomNav } from "@/components/navigation/MobileBottomNav";
 import { CartDrawer } from "@/components/cart/CartDrawer";
 import { Suspense, lazy } from "react";
-import { ACUDIENTE_V2, ENTRENADOR_V2, DEPORTISTA_V2, SHOW_EXPLORE } from "@/lib/feature-flags";
+import { ACUDIENTE_V2, ENTRENADOR_V2, DEPORTISTA_V2, SHOW_EXPLORE, FINANZAS_V2 } from "@/lib/feature-flags";
 import { MasSegunRol, EntrenosSegunRol, ProgresoSegunRol, CarnetSegunRol, PagosDeportistaSegunRol, EquiposSegunRol, EvaluarEquipoRuta, SesionesSegunRol, PlanificacionCompleta, AsistenciaSegunRol, EntrenamientosCompletos, EstadisticasCompletas } from "@/components/v2/RutasSegunRol";
 const ExplorarProntoPage = lazy(() => import("./pages/ExplorarProntoPage"));
 import ErrorBoundary from "@/components/ErrorBoundary";
@@ -151,7 +151,10 @@ const CoachMyEvaluationsPage = lazy(() => import("./pages/CoachMyEvaluationsPage
 const ResultsOverviewPage = lazy(() => import("./pages/ResultsOverviewPage"));
 const FinancesPage = lazy(() => import("./pages/FinancesPage"));
 const AccountingPage = lazy(() => import("./pages/AccountingPage"));
-const InvoicingStandalonePage = lazy(() => import("./pages/InvoicingStandalonePage"));
+// Finanzas V2: con VITE_FINANZAS_V2=false vuelven las pantallas anteriores (siguen intactas).
+const InvoicingStandalonePage = lazy(() => FINANZAS_V2 ? import("./pages/FacturacionElectronicaV2Page") : import("./pages/InvoicingStandalonePage"));
+const DineroPage = lazy(() => import("./pages/DineroPage"));
+import { RutaDinero } from "@/components/finanzas/v2/RutaDinero";
 const AccountingSuppliersPage = lazy(() => import("./pages/AccountingSuppliersPage"));
 const PayrollPage = lazy(() => import("./pages/PayrollPage"));
 const AccountingReportsPage = lazy(() => import("./pages/AccountingReportsPage"));
@@ -863,38 +866,43 @@ const App = () => (
                           </ModuleGate>
                         </ProtectedRoute>
                       } />
+                      <Route path="dinero" element={
+                        <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'accountant']}>
+                          <DineroPage />
+                        </ProtectedRoute>
+                      } />
                       <Route path="accounting" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'accountant']}>
                           <ModuleGate moduleKey="finanzas_contabilidad">
-                            <AccountingPage />
+                            <RutaDinero><AccountingPage /></RutaDinero>
                           </ModuleGate>
                         </ProtectedRoute>
                       } />
                       <Route path="accounting/suppliers" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'accountant']}>
                           <ModuleGate moduleKey="finanzas_contabilidad">
-                            <AccountingSuppliersPage />
+                            <RutaDinero><AccountingSuppliersPage /></RutaDinero>
                           </ModuleGate>
                         </ProtectedRoute>
                       } />
                       <Route path="accounting/payroll" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'accountant']}>
                           <ModuleGate moduleKey="finanzas_contabilidad">
-                            <PayrollPage />
+                            <RutaDinero><PayrollPage /></RutaDinero>
                           </ModuleGate>
                         </ProtectedRoute>
                       } />
                       <Route path="accounting/reports" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'accountant']}>
                           <ModuleGate moduleKey="finanzas_contabilidad">
-                            <AccountingReportsPage />
+                            <RutaDinero><AccountingReportsPage /></RutaDinero>
                           </ModuleGate>
                         </ProtectedRoute>
                       } />
                       <Route path="accounting/budget" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'accountant']}>
                           <ModuleGate moduleKey="finanzas_contabilidad">
-                            <AccountingBudgetPage />
+                            <RutaDinero><AccountingBudgetPage /></RutaDinero>
                           </ModuleGate>
                         </ProtectedRoute>
                       } />

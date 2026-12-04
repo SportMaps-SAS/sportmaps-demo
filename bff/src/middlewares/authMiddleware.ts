@@ -39,7 +39,8 @@ declare global {
             | 'store_owner' | 'external_vendor' | 'wellness_professional' | 'personal_trainer'
             | 'facility_manager'
             // Contabilidad v2 F0: contador de la escuela (solo lectura financiera).
-            // No entra a /reports en F0 (decisión U2): no está en ningún requireRole.
+            // No entra a /reports en F0 (decisión U2) ni a los demás requireRole, salvo
+            // /school/summary y /reporter/dashboard (y payment-adjustments).
             | 'accountant'
             // Community Manager (spec community-manager-y-metricas-meta §2): SOLO
             // comunicación. A propósito NO está en ningún requireRole ni en las
