@@ -10,6 +10,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { useSchoolContext } from '@/hooks/useSchoolContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
 import { useToast } from '@/hooks/use-toast';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { todayColombia } from '@/lib/dateUtils';
 import { formatCurrency } from '@/lib/utils';
 import { chargeCategoryOf, type PaymentChargeCategory } from '@/lib/payment-accounts';
@@ -152,6 +153,7 @@ export function CobrosYPagosDialog({
     const [mode, setMode] = useState<'single' | 'multi'>(initialMode);
     // Rediseño (una columna + franja de pago fija): apagado salvo `?cobros=v2` (lib/cobrosV2Flag).
     const v2 = useMemo(() => cobrosV2Activo(), []);
+    const isMobile = useIsMobile();
     // Si la escuela tocó «Ya lo pagaron», el rediseño deja de encenderlo solo.
     const pagoTocado = useRef(false);
     const clientRequestId = useRef<string>(newClientRequestId());
@@ -918,9 +920,10 @@ export function CobrosYPagosDialog({
                                 {/* ── Columna lateral (en el celular va debajo) ── */}
                                 {v2 ? (
                                     <div className="px-3 sm:px-4 pb-4 space-y-3 min-w-0">
+                                        {isMobile && mode === 'single' && <div className="rounded-lg border bg-muted/30 p-2.5" data-testid="cyp-franja-pago-movil">{paymentNode}</div>}
                                         {horasAparteNode}
                                         {avisosNode}
-                                        {previewNode}
+                                        {(mode === 'multi' || athleteRef) && previewNode}
                                         {canDiscount && (
                                             <details className="rounded-lg border px-3 py-2 text-sm" data-testid="cyp-avanzadas">
                                                 <summary className="cursor-pointer select-none font-semibold">Opciones avanzadas · descuento general</summary>
@@ -943,7 +946,7 @@ export function CobrosYPagosDialog({
                         </div>
 
                         {/* ── Rediseño: franja de pago fija (siempre visible) ── */}
-                        {v2 && mode === 'single' && (
+                        {v2 && !isMobile && mode === 'single' && (
                             <div className="shrink-0 max-h-[45vh] overflow-y-auto border-t bg-muted/30 px-4 sm:px-5 py-2.5" data-testid="cyp-franja-pago">
                                 {paymentNode}
                             </div>
