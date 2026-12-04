@@ -341,6 +341,9 @@ async function alcanceReal(i: Identidad, ahora: number): Promise<Alcance | null>
 
 // ─── Historial ───────────────────────────────────────────────────────────────
 
+/** Prefijo del historial para lo que el servidor confirmó tras un botón. Lo cita REGLAS_AGENTE. */
+export const MARCA_RESULTADO = '[RESULTADO CONFIRMADO POR EL SISTEMA: la acción YA se ejecutó]';
+
 /**
  * Los últimos 12 mensajes del número en 24 h: entrantes (sin comandos «/…») y
  * salientes de Mapi (`paso` mapi…). Desde `desde` si se da (modo pruebas).
@@ -360,6 +363,12 @@ export async function leerHistorial(numero: string, ahora: number, desde = 0): P
     }).slice(0, MAX_HISTORIAL).reverse();
     return filas.map((m) => {
         const t = String(m.texto).replace(/^🧪\s*/u, '');
+        // El «Quedó registrado…» tras tocar Confirmar lo escribe el SERVIDOR cuando la acción
+        // de verdad se ejecutó. Sin esta marca el modelo lo trataba como algo suyo que debía
+        // «corregir» y le decía a la persona que el pago NO se había registrado (2026-12-04).
+        if (m.direccion === 'saliente' && m.paso === 'mapi_resultado') {
+            return { role: 'assistant' as const, content: `${MARCA_RESULTADO} ${t}` };
+        }
         if (m.direccion === 'saliente') return { role: 'assistant' as const, content: t };
         return { role: 'user' as const, content: m.tipo === 'interactive' ? `[Tocó el botón «${t}»]` : t };
     });
