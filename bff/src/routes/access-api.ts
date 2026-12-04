@@ -1054,8 +1054,35 @@ router.get('/hour-bank-visits', requireAuth, async (req: AuthenticatedRequest, r
       .limit(100);
 
     if (error) return res.status(500).json({ error: 'Error al listar visitas' });
+    if (!visits || visits.length === 0) return res.json({ visits: [] });
 
-    return res.json({ visits: visits ?? [] });
+    // Nombre del deportista y su plan: sin esto la bandeja solo mostraba
+    // «Entrada: fecha» y la escuela no sabía de quién era cada visita.
+    // Lectura en lote (.in), mismo patrón que /hour-bank-overage-charges.
+    const enrollmentIds = [...new Set(visits.map((v: any) => v.enrollment_id))];
+    const { data: enrollments } = await supabase.from('enrollments')
+      .select('id, child_id, user_id, unregistered_athlete_id, offering_plans(name)')
+      .in('id', enrollmentIds);
+    const childIds = [...new Set((enrollments ?? []).map((e: any) => e.child_id).filter(Boolean))];
+    const userIds  = [...new Set((enrollments ?? []).map((e: any) => e.user_id).filter(Boolean))];
+    const uaIds    = [...new Set((enrollments ?? []).map((e: any) => e.unregistered_athlete_id).filter(Boolean))];
+    const empty = Promise.resolve({ data: [] as any[] });
+    const [{ data: children }, { data: profiles }, { data: uas }] = await Promise.all([
+      childIds.length ? supabase.from('children').select('id, full_name').in('id', childIds) : empty,
+      userIds.length  ? supabase.from('profiles').select('id, full_name').in('id', userIds) : empty,
+      uaIds.length    ? supabase.from('unregistered_athletes').select('id, full_name').in('id', uaIds) : empty,
+    ]);
+    const nameOf: Record<string, string> = {};
+    for (const x of [...(children ?? []), ...(profiles ?? []), ...(uas ?? [])] as any[]) nameOf[x.id] = x.full_name;
+    const enrMap: Record<string, any> = Object.fromEntries((enrollments ?? []).map((e: any) => [e.id, e]));
+
+    return res.json({
+      visits: visits.map((v: any) => {
+        const e = enrMap[v.enrollment_id];
+        const athleteId = e?.child_id ?? e?.user_id ?? e?.unregistered_athlete_id;
+        return { ...v, athlete_name: (athleteId && nameOf[athleteId]) || null, plan_name: e?.offering_plans?.name ?? null };
+      }),
+    });
   } catch (err: any) {
     return res.status(500).json({ error: 'Error al listar visitas del banco de horas' });
   }

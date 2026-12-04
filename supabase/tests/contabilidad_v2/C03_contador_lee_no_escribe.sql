@@ -110,7 +110,7 @@ begin
   end;
 
   -- Ni paga facturas ni liquida nómina por RPC
-  if (public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 1000, current_date, 'transfer', null)->>'error')
+  if (public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 1000, (now() AT TIME ZONE 'America/Bogota')::date, 'transfer', null)->>'error')
      is distinct from 'forbidden' then
     raise exception 'FALLO: el contador pagó una factura de proveedor';
   end if;

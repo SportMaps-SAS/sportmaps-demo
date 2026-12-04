@@ -47,6 +47,8 @@ export interface SesionDelDia {
   opciones?: OpcionClase[];
   /** Plan sin clase programada ese día. */
   sinClase?: boolean;
+  /** MOD-37: lesiones del club vigentes ese día (solo listas de equipo; vacío sin el flag). */
+  injuries?: { id: string; subject_type: string; subject_id: string; started_on: string; expected_return_on: string | null; body_zone: string }[];
 }
 
 /**
@@ -197,8 +199,8 @@ export function sesionDelDiaQueryOptions(ctx: ContextoLista | null, fecha: strin
       if (ctx.tipo === 'team') {
         const r = await bffClient.get<SesionDelDia & { reason?: string; sessions?: OpcionClase[] }>(`/api/v1/attendance/session/${ctx.id}?date=${fecha}`);
         // Varios bloques ese día: el BFF responde 200 con la lista para elegir.
-        if (r.reason === 'multiple_sessions_today') return { session: null, records: [], varias: true, opciones: r.sessions ?? [] };
-        return { session: r.session ?? null, records: r.records ?? [] };
+        if (r.reason === 'multiple_sessions_today') return { session: null, records: [], varias: true, opciones: r.sessions ?? [], injuries: r.injuries ?? [] };
+        return { session: r.session ?? null, records: r.records ?? [], injuries: r.injuries ?? [] };
       }
       let sesiones: any[] = [];
       if (ctx.tipo === 'session') {

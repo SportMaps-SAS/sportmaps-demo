@@ -39,6 +39,7 @@ import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { SALES_PHONE_TEL, SALES_PHONE_DISPLAY } from "@/lib/salesContact";
+import { rutaVigente } from "@/lib/v2/retiradas";
 
 interface LandingProps {
   onNavigate?: (page: string) => void;
@@ -92,7 +93,7 @@ const Landing = ({ onNavigate }: LandingProps) => {
       subtitle: "Las mejores marcas al mejor precio",
       cta: "Ir a Tienda",
       image: heroImage,
-      action: () => navigate("/shop"),
+      action: () => navigate(rutaVigente("/shop")),
       gradient: "from-orange/90 to-orange-dark/70"
     }
   ];
@@ -101,7 +102,7 @@ const Landing = ({ onNavigate }: LandingProps) => {
     { icon: School, label: "Escuelas Deportivas", action: () => navigate("/explore") },
     { icon: Dumbbell, label: "Prácticas Libres", action: () => navigate("/explore") },
     { icon: Heart, label: "Planes de Gimnasio", action: () => navigate("/wellness") },
-    { icon: ShoppingBag, label: "Tienda", action: () => navigate("/shop") }
+    { icon: ShoppingBag, label: "Tienda", action: () => navigate(rutaVigente("/shop")) }
   ];
 
   useEffect(() => {
@@ -129,7 +130,7 @@ const Landing = ({ onNavigate }: LandingProps) => {
       description: "Equipamiento profesional de marcas reconocidas",
       features: ["Calzado", "Ropa", "Tecnología", "Suplementos", "Accesorios"],
       color: "secondary",
-      action: () => navigate("/shop")
+      action: () => navigate(rutaVigente("/shop"))
     },
     {
       icon: Heart,
@@ -268,7 +269,7 @@ const Landing = ({ onNavigate }: LandingProps) => {
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => navigate("/shop")}
+                  onClick={() => navigate(rutaVigente("/shop"))}
                   className="hidden md:flex"
                 >
                   <ShoppingBag className="h-4 w-4 mr-2" />

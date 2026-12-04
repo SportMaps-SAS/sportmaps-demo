@@ -61,7 +61,7 @@ Lo que tenemos y LUDMO+ no anuncia (se conserva y se comunica):
 - **D-IMAGEN (VID-6) → el club entero ve, con consentimiento.** El staff y las familias del equipo ven el partido. Cada acudiente acepta una vez el consentimiento de imagen. Al deportista sin consentimiento no se le etiqueta en clips.
 - **D-NUT-1 → plan del club más hidratación.** El nutricionista o el entrenador asigna plan y metas de hidratación; el deportista registra en 2 toques y el entrenador recibe alertas.
 - **D-NEURO-1 → construir pruebas propias** de reacción, atención y toma de decisiones dentro de la app.
-- Sigue abierta **D-VIDEO-2** (retención y precio): se costea con Bunny antes de activar el video en clientes.
+- **D-VIDEO-2 → opción B** (aprobada el 2026-11-27): adicional por tramos, Básico a COP 49.000 y Club a COP 149.000; el enlace y la transmisión por enlace van gratis. Se aceptan también todas las recomendaciones de los specs de video y de nutrición y bienestar.
 
 ### Decisiones que había que tomar antes de construir (contexto)
 

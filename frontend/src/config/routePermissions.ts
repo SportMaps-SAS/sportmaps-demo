@@ -124,6 +124,7 @@ export const ROLE_ROUTES: Record<string, RoutePermission> = {
     '/mis-evaluaciones': { allowedRoles: ['coach'], description: 'Evaluaciones publicadas del entrenador' },
     '/results-overview': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], description: 'Resumen de resultados' },
     '/finances': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], requiredPermission: 'finances:view', description: 'Finanzas' },
+    '/dinero': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'accountant'], requiredPermission: 'finances:view', description: 'Dinero (hub de finanzas V2)' },
     '/accounting': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'accountant'], requiredPermission: 'finances:view', description: 'Contabilidad' },
     '/accounting/suppliers': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'accountant'], requiredPermission: 'finances:view', description: 'Proveedores y cuentas por pagar' },
     '/accounting/payroll': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'accountant'], requiredPermission: 'finances:view', description: 'Nómina' },

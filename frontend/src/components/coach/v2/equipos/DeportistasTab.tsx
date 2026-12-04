@@ -27,6 +27,7 @@ import {
   estadoPagoDe,
   iniciales,
   primerNombre,
+  sujetoDe,
   whatsappAcudiente,
   altasPermitidas,
   type Deportista,
@@ -37,6 +38,8 @@ import { useDeportistasEquipo, useEstadoPagoEquipo } from '../useCoachV2Data';
 import type { ObjetivoFelicitar } from '../felicitar';
 import { BotonesAltaDeportista } from './AltasDelProfe';
 import { useEntidadParaMapi } from '@/lib/mapiPantalla';
+import { LesionesDeportista } from '@/components/lesiones/LesionesDeportista';
+import { useLesionesEquipo } from '@/hooks/useLesionesClub';
 
 const TONO_PAGO: Record<EstadoPago, string> = {
   al_dia: 'bg-primary/10 text-primary',
@@ -84,6 +87,10 @@ export function DeportistasTab({ schoolId, teamId, nombreProfe, puedeFelicitar, 
   const deportistas = useDeportistasEquipo(schoolId, teamId);
   const pago = useEstadoPagoEquipo(teamId, !coachHideFinancialInfo);
   const salud = useSchoolAthleteAvailability(schoolId);
+  // MOD-37 (solo Carmel): lesiones del club.
+  const conLesiones = ent.stageEvaluationsEnabled;
+  const lesionesEquipo = useLesionesEquipo(teamId, conLesiones);
+  const lesionados = useMemo(() => new Set((lesionesEquipo.data ?? []).map((l) => l.subject_id)), [lesionesEquipo.data]);
   const [q, setQ] = useState('');
   const [abierto, setAbierto] = useState<string | null>(null);
   const [ficha, setFicha] = useState<Deportista | null>(null);
@@ -159,6 +166,9 @@ export function DeportistasTab({ schoolId, teamId, nombreProfe, puedeFelicitar, 
                       {d.tipo === 'child' ? (d.acudiente ? `Acudiente: ${d.acudiente}` : 'Sin acudiente registrado') : d.tipo === 'adult' ? 'Deportista adulto' : 'Sin cuenta todavía'}
                     </span>
                   </span>
+                  {conLesiones && lesionados.has(sujetoDe(d).subject_id) && (
+                    <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">Lesionado</span>
+                  )}
                   {s && <ChipSalud a={s} />}
                   {estado && <ChipPago estado={estado} />}
                 </button>
@@ -242,6 +252,9 @@ export function DeportistasTab({ schoolId, teamId, nombreProfe, puedeFelicitar, 
                   ) : null;
                 })()}
               </dl>
+              {conLesiones && (
+                <LesionesDeportista teamId={teamId} subjectType={sujetoDe(ficha).subject_type} subjectId={sujetoDe(ficha).subject_id} />
+              )}
               {(() => {
                 const wa = whatsappAcudiente(ficha.telefonoAcudiente, ficha.nombre, nombreProfe);
                 return wa ? (

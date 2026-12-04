@@ -385,7 +385,7 @@ function Valor({ i }: { i: InscripcionConvocatoria }) {
     <div className="text-right whitespace-nowrap">
       {i.valor != null && <p className="text-xs text-muted-foreground line-through tabular-nums">{pesos(i.valor)}</p>}
       <p className="font-semibold tabular-nums">{pesos(i.valor_con_descuento)}</p>
-      {pct != null && <Badge variant="secondary" className="text-[10px] mt-0.5">Black Friday −{pct} %</Badge>}
+      {pct != null && <Badge variant="secondary" className="text-[10px] mt-0.5">Promoción −{pct} %</Badge>}
     </div>
   );
 }

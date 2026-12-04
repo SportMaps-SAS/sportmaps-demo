@@ -99,7 +99,7 @@ export function VendorGuard() {
           <AlertTriangle className="h-4 w-4 text-amber-600" />
           <div className="flex items-start justify-between gap-3 w-full">
             <div className="flex-1">
-              <AlertTitle className="text-amber-800">Verificacion pendiente</AlertTitle>
+              <AlertTitle className="text-amber-800">Verificación pendiente</AlertTitle>
               <AlertDescription className="text-amber-700">
                 {gate.docUrl
                     ? 'Tu documento esta en revision. Si necesitas actualizarlo, puedes subir uno nuevo.'
@@ -143,7 +143,7 @@ export function VendorGuard() {
       {gate.state === 'inactive' && isOnboardingRoute && (
         <Alert variant="default" className="rounded-none border-t-0 border-x-0 border-b-2 bg-slate-50 border-slate-200">
           <PauseCircle className="h-4 w-4 text-slate-600" />
-          <AlertTitle className="text-slate-800">Mi Tienda esta pausada</AlertTitle>
+          <AlertTitle className="text-slate-800">Tu perfil de vendedor está pausado</AlertTitle>
           <AlertDescription className="text-slate-700">
             Tu tienda esta desactivada. Completa el formulario para reactivarla.
           </AlertDescription>

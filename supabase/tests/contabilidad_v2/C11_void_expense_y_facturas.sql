@@ -154,9 +154,9 @@ begin
   end;
 
   -- proveedor: 150.000 + 250.000 = pagada; anular revierte paso a paso
-  v := public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 150000, current_date, 'transfer', 'QA-1');
+  v := public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 150000, (now() AT TIME ZONE 'America/Bogota')::date, 'transfer', 'QA-1');
   e1 := (v->>'expense_id')::uuid;
-  v := public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 250000, current_date, 'cash', 'QA-2');
+  v := public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 250000, (now() AT TIME ZONE 'America/Bogota')::date, 'cash', 'QA-2');
   e2 := (v->>'expense_id')::uuid;
   if v->>'status' <> 'paid' then raise exception 'FALLO: preparación, factura no quedó paid → %', v; end if;
 
@@ -204,7 +204,7 @@ begin
   v := public.void_supplier_bill('00000000-0000-4000-9000-000000000011', 'El proveedor anuló la factura F-0099');
   select status::text into v_status from public.supplier_bills where id = '00000000-0000-4000-9000-000000000011';
   if v_status <> 'void' then raise exception 'FALLO: factura no quedó void'; end if;
-  v := public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 1000, current_date);
+  v := public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 1000, (now() AT TIME ZONE 'America/Bogota')::date);
   if v->>'error' is distinct from 'bill_void' then raise exception 'FALLO: se pudo pagar una factura anulada → %', v; end if;
   begin
     perform public.void_supplier_bill('00000000-0000-4000-9000-000000000011', 'Segunda anulación de la factura');

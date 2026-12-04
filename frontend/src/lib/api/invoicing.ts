@@ -279,6 +279,65 @@ function normalizeDetail(raw: any): BackfillDetail {
     };
 }
 
+// ─── Precarga de datos de factura de las familias ───────────────────────────
+// Spec docs/specs/factura-electronica-precarga-y-confirmacion.md. La escuela
+// sube su archivo, el BFF casa cada fila con un pagador suyo y deja los datos
+// 'por_confirmar': nada se factura con ellos hasta que la familia confirme o
+// venza el plazo.
+
+/** Una fila del archivo de la escuela, ya mapeada por encabezado. */
+export interface FilaArchivoFactura {
+    docDeportista?: string;
+    nombreDeportista?: string;
+    telefono?: string;
+    correo?: string;
+    tipoDocumento?: string;
+    numeroDocumento?: string;
+    nombreFactura?: string;
+    correoFactura?: string;
+    direccion?: string;
+    ciudadDane?: string;
+}
+
+export interface PrecargaFacturaBody {
+    filas: FilaArchivoFactura[];
+    dryRun: boolean;
+    /** 1–60; el BFF usa 10 si no llega. */
+    plazoDias?: number;
+    incluirSinDatos?: boolean;
+    origen?: string;
+}
+
+export interface ResultadoPrecargaFactura {
+    ok: boolean;
+    error?: string;
+    insertadas?: number;
+    actualizadas?: number;
+    respetadas?: number;
+    ajenas?: number;
+    invalidas?: number;
+    doc_descartado?: number;
+}
+
+export interface ReportePrecargaFactura {
+    filas: number;
+    casadas: number;
+    sinCasar: Array<{ fila: number; deportista: string | null; motivo: string }>;
+    pagadores: number;
+    pagadoresConDatosCompletos: number;
+    pagadoresSinDatos: number;
+    resultado?: ResultadoPrecargaFactura;
+}
+
+export interface ResumenPrecargaFactura {
+    pagadores: number;
+    confirmados: number;
+    no_quieren: number;
+    por_confirmar_completos: number;
+    por_confirmar_incompletos: number;
+    sin_respuesta: number;
+}
+
 export const invoicingApi = {
     listProviders: (ownerType: OwnerType, ownerId: string) =>
         bffClient.get<{ providers: InvoiceProviderRow[]; supported: string[] }>(
@@ -426,6 +485,17 @@ export const invoicingApi = {
             message: raw?.message != null ? String(raw.message) : null,
         };
     },
+
+    /**
+     * Precarga de datos de factura (solo dueño 'school'). dryRun:true solo
+     * devuelve el reporte; dryRun:false escribe y trae `resultado`. Nunca pisa
+     * a quien ya respondió (quiere / no_quiere): lo garantiza el SQL.
+     */
+    precargarDatosFactura: (schoolId: string, body: PrecargaFacturaBody) =>
+        bffClient.post<ReportePrecargaFactura>(`/api/v1/invoicing/precarga/school/${schoolId}`, body),
+
+    resumenDatosFactura: (schoolId: string) =>
+        bffClient.get<ResumenPrecargaFactura>(`/api/v1/invoicing/precarga/school/${schoolId}/resumen`),
 
     byPayment: (paymentId: string) =>
         bffClient.get<{ invoice: InvoiceRow & { qr_url?: string; qr_image?: string; owner_type: string; owner_id: string } }>(

@@ -688,22 +688,22 @@ export function CobrosYPagosDialog({
     return (
         <Dialog open={open} onOpenChange={(o) => { if (!submitting) onOpenChange(o); }}>
             <DialogContent
-                className="max-w-none sm:max-w-5xl w-full h-[100dvh] sm:h-[92vh] p-0 gap-0 flex flex-col overflow-hidden rounded-none sm:rounded-2xl"
+                className="max-w-none sm:max-w-4xl w-full h-[100dvh] sm:h-auto sm:max-h-[88vh] p-0 gap-0 flex flex-col overflow-hidden rounded-none sm:rounded-2xl"
                 data-testid="cobros-y-pagos-modal"
             >
-                <DialogHeader className="px-4 sm:px-6 pt-4 pb-3 border-b shrink-0 text-left">
-                    <DialogTitle className="text-lg sm:text-xl font-bold pr-8">{title}</DialogTitle>
+                <DialogHeader className="px-4 sm:px-5 pt-3 pb-2.5 border-b shrink-0 text-left space-y-0.5">
+                    <DialogTitle className="text-base sm:text-lg font-bold pr-8">{title}</DialogTitle>
                     <DialogDescription className="text-xs sm:text-sm">{subtitle}</DialogDescription>
                     {!result && !locked && (
                         <ToggleGroup
                             type="single"
                             value={mode}
                             onValueChange={(v) => v && switchMode(v as 'single' | 'multi')}
-                            className="justify-start pt-2"
+                            className="justify-start pt-1.5"
                             aria-label="Modo"
                         >
-                            <ToggleGroupItem value="single" className="h-8 text-xs gap-1.5" data-testid="cyp-mode-single"><User className="h-3.5 w-3.5" /> Un atleta</ToggleGroupItem>
-                            <ToggleGroupItem value="multi" className="h-8 text-xs gap-1.5" data-testid="cyp-mode-multi"><Users className="h-3.5 w-3.5" /> Varios atletas</ToggleGroupItem>
+                            <ToggleGroupItem value="single" className="h-7 text-xs gap-1.5" data-testid="cyp-mode-single"><User className="h-3.5 w-3.5" /> Un atleta</ToggleGroupItem>
+                            <ToggleGroupItem value="multi" className="h-7 text-xs gap-1.5" data-testid="cyp-mode-multi"><Users className="h-3.5 w-3.5" /> Varios atletas</ToggleGroupItem>
                         </ToggleGroup>
                     )}
                 </DialogHeader>
@@ -726,11 +726,11 @@ export function CobrosYPagosDialog({
                 ) : (
                     <>
                         <div className="flex-1 overflow-y-auto">
-                            <div className="grid lg:grid-cols-[minmax(0,1fr)_20rem] min-w-0">
+                            <div className="grid lg:grid-cols-[minmax(0,1fr)_19rem] min-w-0">
                                 {/* ── Columna principal ── */}
-                                <div className="p-4 sm:p-6 space-y-5 min-w-0">
+                                <div className="p-3 sm:p-4 space-y-3 min-w-0">
                                     {mode === 'single' ? (
-                                        <section className="space-y-2">
+                                        <section className="space-y-1.5">
                                             <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Atleta</p>
                                             {newAthleteOn ? (
                                                 <NewAthleteForm
@@ -758,7 +758,7 @@ export function CobrosYPagosDialog({
                                             )}
                                         </section>
                                     ) : (
-                                        <section className="space-y-2">
+                                        <section className="space-y-1.5">
                                             <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">1. ¿A quiénes?</p>
                                             <MultiTargetPicker
                                                 schoolId={schoolId}
@@ -772,7 +772,7 @@ export function CobrosYPagosDialog({
                                     )}
 
                                     {mode === 'single' && !newAthleteOn && athleteRef && (
-                                        <section className="space-y-2">
+                                        <section className="space-y-1.5">
                                             <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Cobros pendientes · marca los que cubre</p>
                                             <PendingChargesSection
                                                 charges={charges}
@@ -789,7 +789,7 @@ export function CobrosYPagosDialog({
                                         </section>
                                     )}
 
-                                    <section className="space-y-2">
+                                    <section className="space-y-1.5">
                                         <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
                                             {mode === 'multi' ? '2. ¿Qué se cobra? (igual para todos)' : 'Nuevos cobros'}
                                         </p>
@@ -813,7 +813,7 @@ export function CobrosYPagosDialog({
                                 </div>
 
                                 {/* ── Columna lateral (en el celular va debajo) ── */}
-                                <aside className="p-4 sm:p-6 lg:border-l bg-muted/20 space-y-4 min-w-0">
+                                <aside className="p-3 sm:p-4 lg:border-l bg-muted/20 space-y-3 min-w-0">
                                     {canDiscount && (
                                         <GlobalDiscount
                                             mode={mode}
@@ -884,15 +884,16 @@ export function CobrosYPagosDialog({
                                         omitWithoutPayer={omitWithoutPayer}
                                         onOmitWithoutPayer={setOmitWithoutPayer}
                                     />
-                                    <p className="text-[11px] text-muted-foreground">
+                                    <details className="text-[11px] text-muted-foreground">
+                                        <summary className="cursor-pointer select-none">Qué queda registrado</summary><p className="pt-1">
                                         Queda registrado quién creó cada cobro, quién aplicó cada descuento y con qué motivo, y el valor original. Un doble clic no crea nada dos veces.
-                                    </p>
+                                    </p></details>
                                 </aside>
                             </div>
                         </div>
 
                         {/* ── Pie fijo: resumen + botón ── */}
-                        <div className="border-t bg-background px-4 sm:px-6 py-3 shrink-0 space-y-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                        <div className="border-t bg-background px-4 sm:px-5 py-2.5 shrink-0 space-y-1.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
                             {(toCreate > 0 || toPay > 0) && (
                                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm">
                                     {toCreate > 0 && <span>Cobros nuevos: <b>{toCreate}</b>{(previewFresh ? (preview!.to_create?.total ?? preview!.total_amount) : (mode === 'single' ? single.toCreate.total : multiCalc.total)) > 0 ? ` · ${formatPesos(previewFresh ? (preview!.to_create?.total ?? preview!.total_amount) : (mode === 'single' ? single.toCreate.total : multiCalc.total))}` : ''}</span>}
@@ -903,7 +904,7 @@ export function CobrosYPagosDialog({
                                 <div className="flex items-center gap-2">
                                     <Checkbox id="cyp-notify" checked={notify} onCheckedChange={(v) => setNotify(v === true)} />
                                     <Label htmlFor="cyp-notify" className="text-xs font-normal">
-                                        Las familias no reciben aviso de los cobros nuevos (lo ven en su app). Avisar por correo/WhatsApp
+                                        Avisar a las familias por correo/WhatsApp (si no, solo lo ven en su app)
                                     </Label>
                                 </div>
                             )}

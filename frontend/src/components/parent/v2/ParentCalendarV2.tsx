@@ -22,6 +22,8 @@ import {
 } from './parentCalendarModel';
 import { TarjetaConvocatoria, useConvocatoriasFamilia } from './TarjetaConvocatoria';
 import { convocatoriasDelEvento } from './convocatoriasAcudiente';
+import { VideoPartidoEnlaces } from '@/components/partidos/VideoPartidoEnlaces';
+import { useVideoDePartidos, videoDeEvento } from '@/components/partidos/useVideoPartido';
 import {
   AGENDA_DAYS,
   OpenTournamentForChild,
@@ -191,6 +193,9 @@ function DetalleEvento({ item, onClose }: { item: AgendaItem | null; onClose: ()
   const { user } = useAuth();
   const convocatorias = useConvocatoriasFamilia(user?.id);
   const convs = item ? convocatoriasDelEvento(convocatorias.data ?? [], item) : [];
+  // Video F0/F1: transmisión y grabaciones del partido (las que el staff compartió con el equipo).
+  const eventoId = item?.kind === 'match' && item.key.startsWith('ev-') ? item.key.slice(3) : null;
+  const video = useVideoDePartidos({ calendarEventIds: [eventoId] });
   const cuando = item
     ? [
         dayLabel(item.start, new Date()),
@@ -227,6 +232,7 @@ function DetalleEvento({ item, onClose }: { item: AgendaItem | null; onClose: ()
             {(item.description || item.note) && (
               <p className="whitespace-pre-line rounded-xl bg-muted/60 p-3 text-sm leading-relaxed">{item.description ?? item.note}</p>
             )}
+            <VideoPartidoEnlaces video={videoDeEvento(video.data, eventoId)} />
             {convs.map((c) => (
               <TarjetaConvocatoria key={`${c.lineupId}-${c.childId}`} conv={c} userId={user?.id} />
             ))}

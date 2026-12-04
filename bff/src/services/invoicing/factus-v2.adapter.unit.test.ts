@@ -33,7 +33,7 @@ const fetchOriginal = globalThis.fetch;
  * Host inexistente a propósito (.invalid nunca resuelve): si el moqueo de fetch
  * se cayera, la prueba falla por DNS en vez de tocar el PAC de verdad.
  */
-const BASE = 'https://factus.invalid';
+const BASE = 'https://api-sandbox.factus.com.co'; // host de la allowlist (validarBaseUrlFactus)
 
 interface RespuestaFalsa { status?: number; body?: unknown }
 

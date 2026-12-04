@@ -157,7 +157,11 @@ export interface FootballSeasonStat {
   subject_id: string;
   matches_in_squad: number;
   matches_played: number;
+  /** MOD-37: titular con minutos > 0. Ausente en BFF viejos. */
+  matches_started?: number;
   minutes_played: number;
+  /** MOD-37: Σ jugados ÷ Σ duración de todos los partidos jugados del equipo. null sin duración. */
+  minutes_pct?: number | null;
   goals: number;
   own_goals: number;
   assists: number;
@@ -168,6 +172,10 @@ export interface FootballSeasonStat {
 export interface FootballSeasonStatsResponse {
   team_id: string;
   stats: FootballSeasonStat[];
+  /** MOD-37 */
+  team_matches_played?: number;
+  default_match_minutes?: number | null;
+  minutes_possible?: number | null;
 }
 
 export async function getFootballSeasonStats(teamId: string): Promise<FootballSeasonStatsResponse> {

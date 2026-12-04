@@ -99,6 +99,7 @@ export const ENTRADAS_MAS: Record<string, { grupo: GrupoMas; label: string; nota
   '/calendar': { grupo: 'Mi trabajo', label: 'Calendario', nota: 'Entrenos, partidos y eventos' },
   '/informe-mensual': { grupo: 'Mi trabajo', label: 'Informe mensual', nota: 'El de cada deportista' },
   '/coach-reports': { grupo: 'Mi trabajo', label: 'Informes del entreno', nota: 'Cómo le fue al equipo' },
+  '/pruebas': { grupo: 'Mi trabajo', label: 'Pruebas técnicas y físicas', nota: 'Batería, convocatorias y trimestres' },
   '/mis-evaluaciones': { grupo: 'Mi trabajo', label: 'Mis evaluaciones', nota: 'Cómo te calificó la escuela' },
   [RUTA_PIZARRA]: { grupo: 'Entrenamiento', label: 'Pizarra', nota: 'Dibuja una jugada' },
   '/school/routines': { grupo: 'Entrenamiento', label: 'Rutinas', nota: 'Biblioteca de la escuela' },

@@ -2,6 +2,7 @@ import {
   Home,
   Calendar,
   Landmark,
+  Wallet,
   Sparkles,
   PieChart,
   Users,
@@ -44,10 +45,11 @@ import {
   MoreHorizontal
 } from 'lucide-react';
 import { UserRole } from '@/types/dashboard';
-import { SHOW_EXPLORE, ACUDIENTE_V2, ENTRENADOR_V2, DEPORTISTA_V2 } from '@/lib/feature-flags';
+import { SHOW_EXPLORE, ACUDIENTE_V2, ENTRENADOR_V2, DEPORTISTA_V2, FINANZAS_V2 } from '@/lib/feature-flags';
 import type { AddonKey } from '@/config/saas-plans';
 import type { ModuleKey } from '@/config/module-catalog';
 import { BUYER_STORE_HIDDEN, type BuyerStoreVisibility } from '@/lib/store/buyerStoreVisibility';
+import { sinRetiradas } from '@/lib/v2/retiradas';
 
 export interface NavItem {
   title: string;
@@ -129,7 +131,7 @@ export function getVendorNavGroup(opts: {
           { title: 'Cupones',            href: '/tienda-escuela/cupones', icon: Tag, requiresStore: true },
         ]
       : [{ title: 'Activar tienda', href: '/tienda-escuela/ajustes', icon: ShoppingBag, requiresStore: true }];
-    return { title: 'Tu tienda', items: filterByStore(schoolItems, opts.storeEnabled ?? false) };
+    return { title: 'Tu tienda', items: sinRetiradas(filterByStore(schoolItems, opts.storeEnabled ?? false)) };
   }
 
   const items: NavItem[] = [
@@ -163,7 +165,7 @@ export function getVendorNavGroup(opts: {
   // servicios, agenda y verificación. AppSidebar decide si el grupo se monta.
   return {
     title: storeEnabled ? 'Mi Tienda' : 'Mis Servicios',
-    items: filterByStore(items, storeEnabled),
+    items: sinRetiradas(filterByStore(items, storeEnabled)),
   };
 }
 
@@ -234,11 +236,16 @@ const GESTION_DEPORTIVA_ESCUELA: NavItem[] = [
  * tiene. Si un ítem tenía `submenu` y todos sus hijos quedaron filtrados, el
  * ítem completo se oculta en vez de mostrar un padre sin hijos.
  */
-function filterByAddon(items: NavItem[], hasAddon: (key: AddonKey) => boolean): NavItem[] {
+function filterByAddon(
+  items: NavItem[],
+  hasAddon: (key: AddonKey) => boolean,
+  /** Para `hideIfAddon`: ¿el addon está de verdad VISIBLE? (addon Y override de módulo). Default: hasAddon. */
+  isAddonVisible: (key: AddonKey) => boolean = hasAddon,
+): NavItem[] {
   return items
     .filter(item => !item.addon || hasAddon(item.addon))
-    .filter(item => !item.hideIfAddon || !hasAddon(item.hideIfAddon))
-    .map(item => item.submenu ? { ...item, submenu: filterByAddon(item.submenu, hasAddon) } : item)
+    .filter(item => !item.hideIfAddon || !isAddonVisible(item.hideIfAddon))
+    .map(item => item.submenu ? { ...item, submenu: filterByAddon(item.submenu, hasAddon, isAddonVisible) } : item)
     .filter(item => !item.submenu || item.submenu.length > 0);
 }
 
@@ -565,34 +572,40 @@ export function getNavigationByRole(
           { title: 'Pagos', href: '/payments-automation', icon: DollarSign, moduleKey: 'finanzas_pagos' },
           { title: 'Modo Recepción', href: '/recepcion', icon: MonitorSpeaker, moduleKey: 'finanzas_recepcion' },
           { title: 'Cambios de plan', href: '/school/plan-changes', icon: TrendingUp },
-          {
-            title: 'Contabilidad',
-            icon: BookOpen,
-            // Gateado en el GRUPO, no en cada hijo: si la escuela no tiene el
-            // addon 'accounting', el submenu entero desaparece de una vez.
-            addon: 'accounting',
-            moduleKey: 'finanzas_contabilidad',
-            submenu: [
-              { title: 'Contabilidad', href: '/accounting', icon: BookOpen },
-              { title: 'Proveedores', href: '/accounting/suppliers', icon: Truck },
-              { title: 'Nómina', href: '/accounting/payroll', icon: Landmark },
-              { title: 'Estado de resultados', href: '/accounting/reports', icon: TrendingUp },
-              { title: 'Presupuesto', href: '/accounting/budget', icon: PieChart },
-            ],
-          },
-          {
-            // Standalone: factura mensualidades/inscripciones/torneos/tienda
-            // sin necesitar Contabilidad completa (el motor de emisión ya lee
-            // payments/marketplace_transactions/orders directo). Se oculta si
-            // la escuela YA tiene 'accounting' para no duplicar el acceso —
-            // ahí la misma función vive como pestaña dentro de Contabilidad.
-            title: 'Facturación electrónica',
-            href: '/facturacion-electronica',
-            icon: FileText,
-            addon: 'invoicing',
-            hideIfAddon: 'accounting',
-            moduleKey: 'finanzas_facturacion_electronica',
-          },
+          // Finanzas V2: una sola entrada «Dinero» (hub con pestañas) + Facturación aparte.
+          ...(FINANZAS_V2 ? [
+            { title: 'Dinero', href: '/dinero', icon: Wallet, addon: 'accounting', moduleKey: 'finanzas_contabilidad' } as NavItem,
+            { title: 'Facturación electrónica', href: '/facturacion-electronica', icon: FileText, addon: 'invoicing', moduleKey: 'finanzas_facturacion_electronica' } as NavItem,
+          ] : [
+            {
+              title: 'Contabilidad',
+              icon: BookOpen,
+              // Gateado en el GRUPO, no en cada hijo: si la escuela no tiene el
+              // addon 'accounting', el submenu entero desaparece de una vez.
+              addon: 'accounting',
+              moduleKey: 'finanzas_contabilidad',
+              submenu: [
+                { title: 'Contabilidad', href: '/accounting', icon: BookOpen },
+                { title: 'Proveedores', href: '/accounting/suppliers', icon: Truck },
+                { title: 'Nómina', href: '/accounting/payroll', icon: Landmark },
+                { title: 'Estado de resultados', href: '/accounting/reports', icon: TrendingUp },
+                { title: 'Presupuesto', href: '/accounting/budget', icon: PieChart },
+              ],
+            } as NavItem,
+            {
+              // Standalone: factura mensualidades/inscripciones/torneos/tienda
+              // sin necesitar Contabilidad completa (el motor de emisión ya lee
+              // payments/marketplace_transactions/orders directo). Se oculta si
+              // la escuela YA tiene 'accounting' para no duplicar el acceso —
+              // ahí la misma función vive como pestaña dentro de Contabilidad.
+              title: 'Facturación electrónica',
+              href: '/facturacion-electronica',
+              icon: FileText,
+              addon: 'invoicing',
+              hideIfAddon: 'accounting',
+              moduleKey: 'finanzas_facturacion_electronica',
+            } as NavItem,
+          ]),
         ]
       },
       {
@@ -815,34 +828,40 @@ export function getNavigationByRole(
           { title: 'Pagos', href: '/payments-automation', icon: DollarSign, moduleKey: 'finanzas_pagos' },
           { title: 'Modo Recepción', href: '/recepcion', icon: MonitorSpeaker, moduleKey: 'finanzas_recepcion' },
           { title: 'Cambios de plan', href: '/school/plan-changes', icon: TrendingUp },
-          {
-            title: 'Contabilidad',
-            icon: BookOpen,
-            // Gateado en el GRUPO, no en cada hijo: si la escuela no tiene el
-            // addon 'accounting', el submenu entero desaparece de una vez.
-            addon: 'accounting',
-            moduleKey: 'finanzas_contabilidad',
-            submenu: [
-              { title: 'Contabilidad', href: '/accounting', icon: BookOpen },
-              { title: 'Proveedores', href: '/accounting/suppliers', icon: Truck },
-              { title: 'Nómina', href: '/accounting/payroll', icon: Landmark },
-              { title: 'Estado de resultados', href: '/accounting/reports', icon: TrendingUp },
-              { title: 'Presupuesto', href: '/accounting/budget', icon: PieChart },
-            ],
-          },
-          {
-            // Standalone: factura mensualidades/inscripciones/torneos/tienda
-            // sin necesitar Contabilidad completa (el motor de emisión ya lee
-            // payments/marketplace_transactions/orders directo). Se oculta si
-            // la escuela YA tiene 'accounting' para no duplicar el acceso —
-            // ahí la misma función vive como pestaña dentro de Contabilidad.
-            title: 'Facturación electrónica',
-            href: '/facturacion-electronica',
-            icon: FileText,
-            addon: 'invoicing',
-            hideIfAddon: 'accounting',
-            moduleKey: 'finanzas_facturacion_electronica',
-          },
+          // Finanzas V2: una sola entrada «Dinero» (hub con pestañas) + Facturación aparte.
+          ...(FINANZAS_V2 ? [
+            { title: 'Dinero', href: '/dinero', icon: Wallet, addon: 'accounting', moduleKey: 'finanzas_contabilidad' } as NavItem,
+            { title: 'Facturación electrónica', href: '/facturacion-electronica', icon: FileText, addon: 'invoicing', moduleKey: 'finanzas_facturacion_electronica' } as NavItem,
+          ] : [
+            {
+              title: 'Contabilidad',
+              icon: BookOpen,
+              // Gateado en el GRUPO, no en cada hijo: si la escuela no tiene el
+              // addon 'accounting', el submenu entero desaparece de una vez.
+              addon: 'accounting',
+              moduleKey: 'finanzas_contabilidad',
+              submenu: [
+                { title: 'Contabilidad', href: '/accounting', icon: BookOpen },
+                { title: 'Proveedores', href: '/accounting/suppliers', icon: Truck },
+                { title: 'Nómina', href: '/accounting/payroll', icon: Landmark },
+                { title: 'Estado de resultados', href: '/accounting/reports', icon: TrendingUp },
+                { title: 'Presupuesto', href: '/accounting/budget', icon: PieChart },
+              ],
+            } as NavItem,
+            {
+              // Standalone: factura mensualidades/inscripciones/torneos/tienda
+              // sin necesitar Contabilidad completa (el motor de emisión ya lee
+              // payments/marketplace_transactions/orders directo). Se oculta si
+              // la escuela YA tiene 'accounting' para no duplicar el acceso —
+              // ahí la misma función vive como pestaña dentro de Contabilidad.
+              title: 'Facturación electrónica',
+              href: '/facturacion-electronica',
+              icon: FileText,
+              addon: 'invoicing',
+              hideIfAddon: 'accounting',
+              moduleKey: 'finanzas_facturacion_electronica',
+            } as NavItem,
+          ]),
         ]
       },
       {
@@ -931,11 +950,15 @@ export function getNavigationByRole(
         title: 'Contabilidad',
         items: [
           { title: 'Dashboard', href: '/dashboard', icon: Home },
-          { title: 'Libro de caja', href: '/accounting', icon: BookOpen },
-          { title: 'Proveedores', href: '/accounting/suppliers', icon: Truck },
-          { title: 'Nómina', href: '/accounting/payroll', icon: Landmark },
-          { title: 'Estado de resultados', href: '/accounting/reports', icon: TrendingUp },
-          { title: 'Presupuesto', href: '/accounting/budget', icon: PieChart },
+          ...(FINANZAS_V2 ? [
+            { title: 'Dinero', href: '/dinero', icon: Wallet } as NavItem,
+          ] : [
+            { title: 'Libro de caja', href: '/accounting', icon: BookOpen },
+            { title: 'Proveedores', href: '/accounting/suppliers', icon: Truck },
+            { title: 'Nómina', href: '/accounting/payroll', icon: Landmark },
+            { title: 'Estado de resultados', href: '/accounting/reports', icon: TrendingUp },
+            { title: 'Presupuesto', href: '/accounting/budget', icon: PieChart },
+          ]),
           { title: 'Cambios de plan', href: '/school/plan-changes', icon: TrendingUp },
         ]
       },
@@ -1017,13 +1040,18 @@ export function getNavigationByRole(
   };
 
   const groups = roleSpecificNav[role] || [baseNav];
+  // `hideIfAddon: 'accounting'` solo debe ocultar Facturación standalone si
+  // Contabilidad es realmente visible; si el Super Admin apagó el módulo
+  // finanzas_contabilidad, la escuela no tendría ninguna ruta a Facturación.
+  const isAddonVisible = (key: AddonKey) =>
+    hasAddon(key) && (key !== 'accounting' || isModuleEnabled('finanzas_contabilidad'));
   return groups
     .map(group => ({
       ...group,
-      items: filterByBuyerStore(
-        filterByStore(filterByModuleOverride(filterByAddon(group.items, hasAddon), isModuleEnabled), storeEnabled),
+      items: sinRetiradas(filterByBuyerStore(
+        filterByStore(filterByModuleOverride(filterByAddon(group.items, hasAddon, isAddonVisible), isModuleEnabled), storeEnabled),
         buyerStore,
-      ),
+      )),
     }))
     .filter(group => group.items.length > 0);
 }

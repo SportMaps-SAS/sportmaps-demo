@@ -143,6 +143,16 @@ workflows:
           VITE_BFF_URL=$VITE_BFF_URL
           VITE_API_URL=$VITE_API_URL
           EOF
+      - name: Verificar que el build apunta a PRODUCCIÓN (no dev/stg)
+        script: |
+          # Un .ipa con el host equivocado queda roto hasta pasar otra revisión
+          # de Apple. Las VITE_* de appstore_ios apuntaron a bffdev en septiembre.
+          for v in "$VITE_BFF_URL" "$VITE_API_URL"; do
+            if [ "$v" != "https://bffprod.sportmaps.co" ]; then
+              echo "ERROR: VITE_BFF_URL/VITE_API_URL debe ser https://bffprod.sportmaps.co y es '$v'. Corrígelo en Codemagic → grupo appstore_ios."
+              exit 1
+            fi
+          done
       - name: Build web (Vite → build/)
         script: |
           cd frontend

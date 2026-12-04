@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils';
 import { firstName, hijoSubtitle, initials, type Hijo } from './hijosUtils';
 import { fotoDeVerdad } from '../parentHomeLogic';
 import { ProgresoTab } from './ProgresoTab';
+import { BateriaInforme } from '@/components/bateria/informe/BateriaInforme';
 import { AsistenciaTab } from './AsistenciaTab';
 import { InformesTab } from './InformesTab';
 import { FichaSaludTab } from './FichaSaludTab';
@@ -112,7 +113,16 @@ export function HijosV2({ hijos, onEdit, onUploadDocs, fichaExtra }: Props) {
         </TabsList>
 
         {/* `key` por hijo: al cambiar de hijo cada pestaña arranca limpia. */}
-        <TabsContent value="progreso" className="mt-4">
+        <TabsContent value="progreso" className="mt-4 space-y-4">
+          {/* Pruebas técnicas y físicas (batería): solo si el club cerró alguna; si no, no pinta nada. */}
+          <BateriaInforme
+            key={`bateria-${hijo.id}`}
+            subjectType="child"
+            subjectId={hijo.id}
+            schoolId={typeof hijo.school_id === 'string' ? hijo.school_id : null}
+            modo="familia"
+            ocultarSiVacio
+          />
           <ProgresoTab key={hijo.id} hijo={hijo} />
         </TabsContent>
         <TabsContent value="asistencia" className="mt-4">

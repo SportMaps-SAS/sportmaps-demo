@@ -119,7 +119,7 @@ export default function TrainerDashboard() {
           {[
             { label: 'Gestionar disponibilidad', href: '/trainer/availability', icon: Calendar },
             { label: 'Ver mis planes', href: '/trainer/plans', icon: TrendingUp },
-            { label: 'Mis suscriptores', href: '/vendor/subscribers', icon: Repeat },
+            { label: 'Mis clientes', href: '/trainer/clients', icon: Repeat },
             { label: 'Editar mi perfil', href: '/trainer/profile', icon: Star },
           ].map((action) => (
             <Link key={action.href} to={action.href}>

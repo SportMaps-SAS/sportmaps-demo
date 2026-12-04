@@ -131,6 +131,9 @@ export default function VenueOnboardingPage() {
         rental_enabled: true,
         rental_rate: precio,
         booking_enabled: true,
+        // Un club de canchas alquila al público: sin esto la cancha nacía 'members'
+        // (default de la columna) y /reservar/:slug decía «no recibe reservas en línea».
+        bookable_by: 'public',
         available_hours: construirHorario({ desde, hasta }),
       });
       if (error) throw error;

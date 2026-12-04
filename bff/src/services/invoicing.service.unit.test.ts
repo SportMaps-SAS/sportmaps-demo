@@ -85,6 +85,8 @@ function builder(tabla: string) {
             return api;
         },
         or: () => api,
+        is: (col: string, val: any) => { filas = filas.filter(f => (f[col] ?? null) === val); return api; },
+        neq: (col: string, val: any) => { filas = filas.filter(f => f[col] !== val); return api; },
         gte: () => api,
         lte: () => api,
         order: () => api,
@@ -116,7 +118,10 @@ vi.mock('./invoicing', () => ({
     listSupportedProviders: () => ['factus_v2'],
 }));
 
-import { emitInvoiceForPayment, backfillInvoices } from './invoicing.service';
+import {
+    emitInvoiceForPayment, backfillInvoices, autoEmitPendingInvoices, pagosConEsperaVencida, registrarFalloTerminalEspera,
+    reconcilePendingInvoices, autoEmitPendingMarketplaceInvoices,
+} from './invoicing.service';
 
 // ─── Datos base ───────────────────────────────────────────────────────────────
 
@@ -1012,5 +1017,253 @@ describe('medio de pago con tarjeta', () => {
         const emit = adaptadorQueDevuelve(ACEPTADA);
         await emitInvoiceForPayment(PAGO);
         expect(peticionAlPac(emit).paymentMethod).toBe('cash');
+    });
+});
+
+
+// ─── Auditoría de facturación (2026-12-04) ───────────────────────────────────
+
+const PASADO = '2026-11-20T00:00:00Z';
+const hace = (h: number) => Date.now() - h * 3_600_000;
+
+describe('A: la espera de confirmación vencida se factura', () => {
+    function sembrarPrecarga(deadline: string, extra: Partial<Fila> = {}) {
+        sembrarPago({ payment_date: '2026-11-01', created_at: '2026-11-01T10:00:00Z' });
+        tablas.electronic_invoice_providers = [{ owner_type: 'school', owner_id: ESCUELA, enabled: true }];
+        tablas.payer_billing_profiles = [{
+            profile_id: PADRE, school_id: null, phone10: null, preference: 'por_confirmar',
+            document_type: 'CC', document_number: '1015418301', legal_name: 'Juan Pérez Precargado',
+            invoice_email: null, address: null, city_dane: null, department: null,
+            deadline_at: deadline, ...extra,
+        }];
+    }
+
+    it('pagosConEsperaVencida devuelve el cobro del pagador por_confirmar cuyo plazo venció', async () => {
+        sembrarPrecarga(PASADO);
+        expect(await pagosConEsperaVencida([ESCUELA], 100)).toEqual([PAGO]);
+    });
+
+    it('no devuelve el que ya tiene factura efectiva (no hay doble emisión)', async () => {
+        sembrarPrecarga(PASADO);
+        tablas.electronic_invoices = [{ id: 'f1', payment_id: PAGO, status: 'accepted', number: '1' }];
+        expect(await pagosConEsperaVencida([ESCUELA], 100)).toEqual([]);
+    });
+
+    it('sin filas por_confirmar no hay nada que rescatar', async () => {
+        sembrarPago();
+        tablas.payer_billing_profiles = [];
+        expect(await pagosConEsperaVencida([ESCUELA], 100)).toEqual([]);
+    });
+
+    it('el barrido factura el cobro vencido UNA vez, aunque se corra otra vez', async () => {
+        sembrarPrecarga(PASADO);
+        const emit = adaptadorQueDevuelve(ACEPTADA);
+        const r1 = await autoEmitPendingInvoices({ ahora: hace(-1000) });
+        expect(r1.emitted).toBe(1);
+        expect(emit).toHaveBeenCalledTimes(1);
+        expect(peticionAlPac(emit).customer.name).toBe('Juan Pérez Precargado');
+        const r2 = await autoEmitPendingInvoices({ ahora: hace(-1000) + 2 * 3_600_000 });
+        expect(r2.emitted).toBe(0);
+        expect(emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('con el plazo AÚN corriendo no se emite (se salta)', async () => {
+        sembrarPrecarga(new Date(Date.now() + 5 * 86_400_000).toISOString());
+        const emit = adaptadorQueDevuelve(ACEPTADA);
+        const r = await autoEmitPendingInvoices({ ahora: hace(-5000) });
+        expect(emit).not.toHaveBeenCalled();
+        expect(r.skipped).toBe(1);
+    });
+});
+
+describe('F: el draft nunca degrada un estado avanzado y el barrido no se solapa', () => {
+    it("una fila 'sent' con la misma referencia no vuelve a 'queued' ni llama al PAC", async () => {
+        sembrarPago();
+        // Sin document_type: el atajo de emitInvoiceForPayment (que filtra por
+        // 'invoice') no la ve, así que se ejercita la guarda del draft.
+        tablas.electronic_invoices = [{
+            id: 'inv-previa', owner_type: 'school', owner_id: ESCUELA, reference_code: `SM-${PAGO}`,
+            status: 'sent',
+        }];
+        const emit = adaptadorQueDevuelve(ACEPTADA);
+        const r = await emitInvoiceForPayment(PAGO);
+        expect(r).toMatchObject({ ok: true, invoiceId: 'inv-previa', status: 'sent' });
+        expect(tablas.electronic_invoices[0].status).toBe('sent');
+        expect(emit).not.toHaveBeenCalled();
+    });
+
+    it('dos barridos simultáneos en el mismo proceso: el segundo se omite', async () => {
+        sembrarPago();
+        tablas.electronic_invoice_providers = [{ owner_type: 'school', owner_id: ESCUELA, enabled: true }];
+        let libera: () => void = () => { };
+        const bloqueo = new Promise<void>(r => { libera = r; });
+        adaptadorFalso = { provider: 'factus_v2', emit: vi.fn(async () => { await bloqueo; return ACEPTADA; }) };
+        const primero = autoEmitPendingInvoices({ ahora: hace(-9000) });
+        await new Promise(r => setTimeout(r, 20));
+        const segundo = await autoEmitPendingInvoices({ ahora: hace(-9000) });
+        expect(segundo.scanned).toBe(0);
+        libera();
+        expect((await primero).emitted).toBe(1);
+        expect(adaptadorFalso.emit).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('I: anular con nota crédito en acuse y luego rechazada revierte la anulación', () => {
+    it("la nota 'sent' rechazada después por la DIAN devuelve la factura a vigente", async () => {
+        tablas.electronic_invoices = [
+            { id: 'fac', owner_type: 'school', owner_id: ESCUELA, document_type: 'invoice', status: 'void', cufe: 'abc', number: 'F1', voided_by_invoice_id: 'nc1', voided_at: 'x', void_reason: 'r', voided_by: 'u' },
+            { id: 'nc1', owner_type: 'school', owner_id: ESCUELA, document_type: 'credit_note', status: 'sent', reference_code: 'NC-fac', created_at: new Date().toISOString() },
+        ];
+        adaptadorFalso = {
+            provider: 'factus_v2',
+            fetchCreditNoteByReference: vi.fn(async () => ({ status: 'rejected', errorMessage: 'Regla DIAN: NC inválida', raw: {} })),
+        };
+        await reconcilePendingInvoices();
+        const fac = tablas.electronic_invoices.find(f => f.id === 'fac')!;
+        expect(fac.status).toBe('accepted');
+        expect(fac.voided_by_invoice_id).toBeNull();
+        expect(fac.voided_at).toBeNull();
+        expect(tablas.electronic_invoices.find(f => f.id === 'nc1')!.status).toBe('rejected');
+    });
+
+    it('la nota aceptada deja la factura anulada', async () => {
+        tablas.electronic_invoices = [
+            { id: 'fac', owner_type: 'school', owner_id: ESCUELA, document_type: 'invoice', status: 'accepted', cufe: 'abc', number: 'F1', voided_by_invoice_id: 'nc1' },
+            { id: 'nc1', owner_type: 'school', owner_id: ESCUELA, document_type: 'credit_note', status: 'sent', reference_code: 'NC-fac', created_at: new Date().toISOString() },
+        ];
+        adaptadorFalso = {
+            provider: 'factus_v2',
+            fetchCreditNoteByReference: vi.fn(async () => ({ status: 'accepted', number: 'NC1', cufe: 'zz', raw: {} })),
+        };
+        await reconcilePendingInvoices();
+        expect(tablas.electronic_invoices.find(f => f.id === 'fac')!.status).toBe('void');
+    });
+});
+
+describe('A2: espera vencida - confirmación durante la espera, escuela, paginación, orden', () => {
+    const perfil = (extra: Partial<Fila>) => ({
+        profile_id: PADRE, school_id: null, phone10: null, preference: 'quiere',
+        deadline_at: null, answered_at: new Date().toISOString(), ...extra,
+    });
+    const pago = (id: string, extra: Partial<Fila> = {}) => ({
+        id, status: 'paid', school_id: ESCUELA, parent_id: PADRE, user_id: null,
+        payment_date: '2026-11-10', created_at: '2026-11-10T10:00:00Z', ...extra,
+    });
+
+    it('el pagador que confirmó (quiere) DURANTE la espera: su cobro viejo se rescata', async () => {
+        tablas.payments = [pago(PAGO)];
+        tablas.payer_billing_profiles = [perfil({ preference: 'quiere' })];
+        expect(await pagosConEsperaVencida([ESCUELA], 100)).toEqual([PAGO]);
+        tablas.payer_billing_profiles = [perfil({ preference: 'no_quiere' })];
+        expect(await pagosConEsperaVencida([ESCUELA], 100)).toEqual([PAGO]);
+    });
+
+    it('acota por escuela: el cobro de otra escuela no entra', async () => {
+        tablas.payments = [pago(PAGO), pago(PAGO2, { school_id: 'otra-escuela' })];
+        tablas.payer_billing_profiles = [perfil({})];
+        expect(await pagosConEsperaVencida([ESCUELA], 100)).toEqual([PAGO]);
+    });
+
+    it('pagina: más de 1000 cobros no se truncan', async () => {
+        tablas.payments = Array.from({ length: 1100 }, (_, i) => pago(`pg-${String(i).padStart(5, '0')}`));
+        tablas.payer_billing_profiles = [perfil({})];
+        expect((await pagosConEsperaVencida([ESCUELA], 5000)).length).toBe(1100);
+    });
+
+    it('orden por fecha ascendente, tope sobre pendientes y sin los fallidos terminales', async () => {
+        tablas.payments = [pago(PAGO, { payment_date: '2026-11-10' }), pago(PAGO2, { payment_date: '2026-11-01' }), pago(PAGO3, { payment_date: '2026-11-05' })];
+        tablas.payer_billing_profiles = [perfil({})];
+        expect(await pagosConEsperaVencida([ESCUELA], 2)).toEqual([PAGO2, PAGO3]);
+        registrarFalloTerminalEspera(PAGO2);
+        expect(await pagosConEsperaVencida([ESCUELA], 2)).toEqual([PAGO3, PAGO]);
+        tablas.electronic_invoices = [{ id: 'f', payment_id: PAGO3, status: 'accepted', number: '1' }];
+        expect(await pagosConEsperaVencida([ESCUELA], 2)).toEqual([PAGO]);
+    });
+});
+
+describe('I2: la nota rechazada no deja dos facturas vivas', () => {
+    const nc = { id: 'nc1', owner_type: 'school', owner_id: ESCUELA, document_type: 'credit_note', status: 'sent', reference_code: 'NC-fac', created_at: new Date().toISOString() };
+    const original = { id: 'fac', owner_type: 'school', owner_id: ESCUELA, document_type: 'invoice', status: 'void', cufe: 'abc', number: 'F1', payment_id: PAGO, voided_by_invoice_id: 'nc1' };
+
+    it('con un reemplazo vivo (-R2) NO revierte y alerta con ids', async () => {
+        tablas.electronic_invoices = [{ ...original }, { ...nc },
+            { id: 'fac-r2', owner_type: 'school', owner_id: ESCUELA, document_type: 'invoice', status: 'accepted', number: 'F2', payment_id: PAGO }];
+        adaptadorFalso = { provider: 'factus_v2', fetchCreditNoteByReference: vi.fn(async () => ({ status: 'rejected', errorMessage: 'Regla DIAN', raw: {} })) };
+        await reconcilePendingInvoices();
+        expect(tablas.electronic_invoices.find(f => f.id === 'fac')!.status).toBe('void');
+        expect(tablas.electronic_invoices.find(f => f.id === 'nc1')!.status).toBe('rejected');
+        const logs = (console.error as any).mock.calls.map((c: any[]) => String(c[0]));
+        expect(logs.some((l: string) => /fac-r2/.test(l) && /doble factura/.test(l))).toBe(true);
+    });
+
+    it('rechazo por bloqueo del PAC (transitorio): no revierte', async () => {
+        tablas.electronic_invoices = [{ ...original }, { ...nc }];
+        adaptadorFalso = { provider: 'factus_v2', fetchCreditNoteByReference: vi.fn(async () => ({ status: 'rejected', errorMessage: 'Hay una factura pendiente por enviar a la DIAN', raw: {} })) };
+        await reconcilePendingInvoices();
+        expect(tablas.electronic_invoices.find(f => f.id === 'fac')!.status).toBe('void');
+    });
+
+    it('sin otra factura viva y rechazo real: revierte como antes', async () => {
+        tablas.electronic_invoices = [{ ...original }, { ...nc }];
+        adaptadorFalso = { provider: 'factus_v2', fetchCreditNoteByReference: vi.fn(async () => ({ status: 'rejected', errorMessage: 'Regla DIAN', raw: {} })) };
+        await reconcilePendingInvoices();
+        expect(tablas.electronic_invoices.find(f => f.id === 'fac')!.status).toBe('accepted');
+    });
+});
+
+describe('H: marketplace no se queda sin ver pendientes detrás de las ya facturadas', () => {
+    it('con más facturadas que el tope, igual encuentra la pendiente', async () => {
+        const facturadas = Array.from({ length: 6 }, (_, i) => ({ id: `mtx-ok-${i}`, status: 'paid' }));
+        tablas.marketplace_transactions = [...facturadas, { id: 'mtx-pend', status: 'paid' }];
+        tablas.electronic_invoices = facturadas.map((m, i) => ({ id: `f${i}`, marketplace_transaction_id: m.id, status: 'accepted', number: String(i) }));
+        const r = await autoEmitPendingMarketplaceInvoices({ limit: 3 });
+        expect(r.scanned).toBe(1);
+    });
+});
+
+describe('K: errores de escritura y rechazos no pasan en silencio', () => {
+    it('un rechazo real de la DIAN se alerta por log', async () => {
+        sembrarPago();
+        adaptadorQueDevuelve(RECHAZADA);
+        await emitInvoiceForPayment(PAGO);
+        const logs = (console.error as any).mock.calls.map((c: any[]) => String(c[0]));
+        expect(logs.some((l: string) => /rechaz/i.test(l))).toBe(true);
+    });
+});
+
+describe('L: perfil como fuente se valida antes de emitir', () => {
+    it('tipo de documento desconocido: no se factura (salto, no 422)', async () => {
+        sembrarPago({}, { document_type: 'XYZ' });
+        const emit = adaptadorQueDevuelve(ACEPTADA);
+        const r = await emitInvoiceForPayment(PAGO);
+        expect(r.error).toBe('customer_missing_fiscal_data');
+        expect(emit).not.toHaveBeenCalled();
+    });
+    it('cédula con letras o fuera de rango: no se factura', async () => {
+        sembrarPago({}, { document_number: '12AB' });
+        const emit = adaptadorQueDevuelve(ACEPTADA);
+        expect((await emitInvoiceForPayment(PAGO)).error).toBe('customer_missing_fiscal_data');
+        expect(emit).not.toHaveBeenCalled();
+    });
+    it('sin nombre no se inventa «Consumidor final» junto a un documento real', async () => {
+        sembrarPago({}, { full_name: '' });
+        const emit = adaptadorQueDevuelve(ACEPTADA);
+        expect((await emitInvoiceForPayment(PAGO)).error).toBe('customer_missing_fiscal_data');
+        expect(emit).not.toHaveBeenCalled();
+    });
+    it('tipo ausente con número válido sigue como CC (comportamiento histórico)', async () => {
+        sembrarPago({}, { document_type: null });
+        const emit = adaptadorQueDevuelve(ACEPTADA);
+        await emitInvoiceForPayment(PAGO);
+        expect(peticionAlPac(emit).customer.documentType).toBe('CC');
+    });
+    it('consumidor final: con config.consumidor_final_max_cop un cobro mayor se salta; sin él, igual que antes', async () => {
+        sembrarPago({}, { document_number: '' });
+        cfgFalso = cfgBase({ consumidor_final: true, consumidor_final_max_cop: 100000 });
+        const emit = adaptadorQueDevuelve(ACEPTADA);
+        expect((await emitInvoiceForPayment(PAGO)).error).toBe('consumidor_final_sobre_tope');
+        expect(emit).not.toHaveBeenCalled();
+        cfgFalso = cfgBase({ consumidor_final: true });
+        expect((await emitInvoiceForPayment(PAGO)).ok).toBe(true);
     });
 });

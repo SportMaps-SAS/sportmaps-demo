@@ -21,6 +21,7 @@
  * idempotencia de la emisión (ver referenciaDelProximoIntento).
  */
 
+import * as Sentry from '@sentry/node';
 import { supabase } from '../config/supabase';
 import { resolveInvoiceProvider, OwnerType } from './invoice-provider.resolver';
 import { getAdapter } from './invoicing';
@@ -46,7 +47,15 @@ import {
 import {
     duenoDelCobro, filaDe, decidirClienteDeFactura, consumidorFinalHabilitado,
     envioPorCorreoHabilitado, type FilaFactura,
+    esTipoDocumento, normalizarDocumento, errorDeDocumento, nombreValido, normalizarNombre,
 } from './factura-pagador.service';
+
+/** Log + Sentry para lo que antes moría en un `catch {}` o en un error de escritura ignorado. */
+function alertar(contexto: string, e: unknown, extra?: Record<string, unknown>) {
+    const msg = (e as any)?.message ?? String(e);
+    console.error(`[invoicing] ${contexto}: ${msg}`);
+    try { Sentry.captureException(e instanceof Error ? e : new Error(`${contexto}: ${msg}`), { extra }); } catch { /* sin Sentry */ }
+}
 
 export interface EmitResult {
     ok: boolean;
@@ -80,6 +89,24 @@ async function loadCustomer(userId: string): Promise<InvoiceCustomer | null> {
     const identification = String(p?.document_number ?? '').replace(/\s+/g, '');
     if (!identification) return null;
 
+    // Validación ANTES de emitir (auditoría L). Antes: tipo vacío → 'CC' a ciegas
+    // y nombre vacío → 'Consumidor final' junto a un documento real; el PAC
+    // contestaba 422 —predecible— y el pago quedaba como «fallido» en cada
+    // barrido. Ahora el perfil que no se puede facturar sale como
+    // 'customer_missing_fiscal_data' (un SALTO, no un fallo), que es lo que es.
+    //   · tipo ausente → 'CC' (comportamiento histórico) pero el número tiene
+    //     que cumplir las reglas de la cédula;
+    //   · tipo presente y desconocido → no se factura;
+    //   · número fuera de las reglas de su tipo → no se factura (el NIT se
+    //     valida sin su dígito de verificación; al PAC viaja tal cual está);
+    //   · sin nombre real no se inventa «Consumidor final» (eso es otro
+    //     adquirente, con otro documento).
+    const tipoCrudo = String(p?.document_type ?? '').trim().toUpperCase();
+    const tipo = tipoCrudo || 'CC';
+    if (!esTipoDocumento(tipo)) return null;
+    if (errorDeDocumento(tipo, normalizarDocumento(tipo, identification))) return null;
+    if (!nombreValido(p?.full_name)) return null;
+
     // `billing_city_dane` guarda el CÓDIGO DANE del municipio desde que el
     // formulario usa el selector del catálogo. Los perfiles viejos tienen
     // texto libre ("Bogota", "medellin"), que no sirve como código: en ese
@@ -93,9 +120,9 @@ async function loadCustomer(userId: string): Promise<InvoiceCustomer | null> {
     // selector del formulario vino a cerrar, reintroducido una capa más abajo.
     const cityRaw = (p?.billing_city_dane ?? '').trim();
     return {
-        documentType: p?.document_type || 'CC',
+        documentType: tipo,
         identification,
-        name: p?.full_name || 'Consumidor final',
+        name: normalizarNombre(p?.full_name),
         email: p?.email,
         phone: p?.phone,
         address: p?.billing_address,
@@ -275,6 +302,25 @@ async function runEmission(params: {
         ...(correo.email ? {} : { sendEmail: false }),
     };
 
+    // El upsert escribe status='queued': si la fila YA está más adelantada
+    // ('sent'/'accepted' o anulada) lo haría RETROCEDER, y una factura viva ante
+    // la DIAN pasaría a «sin documento» (y el barrido la reemitiría). Un estado
+    // avanzado nunca se degrada: se devuelve tal cual. (Quedan en el upsert
+    // 'draft', 'queued' y 'rejected', que sí se reintentan.)
+    const { data: previa } = await supabase
+        .from('electronic_invoices')
+        .select('id, status')
+        .eq('owner_type', ownerType)
+        .eq('owner_id', ownerId)
+        .eq('reference_code', request.referenceCode)
+        .maybeSingle();
+    if (previa && (previa.status === 'accepted' || previa.status === 'sent')) {
+        return { ok: true, invoiceId: previa.id as string, status: previa.status as string };
+    }
+    if (previa && previa.status === 'void') {
+        return { ok: false, invoiceId: previa.id as string, status: 'void', error: 'invoice_void_same_reference' };
+    }
+
     const { data: draft, error: draftErr } = await supabase
         .from('electronic_invoices')
         .upsert(
@@ -314,11 +360,16 @@ async function runEmission(params: {
         // reenviar devuelve el MISMO documento, no crea otro).
         const retryable = isRetryablePacError(e);
         const mensaje = e?.message ?? String(e);
-        await supabase.from('electronic_invoices').update({
+        const { error: upErr } = await supabase.from('electronic_invoices').update({
             status: retryable ? 'queued' : 'rejected',
             error_message: retryable ? `${TRANSPORT_ERROR_PREFIX} ${mensaje}` : mensaje,
             updated_at: new Date().toISOString(),
         }).eq('id', invoiceId);
+        if (upErr) alertar(`no se pudo guardar el fallo de emisión de ${request.referenceCode}`, upErr, { invoiceId });
+        if (!retryable) {
+            // Rechazo que NO es de transporte: alguien tiene que verlo.
+            alertar(`emisión ${request.referenceCode} rechazada por el facturador`, new Error(mensaje), { invoiceId, ownerType, ownerId });
+        }
         return {
             ok: false,
             invoiceId,
@@ -327,12 +378,25 @@ async function runEmission(params: {
         };
     }
 
-    await supabase.from('electronic_invoices')
+    const { error: resErr } = await supabase.from('electronic_invoices')
         .update(columnasDelResultado(result))
         .eq('id', invoiceId);
+    if (resErr) {
+        // El PAC ya respondió y NO pudimos guardarlo. La fila queda en 'queued'
+        // sin número: reconcilePendingInvoices pregunta al PAC por reference_code
+        // y la completa (y reemitir devuelve el MISMO documento). Se avisa fuerte
+        // y se devuelve fallo para que no cuente como emitida.
+        alertar(`el PAC respondió ${result.status} para ${request.referenceCode} pero no se pudo guardar`, resErr, { invoiceId });
+        return { ok: false, invoiceId, status: result.status, error: 'invoice_persist_failed', warnings };
+    }
+    // Un rechazo real de la DIAN/PAC no puede quedar solo en una fila.
+    if (result.status === 'rejected' && !esRechazoPorBloqueoDelPac(result.errorMessage)) {
+        alertar(`la DIAN/PAC rechazó ${request.referenceCode}`, new Error(result.errorMessage ?? 'rechazo sin mensaje'), { invoiceId, ownerType, ownerId });
+    }
 
-    await supabase.from('electronic_invoice_items').delete().eq('invoice_id', invoiceId);
-    await supabase.from('electronic_invoice_items').insert(
+    const { error: delErr } = await supabase.from('electronic_invoice_items').delete().eq('invoice_id', invoiceId);
+    if (delErr) alertar(`no se pudieron limpiar las líneas de ${invoiceId}`, delErr);
+    const { error: itemsErr } = await supabase.from('electronic_invoice_items').insert(
         requestConMunicipio.items.map((it, idx) => ({
             invoice_id: invoiceId,
             line_no: idx + 1,
@@ -349,6 +413,7 @@ async function runEmission(params: {
             total: result.total ?? null,
         })),
     );
+    if (itemsErr) alertar(`no se pudieron guardar las líneas de ${invoiceId}`, itemsErr);
 
     // 'sent' cuenta como OK. Factus V2 en PRODUCCIÓN nunca responde 'accepted'
     // en la emisión: devuelve solo el acuse («Documento en proceso de
@@ -475,7 +540,9 @@ export async function emitInvoiceForPayment(paymentId: string): Promise<EmitResu
     // migración aplicada) todo sigue exactamente como antes.
     const dueno = await duenoDelCobro(payment);
     const fila: FilaFactura | null = dueno ? await filaDe(dueno) : null;
-    if (!payerId && fila?.preference !== 'quiere') return { ok: false, error: 'payment_without_payer' };
+    // Sin pagador con cuenta y sin fila de preferencia ya NO se descarta acá:
+    // si la escuela activó consumidor final, ese cobro también se factura (spec
+    // factura-electronica-precarga-y-confirmacion, P4: toda venta facturada).
 
     // Los datos del cliente se revisan ANTES del facturador a propósito: con el
     // facturador apagado todos los pagos reportarían 'no_invoice_provider' y se
@@ -485,6 +552,13 @@ export async function emitInvoiceForPayment(paymentId: string): Promise<EmitResu
     // para decidir (consumidor final es un flag SUYO).
     const clientePerfil = payerId ? await loadCustomer(payerId) : null;
     let decision = decidirClienteDeFactura({ fila, clientePerfil, consumidorFinal: false });
+    // Datos precargados por la escuela y el plazo para confirmarlos sigue
+    // corriendo: se espera (no se gasta un número de la DIAN con un dato que el
+    // pagador quizá corrige). El barrido lo vuelve a intentar al vencer.
+    if (decision.esperando) {
+        console.info(`[invoicing] cobro ${paymentId} en espera de confirmación del pagador; se salta`);
+        return { ok: false, error: 'esperando_confirmacion' };
+    }
     let cfgPrevio: Awaited<ReturnType<typeof resolveInvoiceProvider>> | undefined;
     if (fila?.preference === 'no_quiere' || !decision.customer) {
         cfgPrevio = await resolveInvoiceProvider(ownerType, ownerId);
@@ -493,7 +567,9 @@ export async function emitInvoiceForPayment(paymentId: string): Promise<EmitResu
         }
     }
     const customer = decision.customer;
-    if (!customer) return { ok: false, error: 'customer_missing_fiscal_data' };
+    if (!customer) {
+        return { ok: false, error: payerId || fila ? 'customer_missing_fiscal_data' : 'payment_without_payer' };
+    }
 
     const cfg = cfgPrevio !== undefined ? cfgPrevio : await resolveInvoiceProvider(ownerType, ownerId);
     if (!cfg) return { ok: false, error: 'no_invoice_provider' };
@@ -523,6 +599,15 @@ export async function emitInvoiceForPayment(paymentId: string): Promise<EmitResu
         Number(payment.amount) || 0,
         Number(payment.gross_amount) || 0,
     );
+
+    // Tope OPCIONAL de consumidor final (auditoría L). NO se inventa el valor
+    // legal: lo confirma el contador de la escuela y se carga en
+    // config.consumidor_final_max_cop. Sin valor = comportamiento de siempre.
+    const topeCF = Number(cfg.config?.consumidor_final_max_cop);
+    if (decision.origen === 'consumidor_final' && Number.isFinite(topeCF) && topeCF > 0 && unitPrice > topeCF) {
+        console.warn(`[invoicing] cobro ${paymentId} no se factura: consumidor final sobre el tope`);
+        return { ok: false, error: 'consumidor_final_sobre_tope' };
+    }
 
     const request: InvoiceRequest = {
         // `SM-<paymentId>` en el primer intento; `-R2`, `-R3`… si la factura
@@ -1177,7 +1262,10 @@ export async function voidInvoice(params: {
     // Factus V2 en PRODUCCIÓN responde solo el acuse («Documento en proceso de
     // validación») y valida minutos después. Exigir 'accepted' dejaría toda
     // anulación real sin efecto de nuestro lado, con la nota crédito ya en
-    // camino. El número y el CUFE los completa reconcilePendingInvoices.
+    // camino. El número y el CUFE los completa reconcilePendingInvoices, que
+    // además REVIERTE la anulación si la DIAN rechaza la nota después
+    // (revertirAnulacionPorNotaRechazada): así 'void' por acuse no deja una
+    // factura viva marcada como anulada.
     const marcada = await marcarFacturaAnulada({ invoiceId, ncId, motivo, actorId });
     if (!marcada.ok) return marcada;
 
@@ -1235,13 +1323,15 @@ async function marcarFacturaAnulada(params: {
 
 // ─── Triggers automáticos (barridos idempotentes) ──────────────────────────────
 
-const AUTO_EMPTY: { scanned: number; emitted: number; failed: number; skipped: number; bloqueadas?: string[] } = { scanned: 0, emitted: 0, failed: 0, skipped: 0 };
+const AUTO_EMPTY: { scanned: number; emitted: number; failed: number; skipped: number; bloqueadas?: string[]; sobreTope?: number } = { scanned: 0, emitted: 0, failed: 0, skipped: 0 };
 /**
  * Motivos que NO son un fallo: el pago no se puede facturar todavía (o nunca) y
  * no hay nada que reintentar hasta que cambie el dato de fondo.
  */
 const SKIP_ERRORS = new Set([
     'customer_missing_fiscal_data',
+    'esperando_confirmacion',
+    'consumidor_final_sobre_tope',
     'customer_missing_email',
     'customer_missing_municipality',
     'no_invoice_provider',
@@ -1381,10 +1471,207 @@ async function recolectarPagosPendientes(params: {
     return { pending, yaFacturados, escaneados, truncado };
 }
 
+/**
+ * Cobros de pagadores cuya ESPERA DE CONFIRMACIÓN (precarga, ventana de
+ * PLAZO_CONFIRMACION_DIAS) VENCIÓ hace poco y que siguen sin factura (auditoría A).
+ *
+ * Por qué hace falta: el barrido normal mira 3 días, pero la precarga espera 10.
+ * Un cobro que cayó en `esperando_confirmacion` el día 1 ya estaba fuera de la
+ * ventana cuando el plazo vencía el día 10, y nunca se facturaba. Esto NO es una
+ * ventana más ancha (eso dispararía un barrido masivo de histórico en cada
+ * despliegue): se parte de las filas `por_confirmar` con `deadline_at` YA vencido
+ * en los últimos VENCIDA_VENTANA_DIAS, es decir, de una decisión explícita de la
+ * escuela (la precarga). La decisión de facturar con lo precargado, consumidor
+ * final o saltar la sigue tomando emitInvoiceForPayment —que además NO emite
+ * mientras el plazo corre—, y los ya facturados se descartan por
+ * idsConFacturaEfectiva, así que no hay doble emisión.
+ *
+ * Degrada en silencio a [] si la migración de la precarga no está aplicada.
+ */
+const VENCIDA_VENTANA_DIAS = 30;
+/** Cuántos días ANTES del plazo/confirmación se miran los cobros del pagador. */
+const COBROS_VENTANA_DIAS = 45;
+/** Un cobro que falló con motivo terminal no se reintenta en las pasadas de la espera hasta pasado este tiempo. */
+const FALLO_TERMINAL_TTL_MS = 24 * 60 * 60 * 1000;
+const ESPERA_CADA_MS = 60 * 60 * 1000;
+let ultimaPasadaEsperaVencida = 0;
+const fallosTerminalesEspera = new Map<string, number>();
+
+/** Anota un cobro que terminó en un motivo terminal para no recircularlo cada hora. */
+export function registrarFalloTerminalEspera(paymentId: string, ahora: number = Date.now()): void {
+    fallosTerminalesEspera.set(paymentId, ahora);
+}
+
+type CobroCand = { id: string; fecha: string };
+
+/**
+ * Anota los saltos terminales (el log vive en emitInvoiceForPayment) para que la pasada de la espera no los recircule.
+ */
+function registrarSaltoSilencioso(paymentId: string, motivo: string, ahora: number): void {
+    if (motivo === 'esperando_confirmacion') return;
+    registrarFalloTerminalEspera(paymentId, ahora);
+}
+
+/**
+ * Pagina una consulta de cobros (la de PostgREST topa en 1000 por respuesta) y
+ * devuelve solo los que no tienen factura efectiva.
+ */
+async function leerCobrosSinFactura(
+    armar: (offset: number) => any,
+): Promise<Array<Record<string, any>>> {
+    const out: Array<Record<string, any>> = [];
+    for (let offset = 0; offset < 20 * CANDIDATE_PAGE; offset += CANDIDATE_PAGE) {
+        const { data, error } = await armar(offset);
+        if (error) { console.error('[invoicing] pagosConEsperaVencida', error.message); break; }
+        const pagina = (data ?? []) as any[];
+        if (pagina.length === 0) break;
+        const ya = await idsConFacturaEfectiva('payment_id', pagina.map((p) => p.id as string));
+        for (const p of pagina) if (!ya.has(p.id)) out.push(p);
+        if (pagina.length < CANDIDATE_PAGE) break;
+    }
+    return out;
+}
+
+export async function pagosConEsperaVencida(
+    schoolIds: string[], limit: number, ahora: number = Date.now(),
+): Promise<string[]> {
+    if (schoolIds.length === 0) return [];
+    const desdeIso = new Date(ahora - VENCIDA_VENTANA_DIAS * 86_400_000).toISOString();
+    const hastaIso = new Date(ahora).toISOString();
+    const columnas = 'profile_id, school_id, phone10, deadline_at, answered_at';
+
+    // (a) por_confirmar cuyo plazo venció hace poco.
+    const { data: vencidas, error } = await supabase
+        .from('payer_billing_profiles')
+        .select(columnas)
+        .eq('preference', 'por_confirmar')
+        .gte('deadline_at', desdeIso)
+        .lte('deadline_at', hastaIso)
+        .limit(1000);
+    if (error) return [];
+    // (b) pagadores que CONFIRMARON (quiere/no_quiere) hace poco: su cobro pudo
+    // saltarse con esperando_confirmacion cuando salió de la ventana de 3 días y
+    // ya no hay plazo que lo rescate. Se usa answered_at (lo fija la RPC al confirmar).
+    const { data: confirmadas } = await supabase
+        .from('payer_billing_profiles')
+        .select(columnas)
+        .in('preference', ['quiere', 'no_quiere'])
+        .gte('answered_at', desdeIso)
+        .limit(1000);
+
+    // Referencia temporal de cada fila: el plazo o la confirmación.
+    const filas = [
+        ...((vencidas ?? []) as any[]).map((f) => ({ ...f, ref: f.deadline_at })),
+        ...((confirmadas ?? []) as any[]).map((f) => ({ ...f, ref: f.answered_at })),
+    ].filter((f) => f.ref);
+    if (filas.length === 0) return [];
+
+    const desdeDe = (ref: string) =>
+        new Date(new Date(ref).getTime() - COBROS_VENTANA_DIAS * 86_400_000).toISOString().slice(0, 10);
+
+    const candidatos = new Map<string, CobroCand>();
+    const permitidas = new Set(schoolIds);
+    const fechaDe = (p: any): string => String(p.payment_date ?? p.created_at ?? '').slice(0, 10);
+
+    // Pagadores con cuenta: sus cobros por parent_id / user_id, en las escuelas
+    // con facturador y desde su fecha mínima (la fila no trae escuela).
+    const desdePerfil = new Map<string, string>();
+    for (const f of filas) {
+        if (!f.profile_id) continue;
+        const d = desdeDe(f.ref);
+        const previo = desdePerfil.get(f.profile_id);
+        if (!previo || d < previo) desdePerfil.set(f.profile_id, d);
+    }
+    const perfiles = [...desdePerfil.keys()];
+    for (let i = 0; i < perfiles.length; i += 150) {
+        const lote = perfiles.slice(i, i + 150);
+        const minLote = lote.map((p) => desdePerfil.get(p)!).sort()[0];
+        for (const col of ['parent_id', 'user_id'] as const) {
+            const cobros = await leerCobrosSinFactura((offset) => supabase.from('payments')
+                .select('id, payment_date, created_at, parent_id, user_id')
+                .eq('status', 'paid').in('school_id', schoolIds).in(col, lote)
+                .or(`payment_date.gte.${minLote},created_at.gte.${minLote}T00:00:00Z`)
+                .order('payment_date', { ascending: true, nullsFirst: false })
+                .order('id', { ascending: true })
+                .range(offset, offset + CANDIDATE_PAGE - 1));
+            for (const p of cobros) {
+                const dueno = p[col] as string | undefined;
+                const minPerfil = dueno ? desdePerfil.get(dueno) : undefined;
+                if (minPerfil && fechaDe(p) && fechaDe(p) < minPerfil) continue;
+                candidatos.set(p.id, { id: p.id, fecha: fechaDe(p) });
+            }
+        }
+    }
+
+    // Acudientes SIN cuenta: dueño = (escuela, celular). Se leen los cobros sin
+    // pagador con cuenta de ESA escuela y se casa el celular con duenoDelCobro.
+    const porEscuela = new Map<string, { telefonos: Set<string>; desde: string }>();
+    for (const f of filas) {
+        if (f.profile_id || !f.school_id || !f.phone10 || !permitidas.has(f.school_id)) continue;
+        const d = desdeDe(f.ref);
+        const e = porEscuela.get(f.school_id) ?? { telefonos: new Set<string>(), desde: d };
+        e.telefonos.add(f.phone10);
+        if (d < e.desde) e.desde = d;
+        porEscuela.set(f.school_id, e);
+    }
+    for (const [escuela, { telefonos, desde }] of porEscuela) {
+        const cobros = await leerCobrosSinFactura((offset) => supabase.from('payments')
+            .select('id, school_id, child_id, unregistered_athlete_id, payment_date, created_at')
+            .eq('status', 'paid').eq('school_id', escuela)
+            .is('parent_id', null).is('user_id', null)
+            .or(`payment_date.gte.${desde},created_at.gte.${desde}T00:00:00Z`)
+            .order('payment_date', { ascending: true, nullsFirst: false })
+            .order('id', { ascending: true })
+            .range(offset, offset + CANDIDATE_PAGE - 1));
+        for (const p of cobros) {
+            const dueno = await duenoDelCobro(p);
+            if (dueno?.tipo === 'telefono' && telefonos.has(dueno.phone10)) {
+                candidatos.set(p.id, { id: p.id, fecha: fechaDe(p) });
+            }
+        }
+    }
+
+    // Más viejos primero (no hay inanición por los que siempre vuelven) y sin los
+    // que ya fallaron con motivo terminal en las últimas 24 h.
+    for (const [id, t] of fallosTerminalesEspera) {
+        if (ahora - t >= FALLO_TERMINAL_TTL_MS) fallosTerminalesEspera.delete(id);
+    }
+    return [...candidatos.values()]
+        .filter((c) => !fallosTerminalesEspera.has(c.id))
+        .sort((x, y) => (x.fecha === y.fecha ? (x.id < y.id ? -1 : 1) : x.fecha < y.fecha ? -1 : 1))
+        .slice(0, limit)
+        .map((c) => c.id);
+}
+
+/**
+ * Cerrojo del barrido. Un barrido que tarda más que el cron (cada 15 min) se
+ * solapaba con el siguiente y los dos recorrían los mismos pendientes. Este
+ * cerrojo es EN MEMORIA: protege contra solapes dentro de UN proceso. Entre los
+ * tres BFF que comparten la base haría falta un cerrojo persistente
+ * (advisory lock / tabla), que requiere migración: no se hizo acá. La
+ * idempotencia por reference_code del PAC sigue siendo la red de seguridad.
+ */
+let barridoPagosEnCurso = false;
+
 /** Barre pagos 'paid' recientes de escuelas con facturador activo sin factura. */
 export async function autoEmitPendingInvoices(
-    opts?: { sinceDays?: number; limit?: number },
-): Promise<{ scanned: number; emitted: number; failed: number; skipped: number; bloqueadas?: string[] }> {
+    opts?: { sinceDays?: number; limit?: number; ahora?: number },
+): Promise<{ scanned: number; emitted: number; failed: number; skipped: number; bloqueadas?: string[]; sobreTope?: number }> {
+    if (barridoPagosEnCurso) {
+        console.warn('[invoicing] barrido de pagos ya en curso en este proceso; se omite esta pasada');
+        return AUTO_EMPTY;
+    }
+    barridoPagosEnCurso = true;
+    try {
+        return await barrerPagosPendientes(opts);
+    } finally {
+        barridoPagosEnCurso = false;
+    }
+}
+
+async function barrerPagosPendientes(
+    opts?: { sinceDays?: number; limit?: number; ahora?: number },
+): Promise<{ scanned: number; emitted: number; failed: number; skipped: number; bloqueadas?: string[]; sobreTope?: number }> {
     const sinceDays = opts?.sinceDays ?? 3;
     const limit = opts?.limit ?? 100;
     const sinceDate = new Date(Date.now() - sinceDays * 86_400_000).toISOString().slice(0, 10);
@@ -1406,12 +1693,26 @@ export async function autoEmitPendingInvoices(
     // dejaba fuera al pago de mora cargado a mano hoy con fecha de pago vieja,
     // que nacía fuera de la ventana y nadie volvía a mirar. Ahora entra por
     // cualquiera de las dos fechas: la del pago o la de la fila.
-    const { pending, escaneados } = await recolectarPagosPendientes({
+    const { pending: recientes, escaneados } = await recolectarPagosPendientes({
         limit,
         aplicarFiltros: (q) => q
             .in('school_id', schoolIds)
             .or(`payment_date.gte.${sinceDate},created_at.gte.${sinceTs}`),
     });
+
+    // Cobros cuya espera de confirmación acaba de vencer (ver pagosConEsperaVencida),
+    // como máximo una vez por hora: es una consulta por pagador, no por cron.
+    const ahora = opts?.ahora ?? Date.now();
+    let vencidos: string[] = [];
+    if (ahora - ultimaPasadaEsperaVencida >= ESPERA_CADA_MS) {
+        ultimaPasadaEsperaVencida = ahora;
+        try {
+            vencidos = await pagosConEsperaVencida(schoolIds, limit, ahora);
+        } catch (e) {
+            alertar('barrido de cobros con espera vencida', e);
+        }
+    }
+    const pending = [...new Set([...recientes, ...vencidos])];
     // `scanned` sigue significando lo mismo que antes: pendientes procesados,
     // no candidatos leídos (eso es `escaneados`, que solo se registra en log).
     if (pending.length === 0) {
@@ -1425,24 +1726,94 @@ export async function autoEmitPendingInvoices(
     const escuelaDe = new Map<string, string>((dueños ?? []).map((p: any) => [p.id, p.school_id]));
     const bloqueadas = new Set<string>();
 
-    let emitted = 0, failed = 0, skipped = 0;
+    let emitted = 0, failed = 0, skipped = 0, sobreTope = 0;
     for (const id of pending) {
         const escuela = escuelaDe.get(id);
         if (escuela && bloqueadas.has(escuela)) { failed++; continue; }
         try {
             const r = await emitInvoiceForPayment(id);
             if (r.ok) emitted++;
-            else if (r.error && SKIP_ERRORS.has(r.error)) skipped++;
+            else if (r.error && SKIP_ERRORS.has(r.error)) {
+                skipped++;
+                registrarSaltoSilencioso(id, r.error, ahora);
+                if (r.error === 'consumidor_final_sobre_tope') sobreTope++;
+            }
             else {
                 failed++;
                 if (r.error === PAC_BLOQUEADO && escuela) {
                     bloqueadas.add(escuela);
                     console.warn(`[invoicing] el PAC frenó la emisión de la escuela ${escuela} por una factura sin validar; se reintenta en el próximo barrido`);
+                } else if (r.error && r.error !== 'pac_transport_error') {
+                    console.warn(`[invoicing] pago ${id} no se facturó: ${r.error}`);
                 }
             }
-        } catch { failed++; }
+        } catch (e) {
+            failed++;
+            alertar(`emisión del pago ${id}`, e, { paymentId: id });
+        }
     }
-    return { scanned: pending.length, emitted, failed, skipped, bloqueadas: [...bloqueadas] };
+    if (sobreTope > 0) {
+        console.warn(`[invoicing] barrido: ${sobreTope} cobro(s) no se facturaron por consumidor final sobre el tope; requieren datos fiscales del pagador`);
+    }
+    return { scanned: pending.length, emitted, failed, skipped, bloqueadas: [...bloqueadas], ...(sobreTope > 0 ? { sobreTope } : {}) };
+}
+
+/**
+ * Rezago automático POR ESCUELA, opt-in: solo escuelas cuyo facturador activo
+ * tiene `config.facturar_desde = 'YYYY-MM-DD'`. Es la decisión explícita de la
+ * escuela de facturar lo cobrado desde esa fecha (spec
+ * factura-electronica-precarga-y-confirmacion §3.2): con eso, prender el
+ * facturador con su rango basta para que salga todo lo pendiente, sin correr el
+ * backfill a mano.
+ *
+ * Por qué no choca con la ventana de 3 días del cron: esa ventana evita que un
+ * DESPLIEGUE dispare un barrido masivo que nadie pidió; acá lo pidió la escuela
+ * al poner la fecha. Una vez por hora por escuela (cada pasada relee pagos que
+ * siguen esperando confirmación) y con tope por pasada.
+ */
+const REZAGO_CADA_MS = 60 * 60 * 1000;
+const ultimoRezago = new Map<string, number>();
+
+export async function autoEmitRezagoPorEscuela(
+    opts?: { limit?: number; ahora?: number },
+): Promise<{ escuelas: number; emitted: number; failed: number; skipped: number }> {
+    const limit = opts?.limit ?? 100;
+    const ahora = opts?.ahora ?? Date.now();
+    const out = { escuelas: 0, emitted: 0, failed: 0, skipped: 0 };
+    const { data: provs, error } = await supabase
+        .from('electronic_invoice_providers')
+        .select('owner_id, config')
+        .eq('owner_type', 'school')
+        .eq('enabled', true);
+    if (error || !provs) return out;
+
+    for (const prov of provs as Array<{ owner_id: string; config: Record<string, any> | null }>) {
+        const desde = String(prov.config?.facturar_desde ?? '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(desde)) continue;
+        if (ahora - (ultimoRezago.get(prov.owner_id) ?? 0) < REZAGO_CADA_MS) continue;
+        ultimoRezago.set(prov.owner_id, ahora);
+        out.escuelas++;
+
+        const { pending } = await recolectarPagosPendientes({
+            limit,
+            aplicarFiltros: (q) => q
+                .eq('school_id', prov.owner_id)
+                .or(`payment_date.gte.${desde},created_at.gte.${desde}T00:00:00Z`),
+        });
+        for (const id of pending) {
+            try {
+                const r = await emitInvoiceForPayment(id);
+                if (r.ok) out.emitted++;
+                else if (r.error && SKIP_ERRORS.has(r.error)) out.skipped++;
+                else {
+                    out.failed++;
+                    // El PAC frenó a esta escuela: se sigue con la próxima pasada.
+                    if (r.error === PAC_BLOQUEADO) break;
+                }
+            } catch (e) { out.failed++; alertar(`rezago: emisión del pago ${id}`, e, { paymentId: id }); }
+        }
+    }
+    return out;
 }
 
 // ─── Backfill explícito (el camino para el rezago) ────────────────────────────
@@ -1743,10 +2114,26 @@ export async function reconcilePendingInvoices(
                 }
             }
 
+            // CONTRAPARTE del bloque de arriba (auditoría I). voidInvoice marca la
+            // factura 'void' apenas la nota queda 'sent' (en producción Factus no
+            // responde 'accepted' en la emisión, así que esperar 'accepted' dejaría
+            // toda anulación real sin efecto). Si la DIAN rechaza la nota DESPUÉS,
+            // la factura sigue VIVA ante la DIAN: hay que devolverla a vigente, o el
+            // cobro quedaría facturable otra vez y saldría una segunda factura.
+            if (esNotaCredito && result.status === 'rejected') {
+                await revertirAnulacionPorNotaRechazada(row.id as string, result.errorMessage ?? null);
+            }
+
             if (result.status === 'accepted') { completed++; confirmadas.add(row.id); }
-            else stillPending++;
-        } catch {
+            else {
+                stillPending++;
+                if (result.status === 'rejected' && !esNotaCredito) {
+                    alertar(`la DIAN/PAC rechazó ${row.reference_code} (reconciliación)`, new Error(result.errorMessage ?? 'rechazo sin mensaje'), { invoiceId: row.id });
+                }
+            }
+        } catch (e) {
             failed++;
+            alertar(`reconciliación de la fila ${row?.id}`, e);
         }
     }
 
@@ -1761,6 +2148,65 @@ export async function reconcilePendingInvoices(
     return { scanned: rows.length, completed, stillPending, failed, stuck: atascadas.length, stuckOwners };
 }
 
+/**
+ * La nota crédito `ncId` terminó 'rejected': la factura que ella anulaba (si ya
+ * se había marcado 'void' por el acuse) vuelve a vigente. Vuelve a 'accepted' si
+ * tiene CUFE y a 'sent' si no (para que la reconciliación la complete). Se limpian
+ * las marcas de anulación, incluido el puntero a la nota; reintentar la anulación
+ * lo reescribe y reutiliza la MISMA nota (referencia NC-<id>).
+ */
+async function revertirAnulacionPorNotaRechazada(ncId: string, motivo: string | null): Promise<void> {
+    // Rechazo TRANSITORIO (el PAC frenó por otra factura sin validar): la nota se
+    // reintenta, así que la factura sigue anulada en espera de ese reintento.
+    if (esRechazoPorBloqueoDelPac(motivo)) {
+        console.warn(`[invoicing] la nota crédito ${ncId} fue frenada por el PAC (transitorio); no se revierte la anulación, se reintenta`);
+        return;
+    }
+    const { data: afectadas, error } = await supabase
+        .from('electronic_invoices')
+        .select('id, status, cufe, number, payment_id, marketplace_transaction_id, order_id')
+        .eq('voided_by_invoice_id', ncId);
+    if (error) { alertar(`no se pudo leer la factura anulada por la nota ${ncId}`, error); return; }
+    for (const f of (afectadas ?? []) as any[]) {
+        if (f.status !== 'void') continue;
+
+        // Si el barrido ya reemitió (-R2) un reemplazo VIVO del mismo cobro,
+        // devolver la original dejaría dos facturas vivas. No se adivina cuál
+        // sobra: se deja todo como está y se avisa para resolverlo a mano.
+        const col = f.payment_id ? 'payment_id' : f.marketplace_transaction_id ? 'marketplace_transaction_id' : f.order_id ? 'order_id' : null;
+        if (col) {
+            const { data: hermanas } = await supabase
+                .from('electronic_invoices')
+                .select('id, status, document_type')
+                .eq(col, f[col]);
+            const viva = ((hermanas ?? []) as any[]).find((h) =>
+                h.id !== f.id && h.document_type !== 'credit_note' && ['accepted', 'sent', 'queued'].includes(h.status));
+            if (viva) {
+                alertar(
+                    `la nota crédito ${ncId} fue RECHAZADA pero el cobro ya tiene otra factura viva (${viva.id}): NO se revierte ${f.id}; resolver a mano (riesgo de doble factura)`,
+                    new Error(motivo ?? 'nota crédito rechazada'),
+                    { invoiceId: f.id, ncId, otraFacturaViva: viva.id },
+                );
+                continue;
+            }
+        }
+        const { error: upErr } = await supabase.from('electronic_invoices').update({
+            status: f.cufe ? 'accepted' : 'sent',
+            voided_at: null,
+            void_reason: null,
+            voided_by: null,
+            voided_by_invoice_id: null,
+            updated_at: new Date().toISOString(),
+        }).eq('id', f.id);
+        if (upErr) { alertar(`no se pudo devolver a vigente la factura ${f.id}`, upErr); continue; }
+        alertar(
+            `la nota crédito ${ncId} fue RECHAZADA: la factura ${f.id} (${f.number ?? 'sin número'}) vuelve a vigente`,
+            new Error(motivo ?? 'nota crédito rechazada'),
+            { invoiceId: f.id, ncId },
+        );
+    }
+}
+
 /** Horas en 'sent'/'queued' a partir de las cuales una factura se considera atascada. */
 export const FACTURA_ATASCADA_HORAS = 3;
 
@@ -1772,20 +2218,35 @@ export async function autoEmitPendingMarketplaceInvoices(
     const limit = opts?.limit ?? 100;
     const since = new Date(Date.now() - sinceDays * 86_400_000).toISOString();
 
-    const { data: txs } = await supabase
-        .from('marketplace_transactions')
-        .select('id')
-        .eq('status', 'paid')
-        .gte('created_at', since)
-        .order('created_at', { ascending: false })
-        .limit(limit);
-    const ids = (txs ?? []).map((t) => t.id);
-    if (ids.length === 0) return AUTO_EMPTY;
+    // Auditoría H: el `.limit(100)` iba ANTES de descartar las ya facturadas, así
+    // que con 100 ventas facturadas más nuevas que las pendientes el barrido
+    // «no encontraba nada» (inanición). Se pagina y el tope se aplica sobre los
+    // PENDIENTES, igual que recolectarPagosPendientes.
+    const pending: string[] = [];
+    let candidatos = 0;
+    for (let offset = 0; pending.length < limit; offset += CANDIDATE_PAGE) {
+        const { data: txs, error } = await supabase
+            .from('marketplace_transactions')
+            .select('id')
+            .eq('status', 'paid')
+            .gte('created_at', since)
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: true })
+            .range(offset, offset + CANDIDATE_PAGE - 1);
+        if (error) { alertar('barrido marketplace: leer candidatos', error); break; }
+        const ids = ((txs ?? []) as any[]).map((t) => t.id as string);
+        if (ids.length === 0) break;
+        candidatos += ids.length;
+        // Mismo criterio que el barrido de pagos: una fila 'queued' sin número no
+        // es una factura, es una emisión que quedó a medias.
+        const already = await idsConFacturaEfectiva('marketplace_transaction_id', ids);
+        for (const id of ids) {
+            if (!already.has(id) && pending.length < limit) pending.push(id);
+        }
+        if (ids.length < CANDIDATE_PAGE) break;
+    }
+    if (pending.length === 0) return AUTO_EMPTY;
 
-    // Mismo criterio que el barrido de pagos: una fila 'queued' sin número no
-    // es una factura, es una emisión que quedó a medias.
-    const already = await idsConFacturaEfectiva('marketplace_transaction_id', ids);
-    const pending = ids.filter((id) => !already.has(id));
     let emitted = 0, failed = 0, skipped = 0;
     for (const id of pending) {
         try {
@@ -1793,7 +2254,7 @@ export async function autoEmitPendingMarketplaceInvoices(
             if (r.ok) emitted++;
             else if (r.error && SKIP_ERRORS.has(r.error)) skipped++;
             else failed++;
-        } catch { failed++; }
+        } catch (e) { failed++; alertar(`emisión de la venta marketplace ${id}`, e, { txId: id }); }
     }
     return { scanned: pending.length, emitted, failed, skipped };
 }
@@ -1822,7 +2283,7 @@ export async function autoEmitPendingOrders(
             if (r.ok) emitted++;
             else if (r.error && SKIP_ERRORS.has(r.error)) skipped++;
             else failed++;
-        } catch { failed++; }
+        } catch (e) { failed++; alertar(`emisión de la orden ${id}`, e, { orderId: id }); }
     }
     return { scanned: pending.length, emitted, failed, skipped };
 }

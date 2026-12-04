@@ -52,6 +52,8 @@ export function NewChargeLines({
     mode, lines, onChange, calcByRef, paymentOn, canDiscount, canOverage, suggestions, defaultDue, minDue, noMonthly, skippedByLine, articulos = [],
 }: NewChargeLinesProps) {
     const [openDiscount, setOpenDiscount] = useState<Record<string, boolean>>({});
+    // La nota interna se esconde tras un botón (rara vez se usa) y se muestra sola si ya trae texto.
+    const [openNote, setOpenNote] = useState<Record<string, boolean>>({});
     const today = currentPeriodBogota();
     const months = monthOptions();
 
@@ -106,7 +108,7 @@ export function NewChargeLines({
     };
 
     return (
-        <div className="space-y-2" data-testid="cyp-new-lines">
+        <div className="space-y-1.5" data-testid="cyp-new-lines">
             {lines.map((l, idx) => {
                 const calc = calcByRef.get(`new:${idx}`);
                 const single = calc && 'amountAfter' in calc ? (calc as LineCalc) : null;
@@ -119,10 +121,10 @@ export function NewChargeLines({
                 const elegido = ofreceCatalogo ? articuloElegido(l.concept, articulos) : null;
                 const tallasDelElegido = elegido ? tallasDe(elegido.item) : [];
                 return (
-                    <div key={l.key} className="rounded-xl border p-3 space-y-2 bg-background" data-testid={`cyp-line-${idx}`}>
-                        <div className="grid gap-2 grid-cols-2 sm:grid-cols-[13rem_minmax(0,1fr)_8rem_9rem_auto]">
+                    <div key={l.key} className="rounded-xl border p-2.5 space-y-1.5 bg-background" data-testid={`cyp-line-${idx}`}>
+                        <div className="grid gap-1.5 grid-cols-2 sm:grid-cols-[11rem_minmax(0,1fr)_7rem_8.5rem_auto]">
                             <Select value={l.category} onValueChange={(v) => changeCategory(idx, v as PaymentChargeCategory)}>
-                                <SelectTrigger className="h-10 text-sm" aria-label="Tipo de cobro"><SelectValue /></SelectTrigger>
+                                <SelectTrigger className="h-9 text-sm" aria-label="Tipo de cobro"><SelectValue /></SelectTrigger>
                                 <SelectContent>
                                     {categories.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                                 </SelectContent>
@@ -135,7 +137,7 @@ export function NewChargeLines({
                                         if (p) update(idx, { period: p, concept: `Mensualidad ${formatPeriodLabel(p.year, p.month)}` });
                                     }}
                                 >
-                                    <SelectTrigger className="h-10 text-sm" aria-label="Mes de la mensualidad"><SelectValue placeholder="Mes" /></SelectTrigger>
+                                    <SelectTrigger className="h-9 text-sm" aria-label="Mes de la mensualidad"><SelectValue placeholder="Mes" /></SelectTrigger>
                                     <SelectContent className="max-h-72">
                                         {months.map((p) => <SelectItem key={periodKey(p)} value={periodKey(p)}>{formatPeriodLabel(p.year, p.month)}</SelectItem>)}
                                     </SelectContent>
@@ -143,7 +145,7 @@ export function NewChargeLines({
                             ) : (
                                 <Input
                                     aria-label="Detalle del cobro"
-                                    className="h-10 text-sm"
+                                    className="h-9 text-sm"
                                     value={l.concept}
                                     placeholder="Ej. Copa Pony 2026 — Sub-12"
                                     maxLength={120}
@@ -152,14 +154,14 @@ export function NewChargeLines({
                                 />
                             )}
                             {mode === 'multi' && isMonthly && l.amount == null ? (
-                                <div className="h-10 flex items-center text-xs text-muted-foreground px-2 rounded-md border border-dashed">El de cada atleta</div>
+                                <div className="h-9 flex items-center text-xs text-muted-foreground px-2 rounded-md border border-dashed">El de cada atleta</div>
                             ) : (
                                 <Input
                                     aria-label="Valor"
                                     type="number"
                                     inputMode="numeric"
                                     min={0}
-                                    className="h-10 text-sm tabular-nums"
+                                    className="h-9 text-sm tabular-nums"
                                     placeholder="Valor"
                                     value={l.amount ?? ''}
                                     onChange={(e) => update(idx, { amount: e.target.value === '' ? null : Number(e.target.value) })}
@@ -168,13 +170,13 @@ export function NewChargeLines({
                             <Input
                                 aria-label="Vence"
                                 type="date"
-                                className="h-10 text-sm"
+                                className="h-9 text-sm"
                                 min={minDue}
                                 value={l.due_date}
                                 onChange={(e) => update(idx, { due_date: e.target.value })}
                             />
                             <Button
-                                type="button" variant="ghost" size="icon" className="h-10 w-10 justify-self-end"
+                                type="button" variant="ghost" size="icon" className="h-9 w-9 justify-self-end"
                                 aria-label="Quitar línea" onClick={() => onChange(lines.filter((_, i) => i !== idx))}
                             >
                                 <Trash2 className="h-4 w-4" />
@@ -326,14 +328,20 @@ export function NewChargeLines({
                                     Descuento
                                 </Button>
                             )}
-                            <Input
-                                aria-label="Nota interna"
-                                className="h-8 text-xs flex-1 min-w-[10rem]"
-                                placeholder="Nota interna (la familia no la ve)"
-                                maxLength={500}
-                                value={l.notes}
-                                onChange={(e) => update(idx, { notes: e.target.value })}
-                            />
+                            {(openNote[l.key] || !!l.notes) ? (
+                                <Input
+                                    aria-label="Nota interna"
+                                    className="h-8 text-xs flex-1 min-w-[10rem]"
+                                    placeholder="Nota interna (la familia no la ve)"
+                                    maxLength={500}
+                                    value={l.notes}
+                                    onChange={(e) => update(idx, { notes: e.target.value })}
+                                />
+                            ) : (
+                                <Button type="button" variant="ghost" size="sm" className="h-8 text-xs text-muted-foreground" onClick={() => setOpenNote((o) => ({ ...o, [l.key]: true }))}>
+                                    + Nota interna
+                                </Button>
+                            )}
                         </div>
                         {canDiscount && showDiscount && (
                             <DiscountControl

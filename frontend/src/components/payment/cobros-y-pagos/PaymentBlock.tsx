@@ -91,7 +91,7 @@ export function PaymentBlock({
     })();
 
     return (
-        <div className="rounded-xl border p-3 space-y-3" data-testid="cyp-payment-block">
+        <div className="rounded-xl border p-2.5 space-y-2" data-testid="cyp-payment-block">
             <div className="flex items-center justify-between gap-2">
                 <Label htmlFor="cyp-paid" className="font-bold">Ya lo pagaron</Label>
                 <Switch id="cyp-paid" checked={p.on} onCheckedChange={(v) => set({ on: v })} />
@@ -108,7 +108,7 @@ export function PaymentBlock({
                                 aria-checked={p.method === m}
                                 onClick={() => { set({ method: m }); if (m === 'cash' && p.receiptUrl) clearReceipt(); }}
                                 className={cn(
-                                    'flex items-center justify-center gap-2 rounded-lg border-2 h-11 text-sm font-semibold transition-colors',
+                                    'flex items-center justify-center gap-2 rounded-lg border-2 h-9 text-sm font-semibold transition-colors',
                                     p.method === m ? 'border-primary bg-primary/10 text-primary' : 'border-border hover:border-foreground/30',
                                 )}
                             >
@@ -119,11 +119,11 @@ export function PaymentBlock({
                     <div className="grid grid-cols-2 gap-2">
                         <div className="space-y-1">
                             <Label htmlFor="cyp-pay-date" className="text-xs">Fecha del pago</Label>
-                            <Input id="cyp-pay-date" type="date" max={today} value={p.date} onChange={(e) => set({ date: e.target.value })} className="h-10" />
+                            <Input id="cyp-pay-date" type="date" max={today} value={p.date} onChange={(e) => set({ date: e.target.value })} className="h-9" />
                         </div>
                         <div className="space-y-1">
                             <Label htmlFor="cyp-pay-ref" className="text-xs">Referencia <span className="text-muted-foreground font-normal">(opcional)</span></Label>
-                            <Input id="cyp-pay-ref" value={p.reference} onChange={(e) => set({ reference: e.target.value })} className="h-10" maxLength={80} />
+                            <Input id="cyp-pay-ref" value={p.reference} onChange={(e) => set({ reference: e.target.value })} className="h-9" maxLength={80} />
                         </div>
                     </div>
 

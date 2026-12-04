@@ -45,6 +45,56 @@ export interface RegistroGuardado {
   user_id?: string | null;
   unregistered_athlete_id?: string | null;
   status: string;
+  /** MOD-37: motivo de la excusa (solo escuelas con el flag). */
+  excuse_reason?: string | null;
+}
+
+// ── MOD-37: motivo de la excusa y lesionados (solo Carmel, flag stage_evaluations_enabled) ──
+
+export type MotivoExcusa = 'enfermedad' | 'lesion' | 'cita_medica' | 'colegio' | 'viaje' | 'familiar' | 'otro';
+
+/** Mismo orden y mismos valores que el CHECK de attendance_records.excuse_reason. */
+export const MOTIVOS_EXCUSA: readonly { valor: MotivoExcusa; etiqueta: string }[] = [
+  { valor: 'enfermedad', etiqueta: 'Enfermedad' },
+  { valor: 'lesion', etiqueta: 'Lesión' },
+  { valor: 'cita_medica', etiqueta: 'Cita médica' },
+  { valor: 'colegio', etiqueta: 'Colegio' },
+  { valor: 'viaje', etiqueta: 'Viaje' },
+  { valor: 'familiar', etiqueta: 'Familiar' },
+  { valor: 'otro', etiqueta: 'Otro' },
+] as const;
+
+export function esMotivoValido(m: unknown): m is MotivoExcusa {
+  return typeof m === 'string' && MOTIVOS_EXCUSA.some((x) => x.valor === m);
+}
+
+export function etiquetaMotivo(m: string | null | undefined): string | null {
+  return MOTIVOS_EXCUSA.find((x) => x.valor === m)?.etiqueta ?? null;
+}
+
+/**
+ * Motivos con los que abre la lista: lo de la cola del teléfono manda, luego lo
+ * guardado en la base (solo si sigue siendo excusa) y, para el lesionado sin
+ * marca, «lesión».
+ */
+export function motivosIniciales(
+  roster: DeportistaLista[],
+  registros: RegistroGuardado[] | null | undefined,
+  lesionados: ReadonlySet<string>,
+  local?: Record<string, MotivoExcusa | null> | null,
+): Record<string, MotivoExcusa | null> {
+  const base: Record<string, MotivoExcusa | null> = {};
+  for (const r of registros ?? []) {
+    const k = claveDeRegistro(r);
+    if (k) base[k] = r.status === 'excused' && esMotivoValido(r.excuse_reason) ? r.excuse_reason : null;
+  }
+  const out: Record<string, MotivoExcusa | null> = {};
+  for (const a of roster) {
+    if (local && a.id in local) out[a.id] = local[a.id];
+    else if (a.id in base) out[a.id] = base[a.id];
+    else out[a.id] = lesionados.has(a.id) ? 'lesion' : null;
+  }
+  return out;
 }
 
 export function claveDeRegistro(r: { child_id?: string | null; user_id?: string | null; unregistered_athlete_id?: string | null }): string | null {
@@ -62,6 +112,8 @@ export function estadoInicial(
   roster: DeportistaLista[],
   registros: RegistroGuardado[] | null | undefined,
   local?: Record<string, EstadoLista> | null,
+  /** MOD-37: lesionados ese día; sin marca previa arrancan en «Excusa» (D12). */
+  lesionados?: ReadonlySet<string>,
 ): Record<string, EstadoLista> {
   const base: Record<string, EstadoLista> = {};
   for (const r of registros ?? []) {
@@ -70,7 +122,7 @@ export function estadoInicial(
   }
   const out: Record<string, EstadoLista> = {};
   for (const a of roster) {
-    out[a.id] = local?.[a.id] ?? base[a.id] ?? (a.aviso_ausencia ? 'excused' : 'present');
+    out[a.id] = local?.[a.id] ?? base[a.id] ?? (a.aviso_ausencia || lesionados?.has(a.id) ? 'excused' : 'present');
   }
   return out;
 }
@@ -118,12 +170,16 @@ export interface RegistroLista {
   status: EstadoLista;
   enrollmentId?: string;
   isSecondary?: boolean;
+  /** MOD-37: solo viaja si la escuela maneja motivos (si no, undefined y el BFF no toca nada). */
+  excuseReason?: MotivoExcusa | null;
 }
 
 export function construirRegistros(
   roster: DeportistaLista[],
   estado: Record<string, EstadoLista>,
   isSecondary = false,
+  /** MOD-37: con motivos (flag encendido) cada registro lleva excuseReason (null si no es excusa). */
+  motivos?: Record<string, MotivoExcusa | null> | null,
 ): RegistroLista[] {
   return roster.map((a) => ({
     childId: a.athlete_type === 'child' ? a.id : undefined,
@@ -133,6 +189,7 @@ export function construirRegistros(
     // Que el BFF le cobre a la inscripción que el entrenador vio en pantalla.
     enrollmentId: a.enrollment_id ?? undefined,
     isSecondary,
+    ...(motivos ? { excuseReason: (estado[a.id] ?? 'present') === 'excused' ? (motivos[a.id] ?? null) : null } : {}),
   }));
 }
 
@@ -146,6 +203,17 @@ export function estadoDesdeRegistros(records: RegistroLista[]): Record<string, E
   for (const r of records) {
     const k = claveDeRegistroLista(r);
     if (k) out[k] = r.status;
+  }
+  return out;
+}
+
+/** MOD-37: motivos de una lista que quedó en la cola del teléfono (null si la lista no los traía). */
+export function motivosDesdeRegistros(records: RegistroLista[]): Record<string, MotivoExcusa | null> | null {
+  if (!records.some((r) => r.excuseReason !== undefined)) return null;
+  const out: Record<string, MotivoExcusa | null> = {};
+  for (const r of records) {
+    const k = claveDeRegistroLista(r);
+    if (k) out[k] = esMotivoValido(r.excuseReason) ? r.excuseReason : null;
   }
   return out;
 }

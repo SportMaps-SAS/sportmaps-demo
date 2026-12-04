@@ -24,6 +24,8 @@ import {
 } from '../services/wa-comprobante-por-clasificar.service';
 import crypto from 'node:crypto';
 import { supabase } from '../config/supabase';
+import { duenoDelCobro as duenoFacturaDelCobro } from '../services/factura-pagador.service';
+import { ofertaTrasPago } from '../services/whatsapp-factura.service';
 import { ESPERAR_RAFAGA_COMPROBANTE_MS } from '../services/whatsapp-cola-espera';
 import {
     downloadMedia, sendTextMessage, sendInteractiveButtons, aFormatoWhatsApp, type WhatsAppIntegration,
@@ -1166,6 +1168,26 @@ export async function aplicarComprobante(
     if (restantes.length) {
         respuesta += `\n\nTe queda${restantes.length > 1 ? 'n' : ''} pendiente${restantes.length > 1 ? 's' : ''}:\n`
             + restantes.map((r) => `• ${describirPago(r)}`).join('\n');
+    }
+
+    // (2026-12-04) Factura electrónica: si la escuela factura y el pagador no ha
+    // confirmado sus datos, se le ofrece al recibir el comprobante (spec
+    // factura-electronica-precarga-y-confirmacion §3.2). Solo si nadie más puso
+    // botones y el texto cabe en un mensaje interactivo (1024 de Meta).
+    if (!botones && resultado.action !== 'rejected') {
+        try {
+            const { data: pf } = await supabase.from('payments')
+                .select('school_id, parent_id, user_id, child_id, unregistered_athlete_id')
+                .eq('id', pago.id).maybeSingle();
+            const dueno = pf?.school_id ? await duenoFacturaDelCobro(pf as any) : null;
+            const oferta = dueno ? await ofertaTrasPago({ schoolId: (pf as any).school_id, dueno }) : null;
+            if (oferta && respuesta.length + oferta.texto.length < 1000) {
+                respuesta += `\n\n${oferta.texto}`;
+                botones = oferta.botones;
+            }
+        } catch (e: any) {
+            ctx.log?.warn?.({ queueId: ctx.queueId, err: e?.message }, '[wa-queue] oferta de factura falló: sale la respuesta de siempre');
+        }
     }
 
     const salida = await ctx.responder(respuesta, paso, botones, extra.linea, payloadExtra) as { ok?: boolean; error?: string } | undefined;

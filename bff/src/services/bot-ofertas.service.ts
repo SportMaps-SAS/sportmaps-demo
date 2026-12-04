@@ -700,6 +700,30 @@ export function lineasDeSesiones(sesiones: SesionOferta[], hoy?: string, op: { o
         });
 }
 
+/**
+ * (2026-12-04, club Monster) «Solo convocatorias»: mientras haya convocatorias con sesiones por venir, la respuesta a
+ * «¿hay entreno hoy? / ¿cuál es el horario?» es SOLO el calendario de las convocatorias, nunca el horario semanal de
+ * los equipos. Pura. null si no hay ninguna convocatoria con sesiones por venir (entonces manda el horario de siempre).
+ */
+export function textoHorariosSoloConvocatorias(estado: Pick<EstadoOfertas, 'hoy' | 'ofertas'>, nombreEscuela?: string | null): string | null {
+    const conv = estado.ofertas.filter((o) => o.tipo === 'convocatoria' && o.sesiones.length > 0);
+    if (!conv.length) return null;
+    const deHoy = conv.flatMap((o) => o.sesiones.filter((s) => s.fecha === estado.hoy).map((s) => ({ o, s })));
+    const lineasHoy = deHoy.map(({ o, s }) => `• ${o.titulo}: ${rangoLegible(s.horaInicio, s.horaFin)}${s.lugar ? ` · ${s.lugar}` : ''}`);
+    const hoyTexto = lineasHoy.length ? `Hoy *${fechaLegible(estado.hoy, estado.hoy)}* hay convocatoria:\n${lineasHoy.join('\n')}` : '';
+    const bloques = conv.map((o) => {
+        const lugar = lugarComun(o.sesiones);
+        const lineas = lineasDeSesiones(o.sesiones, estado.hoy, { omitirLugar: Boolean(lugar) });
+        return [`*${o.titulo}*${lugar ? ` · ${lugar}` : ''}`, ...lineas].join('\n');
+    });
+    return [
+        `Por ahora los únicos horarios son los de las *convocatorias${nombreEscuela ? ` de ${nombreEscuela}` : ''}*:`,
+        hoyTexto,
+        bloques.join('\n\n'),
+        'Si hay un cambio de última hora, la escuela lo avisa por aquí.',
+    ].filter(Boolean).join('\n\n');
+}
+
 /** El lugar si TODAS las sesiones son en el mismo sitio (y lo tienen); si no, null. */
 function lugarComun(sesiones: SesionOferta[]): string | null {
     const lugares = new Set(sesiones.map((s) => (s.lugar ?? '').trim()));

@@ -149,6 +149,8 @@ interface EntitlementsResponse {
     rubric_allow_na?: boolean;
     /** Partido en vivo (`school_settings.live_match_enabled`, piloto Carmel). Default false. */
     live_match_enabled?: boolean;
+    /** MOD-37: evaluación por etapas, ficha, lesiones, motivo de excusa y % de minutos (`school_settings.stage_evaluations_enabled`, solo Carmel). Default false. */
+    stage_evaluations_enabled?: boolean;
 }
 
 // ============================================================
@@ -281,6 +283,8 @@ export interface Entitlements {
 
     /** Partido en vivo + formato por partido al agendar (`live_match_enabled`). Default false. */
     liveMatchEnabled: boolean;
+    /** MOD-37 (`stage_evaluations_enabled`, solo Carmel). Default false. */
+    stageEvaluationsEnabled: boolean;
 }
 
 export interface EntitlementsHelpers {
@@ -364,6 +368,7 @@ const EMPTY_ENTITLEMENTS: Entitlements = {
     coachAttendanceRetroDays: 7,
     rubricAllowNa: false,
     liveMatchEnabled: false,
+    stageEvaluationsEnabled: false,
 };
 
 // ============================================================
@@ -493,6 +498,7 @@ export function useEntitlements(): Entitlements & EntitlementsHelpers & {
                     : 7,
             rubricAllowNa: data.rubric_allow_na === true,
             liveMatchEnabled: data.live_match_enabled === true,
+            stageEvaluationsEnabled: data.stage_evaluations_enabled === true,
         };
     }, [query.data]);
 

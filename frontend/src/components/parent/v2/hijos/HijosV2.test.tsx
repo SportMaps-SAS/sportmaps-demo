@@ -21,6 +21,8 @@ const hooks = vi.hoisted(() => ({
 }));
 
 // DocumentosHijo (Ficha y salud) sube con el uid del acudiente y avisa con toast.
+// El informe de la batería se prueba aparte (components/bateria/informe); aquí no pinta nada.
+vi.mock('@/components/bateria/informe/BateriaInforme', () => ({ BateriaInforme: () => null }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u-acudiente' } }) }));
 vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => ({ invalidateQueries: vi.fn() }) }));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
