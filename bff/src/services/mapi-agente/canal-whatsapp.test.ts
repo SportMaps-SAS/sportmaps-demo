@@ -62,7 +62,7 @@ vi.mock('./registro', () => {
 import {
     aFormatoWhatsApp, partirMensaje, cuerpoDeTarjeta, botonesDeTarjeta, parsearBotonMapi, esRespuestaBotonMapi,
     esAsentimientoSuelto, atenderMapiPorWhatsApp, atenderMapiPrueba, _reiniciarEstadoCanal, TEXTOS, confirmablePorWhatsApp,
-    hashCodigo,
+    hashCodigo, MARCA_RESULTADO,
 } from './canal-whatsapp';
 import { crearBorrador, hashDe } from './borradores';
 import { supabase } from '../../config/supabase';
@@ -277,6 +277,20 @@ describe('turno por WhatsApp', () => {
 });
 
 // ─── Identidad y botones ajenos ──────────────────────────────────────────────
+
+describe('historial: lo que confirmó el servidor', () => {
+    it('el «Quedó registrado…» tras Confirmar llega al modelo marcado como hecho, sin tocar los demás mensajes', async () => {
+        turnoQueProponer();
+        h.db.memoria.platform_wa_mensajes.push(
+            { direccion: 'saliente', tipo: 'text', texto: 'Quedó registrado el abono de $10.000.', paso: 'mapi_resultado', contact_wa_id: NUM, created_at: new Date(AHORA - 50_000).toISOString(), wa_message_id: 'r1' },
+            { direccion: 'saliente', tipo: 'text', texto: 'Te dejé la propuesta.', paso: 'mapi', contact_wa_id: NUM, created_at: new Date(AHORA - 40_000).toISOString(), wa_message_id: 'r2' },
+        );
+        expect(await atender(txt('¿quedó el pago?'))).toBe('mapi_turno');
+        const h0 = h.turno.mock.calls[0][0].historial.map((m: any) => m.content);
+        expect(h0[0]).toBe(`${MARCA_RESULTADO} Quedó registrado el abono de $10.000.`);
+        expect(h0[1]).toBe('Te dejé la propuesta.');
+    });
+});
 
 describe('identidad (D4, D5)', () => {
     it('número sin suscripción o con la suscripción revocada: nada', async () => {
