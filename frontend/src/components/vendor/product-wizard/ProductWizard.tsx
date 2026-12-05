@@ -23,6 +23,7 @@ import {
     buildVariantRows, legacyMissingRequired, planVariantSave, productStatusLabel, type VendorVariant,
 } from '@/lib/store/inventory';
 import { adjustStock, createVariants, setVariantActive } from '@/lib/store/vendorProductsApi';
+import { IVA_PRESETS, ivaOptionFor, percentToRate, rateToPercent, roundRate } from '@/hooks/useMyStoreProducts';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
 
@@ -87,6 +88,7 @@ export function ProductWizard() {
     const [step, setStep]             = useState(1);
     const [state, setState]           = useState<WizardState>(INITIAL);
     const [saving, setSaving]         = useState(false);
+    const [ivaOtro, setIvaOtro]       = useState(false);
     const [productId, setProductId]   = useState<string | null>(editId || null);
 
     const { data: categories = [], isLoading: catsLoading } = useCategories();
@@ -135,7 +137,7 @@ export function ProductWizard() {
                 description:      data.description || '',
                 brand_id:         data.brand_id || undefined,
                 price:            Number(data.price) || 0,
-                tax_rate:         Number(data.tax_rate) || 0,
+                tax_rate:         roundRate(Number(data.tax_rate) || 0),
                 weight_grams:     data.weight_grams || undefined,
                 image_url:        galleryImages[0] || '',
                 images:           galleryImages,
@@ -488,10 +490,29 @@ export function ProductWizard() {
 
                         <div className="grid grid-cols-2 gap-3">
                             <div>
-                                <Label>IVA (%)</Label>
-                                <Input type="number" min={0} max={100} step="0.01" value={state.tax_rate * 100}
-                                       onChange={e => setState(s => ({ ...s, tax_rate: Number(e.target.value) / 100 }))}
-                                       placeholder="19" />
+                                <Label>IVA</Label>
+                                <Select
+                                    value={ivaOtro ? 'other' : ivaOptionFor(state.tax_rate)}
+                                    onValueChange={v => {
+                                        if (v === 'other') { setIvaOtro(true); return; }
+                                        setIvaOtro(false);
+                                        const p = IVA_PRESETS.find(x => x.value === v);
+                                        setState(s => ({ ...s, tax_rate: p ? p.rate : 0 }));
+                                    }}
+                                >
+                                    <SelectTrigger><SelectValue placeholder="IVA" /></SelectTrigger>
+                                    <SelectContent>
+                                        {IVA_PRESETS.map(p => <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>)}
+                                        <SelectItem value="other">Otro</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                                {(ivaOtro || ivaOptionFor(state.tax_rate) === 'other') && (
+                                    <Input type="number" min={0} max={100} step="0.01" className="mt-2"
+                                           value={rateToPercent(state.tax_rate)}
+                                           onChange={e => setState(s => ({ ...s, tax_rate: Math.min(1, Math.max(0, percentToRate(Number(e.target.value)))) }))}
+                                           placeholder="Ej. 8 (%)" />
+                                )}
+                                <p className="text-xs text-muted-foreground mt-1">El precio que pones ya incluye IVA; se desglosa en la factura.</p>
                             </div>
                             <div>
                                 <Label>Peso de envío (g)</Label>

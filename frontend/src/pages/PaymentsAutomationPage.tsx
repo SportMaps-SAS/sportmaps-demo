@@ -3010,7 +3010,7 @@ export default function PaymentsAutomationPage() {
                   <div className="flex items-center justify-between">
                     <div>
                       <Label className="font-medium">Habilitar mora</Label>
-                      <p className="text-xs text-muted-foreground">Recargo después del período de gracia</p>
+                      <p className="text-xs text-muted-foreground">Recargo por pago tardío (no es el recargo por pagar en línea)</p>
                     </div>
                     <Switch checked={billing.late_fee_enabled} onCheckedChange={v => updateBilling('late_fee_enabled', v)} />
                   </div>
@@ -3026,9 +3026,13 @@ export default function PaymentsAutomationPage() {
                         <span className="text-sm text-muted-foreground">% adicional</span>
                       </div>
                       <p className="text-[11px] text-muted-foreground leading-snug">
-                        Se aplica automáticamente una sola vez sobre el saldo pendiente cuando el pago
-                        supera la fecha de vencimiento más los {billing.payment_grace_days} días de gracia.
-                        El recargo se suma al monto a cobrar y el pago pasa a “Vencido”.
+                        El recargo se suma una sola vez, de madrugada, cuando pasan los días de gracia después
+                        del vencimiento (vencimiento + {billing.payment_grace_days} días de gracia). Solo en mensualidades;
+                        no en el primer cobro si está la exención. No se calcula al momento de pagar: si creas a mano
+                        un cobro que ya superó la gracia, nace con el recargo incluido.
+                      </p>
+                      <p className="text-[11px] text-muted-foreground leading-snug">
+                        Este recargo no es el «recargo por pagar en línea», que es otro valor y se configura aparte.
                       </p>
                     </div>
                   )}

@@ -70,7 +70,15 @@ interface FacilityFormDialogProps {
     address?: string | null;
     maps_url?: string | null;
     indicaciones?: string | null;
+    /** Horario de atención (jsonb, default {}). Vacío = la disponibilidad no ofrece franjas. */
+    available_hours?: Record<string, unknown> | null;
   } | null;
+}
+
+/** true si el espacio no tiene ningún horario de atención cargado (nulo, {} o días vacíos). */
+export function sinHorarioDeAtencion(hours: Record<string, unknown> | null | undefined): boolean {
+  if (!hours || typeof hours !== 'object') return true;
+  return !Object.values(hours).some((v) => (Array.isArray(v) ? v.length > 0 : v != null && v !== ''));
 }
 
 const facilityTypes = [
@@ -280,6 +288,18 @@ export function FacilityFormDialog({ open, onOpenChange, onSubmit, isLoading, fa
               onCheckedChange={(v) => form.setValue('booking_enabled', v, { shouldDirty: true })}
             />
           </div>
+
+          {sinHorarioDeAtencion(facility?.available_hours) && (
+            <div
+              role="alert"
+              data-testid="aviso-sin-horario"
+              className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200"
+            >
+              <strong>Sin horarios de atención</strong>, el público y los socios no verán franjas disponibles para reservar este espacio.
+              Los horarios los carga quien administra el espacio desde su perfil de «Dueño de espacios» (Configurar espacio).
+              Si ese perfil no existe todavía, pide a soporte que los cargue.
+            </div>
+          )}
 
           {conBookableBy && (
             <div className="space-y-2 rounded-lg border border-border/60 p-3">

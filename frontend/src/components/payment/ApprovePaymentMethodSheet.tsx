@@ -536,7 +536,7 @@ export function ApprovePaymentMethodSheet({ payment, open, onOpenChange, onSucce
               <p className="text-xs text-amber-800">
                 {cmp.saldoAFavor > 0
                   ? <>Al aprobar, {isGroup ? 'los cobros quedan pagados' : 'el cobro queda pagado'} y <strong>{formatCurrency(cmp.saldoAFavor)}</strong> quedan
-                    como <strong>saldo a favor</strong> de {payment.athlete_name || 'la familia'}: se descuentan solos de sus cobros pendientes o del próximo.</>
+                    como <strong>saldo a favor</strong> de {payment.athlete_name || 'la familia'}: se descuentan solos de su próxima mensualidad (no de copas, torneos ni cobros únicos).</>
                   : <>Al aprobar, ese sobrante <strong>no queda guardado</strong> en ningún lado.</>}
               </p>
               <p className="text-xs text-amber-800">

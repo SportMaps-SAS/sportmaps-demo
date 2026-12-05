@@ -44,7 +44,7 @@ export function MiSaldoAFavorCard() {
         ))}
       </ul>
       <p className="mt-2 text-xs text-muted-foreground">
-        Se descuenta solo de tu próximo cobro: no tienes que hacer nada.
+        Se descuenta solo de tu próxima mensualidad: no tienes que hacer nada. No aplica a copas, torneos ni cobros únicos.
       </p>
     </div>
   );
