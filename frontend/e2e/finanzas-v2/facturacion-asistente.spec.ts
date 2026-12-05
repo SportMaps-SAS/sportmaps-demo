@@ -21,9 +21,9 @@ test.beforeAll(() => {
 /** Inicia sesión por el formulario (nunca se guarda sesión ni credenciales en disco). */
 async function entrar(page: Page, email = EMAIL!, password = PASSWORD!) {
   await page.goto('/login');
-  await page.getByPlaceholder('tu@email.com').fill(email);
+  await page.getByPlaceholder('tu@correo.com').fill(email);
   await page.getByPlaceholder('••••••••').fill(password);
-  await page.getByRole('button', { name: /Iniciar Sesión/i }).click();
+  await page.getByRole('button', { name: /Entrar ahora/i }).click();
   await page.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 30_000 });
 }
 
@@ -128,7 +128,7 @@ test.describe('Facturación electrónica V2 (escritorio)', () => {
     await page.goto('/facturacion-electronica');
     await exigirAddon(page, 'invoicing');
     await expect(page.getByRole('button', { name: /Reintentar/i }).first()).toBeVisible({ timeout: 20_000 });
-    expect(await page.locator('main').first().innerText()).not.toMatch(/\$\s*\d/);
+    expect(await page.locator('body').innerText()).not.toMatch(/\$\s*\d/);
   });
 
   test('rechazadas por la DIAN: el enlace del Resumen abre /facturacion-electronica?estado=rechazada', async ({ page }) => {

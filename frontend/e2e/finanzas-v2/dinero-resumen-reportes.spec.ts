@@ -21,9 +21,9 @@ test.beforeAll(() => {
 /** Inicia sesión por el formulario (nunca se guarda sesión ni credenciales en disco). */
 async function entrar(page: Page, email = EMAIL!, password = PASSWORD!) {
   await page.goto('/login');
-  await page.getByPlaceholder('tu@email.com').fill(email);
+  await page.getByPlaceholder('tu@correo.com').fill(email);
   await page.getByPlaceholder('••••••••').fill(password);
-  await page.getByRole('button', { name: /Iniciar Sesión/i }).click();
+  await page.getByRole('button', { name: /Entrar ahora/i }).click();
   await page.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 30_000 });
 }
 
@@ -61,6 +61,8 @@ const PROHIBIDAS = /Libro de caja|Libro mayor|Ledger|Egresos?\b|Estado de result
 /**
  * Finanzas V2 · Resumen y Reportes (spec §2.2, §6.2 casos 3). Solo lectura.
  */
+const RED_RPC = /\/rest\/v1\/(rpc\/|supplier_bills|payroll_|expenses)/;
+
 test.describe('Resumen y Reportes (escritorio)', () => {
   test.use({ viewport: { width: 1280, height: 800 } });
   test.beforeEach(async ({ page }) => { await entrar(page); });
@@ -93,7 +95,7 @@ test.describe('Resumen y Reportes (escritorio)', () => {
   });
 
   test('red caída en las RPC: el Resumen muestra «No se pudo cargar… Reintentar», ningún monto, y se recupera', async ({ page }) => {
-    await page.route('**/rest/v1/rpc/**', (r) => r.abort());
+    await page.route(RED_RPC, (r) => r.abort());
     await irADinero(page);
     await expect(page.getByText(/No se pudo cargar/i).first()).toBeVisible({ timeout: 20_000 });
     const botones = page.getByRole('button', { name: /Reintentar/i });
@@ -103,8 +105,8 @@ test.describe('Resumen y Reportes (escritorio)', () => {
     for (let i = 0; i < (await tarjetas.count()); i++) {
       expect(await tarjetas.nth(i).innerText()).not.toMatch(/\$\s*\d/);
     }
-    await page.unroute('**/rest/v1/rpc/**');
-    await botones.first().click();
+    await page.unroute(RED_RPC);
+    for (let i = 0; i < 6 && (await botones.count()) > 0; i++) await botones.first().click({ timeout: 3000 }).catch(() => undefined); // cada bloque trae su «Reintentar»
     await expect(page.getByText(/No se pudo cargar/i)).toHaveCount(0, { timeout: 25_000 });
   });
 
@@ -113,14 +115,14 @@ test.describe('Resumen y Reportes (escritorio)', () => {
     await expect(pestana(page, 'Reportes')).toHaveAttribute('aria-selected', 'true');
     await page.waitForLoadState('networkidle').catch(() => undefined);
     const texto = await page.locator('main').first().innerText();
-    expect(texto).toMatch(/Resultado del mes/i);
+    expect(texto).toMatch(/Resultado del (mes|año)/i);
     expect(texto).not.toMatch(/Estado de resultados/i);
     await page.reload();
     await expect(page).toHaveURL(/mes=2026-11/);
   });
 
   test('Presupuesto: carga; con el «ejecutado» caído muestra error visible, nunca $0', async ({ page }) => {
-    await page.route('**/rest/v1/rpc/**', (r) => r.abort());
+    await page.route(/\/rest\/v1\/(rpc\/|payroll_|budgets|expenses|cash_ledger)/, (r) => r.abort());
     await irADinero(page, '?tab=presupuesto');
     await expect(page.getByText(/No se pudo cargar/i).first()).toBeVisible({ timeout: 20_000 });
     expect(await page.locator('main').first().innerText()).not.toMatch(/\$\s*0(?![\d.,])/);

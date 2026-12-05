@@ -158,7 +158,7 @@ export function NominaTab() {
           <AlertTitle>Faltan los parámetros de nómina de {aviso.anio}</AlertTitle>
           <AlertDescription>
             Sin salario mínimo, auxilio de transporte y UVT de {aviso.anio} no se podrá calcular la nómina de enero.
-            Escríbele al equipo de SportMaps desde el <a href="/ayuda" className="font-medium underline">Centro de Ayuda</a> pidiendo que los carguen antes de fin de año.
+            Escríbele al equipo de SportMaps desde el <a href="/ayuda" className="inline-flex min-h-11 items-center font-medium underline">Centro de Ayuda</a> pidiendo que los carguen antes de fin de año.
           </AlertDescription>
         </Alert>
       )}
