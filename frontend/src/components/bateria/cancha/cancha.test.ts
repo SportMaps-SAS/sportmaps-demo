@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { Baremo, Evaluado, Posicion, Prueba } from '@/lib/bateria/types';
 import {
   agruparPruebas, ajustarContador, alternarChip, aplicabilidad, capturasDesde, claveSujeto, conOtra,
-  datosAspiranteValidos, datosDe, filaLote, filtrarEvaluados, gruposDe, leerNumero, otraDe, progresoPrueba,
+  datosAspiranteValidos, datosDe, filaLote, filtrarEvaluados, GRUPO_CONVOCATORIA, grupoInicial, gruposDe, leerNumero, otraDe, progresoPrueba,
   puedeSumar, quienLaHace, superponerCola, textoContador, textoPorPosicion, textoProgreso, tieneDato,
   valoresParaEnviar, vistaPrueba, type CapturaFila, type DatosPersona,
 } from './canchaModel';
@@ -252,8 +252,18 @@ describe('lista: filtro, grupos y armado desde lo guardado', () => {
     expect(filtrarEvaluados(lista, 't2', '').map((e) => e.subject_id)).toEqual(['b']);
     expect(filtrarEvaluados(lista, null, '')).toHaveLength(3);
   });
-  it('grupos sin los aspirantes', () => {
-    expect(gruposDe(lista)).toEqual([{ id: 't1', nombre: 'Grupo t1' }, { id: 't2', nombre: 'Grupo t2' }]);
+  it('los aspirantes van en «Convocatoria», primero', () => {
+    expect(gruposDe(lista)).toEqual([
+      { id: GRUPO_CONVOCATORIA, nombre: 'Convocatoria (1)' },
+      { id: 't1', nombre: 'Grupo t1' }, { id: 't2', nombre: 'Grupo t2' },
+    ]);
+    expect(gruposDe(lista.slice(0, 2))).toHaveLength(2);
+    expect(filtrarEvaluados(lista, GRUPO_CONVOCATORIA, '').map((e) => e.subject_id)).toEqual(['x']);
+  });
+  it('una convocatoria con aspirantes abre en «Convocatoria»', () => {
+    expect(grupoInicial('convocatoria', lista)).toBe(GRUPO_CONVOCATORIA);
+    expect(grupoInicial('convocatoria', lista.slice(0, 2))).toBeNull();
+    expect(grupoInicial('trimestre', lista)).toBeNull();
   });
   it('capturas desde resultados + mediciones, y la cola manda', () => {
     const caps = capturasDesde(

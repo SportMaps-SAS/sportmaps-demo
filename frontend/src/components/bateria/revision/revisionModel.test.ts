@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Aspirante, Evaluado, Medicion, Posicion, Prueba, Resultado } from '@/lib/bateria/types';
+import { GRUPO_CONVOCATORIA } from '../cancha/canchaModel';
 import {
   FILTROS_VACIOS, admitibles, armarFilas, cerrables, columnasResumen, conteo, esCerrable, filasAspirantes,
   filtrarFilas, hojaExcel, opcionesDeFiltro, ordenarFilas, pruebasFaltantes, textoCelda,
@@ -131,7 +132,8 @@ describe('Resumen: filas', () => {
 
   it('opciones de filtro y conteo', () => {
     const o = opcionesDeFiltro(filas);
-    expect(o.grupos).toEqual([{ id: 't1', nombre: 'Sub-15 femenino' }]);
+    expect(o.grupos).toEqual([{ id: GRUPO_CONVOCATORIA, nombre: 'Convocatoria (1)' }, { id: 't1', nombre: 'Sub-15 femenino' }]);
+    expect(filtrarFilas(filas, { ...FILTROS_VACIOS, teamId: GRUPO_CONVOCATORIA }).every((f) => f.subjectType === 'aspirante')).toBe(true);
     expect(o.categorias).toEqual(['U15', 'U17']);
     expect(conteo(filas)).toEqual({ total: 5, cerrados: 1, borradores: 3, sinEmpezar: 1, conFaltantes: 4 });
   });
