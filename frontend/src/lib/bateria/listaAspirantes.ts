@@ -318,22 +318,30 @@ export async function leerListaAspirantes(file: File | ArrayBuffer, posiciones: 
 
 const plural = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`;
 
-export interface ResultadoTraer { creados: number; ya_estaban: number; sin_datos: number; total: number; descartadas?: number }
+export interface ResultadoTraer { creados: number; ya_estaban: number; sin_datos: number; total: number; descartadas?: number; sede_ambigua?: number }
 export interface ResultadoLote { creados: number; ya_estaban: number; errores: ProblemaFila[] }
 
 /** «Listo: 5 aspirantes nuevos y 2 que ya estaban.» */
+/** Inscripciones viejas que solo dicen la sede, y esa sede la comparten dos convocatorias. */
+function avisoSedeAmbigua(n?: number): string {
+  return n
+    ? ` ${plural(n, 'inscripción vieja solo dice la sede', 'inscripciones viejas solo dicen la sede')} y esa sede tiene más de una convocatoria: ${n === 1 ? 'agrégala' : 'agrégalas'} a mano si ${n === 1 ? 'es' : 'son'} de esta.`
+    : '';
+}
+
 export function resumenTraer(r: ResultadoTraer): string {
   if (r.total === 0) {
-    return r.descartadas
+    const base = r.descartadas
       ? `No hay inscritos para traer: ${plural(r.descartadas, 'inscripción está descartada', 'inscripciones están descartadas')}.`
       : 'Todavía no hay inscritos en esta convocatoria.';
+    return base + avisoSedeAmbigua(r.sede_ambigua);
   }
   const partes = [`Listo: ${plural(r.creados, 'aspirante nuevo', 'aspirantes nuevos')}`];
   if (r.ya_estaban) partes.push(`${plural(r.ya_estaban, 'ya estaba', 'ya estaban')} en la lista`);
   let txt = partes.join(' y ') + '.';
   if (r.sin_datos) txt += ` ${plural(r.sin_datos, 'inscripción no trae', 'inscripciones no traen')} el nombre: no se pudo pasar.`;
   if (r.descartadas) txt += ` Las descartadas (${r.descartadas}) no se traen.`;
-  return txt;
+  return txt + avisoSedeAmbigua(r.sede_ambigua);
 }
 
 export function resumenLote(r: ResultadoLote): string {

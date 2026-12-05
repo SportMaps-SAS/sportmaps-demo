@@ -23,6 +23,7 @@
 
 import * as Sentry from '@sentry/node';
 import { supabase } from '../config/supabase';
+import { conCerrojo } from '../lib/jobLock';
 import { resolveInvoiceProvider, OwnerType } from './invoice-provider.resolver';
 import { getAdapter } from './invoicing';
 import {
@@ -1646,10 +1647,11 @@ export async function pagosConEsperaVencida(
 /**
  * Cerrojo del barrido. Un barrido que tarda más que el cron (cada 15 min) se
  * solapaba con el siguiente y los dos recorrían los mismos pendientes. Este
- * cerrojo es EN MEMORIA: protege contra solapes dentro de UN proceso. Entre los
- * tres BFF que comparten la base haría falta un cerrojo persistente
- * (advisory lock / tabla), que requiere migración: no se hizo acá. La
- * idempotencia por reference_code del PAC sigue siendo la red de seguridad.
+ * cerrojo es de DOS capas: el booleano en memoria (barato, dentro de UN
+ * proceso) y un cerrojo con vencimiento en la base (`job_locks`, ver
+ * lib/jobLock.ts) que lo extiende a los tres BFF que comparten la base y a las
+ * dos instancias que conviven en un despliegue de Render. La idempotencia por
+ * reference_code del PAC sigue siendo la segunda red de seguridad.
  */
 let barridoPagosEnCurso = false;
 
@@ -1663,7 +1665,8 @@ export async function autoEmitPendingInvoices(
     }
     barridoPagosEnCurso = true;
     try {
-        return await barrerPagosPendientes(opts);
+        const r = await conCerrojo('facturacion:barrido-pagos', { ttlSegundos: 600 }, () => barrerPagosPendientes(opts));
+        return r.ejecutado ? r.valor : AUTO_EMPTY;
     } finally {
         barridoPagosEnCurso = false;
     }
@@ -1775,6 +1778,13 @@ const REZAGO_CADA_MS = 60 * 60 * 1000;
 const ultimoRezago = new Map<string, number>();
 
 export async function autoEmitRezagoPorEscuela(
+    opts?: { limit?: number; ahora?: number },
+): Promise<{ escuelas: number; emitted: number; failed: number; skipped: number }> {
+    const r = await conCerrojo('facturacion:rezago', { ttlSegundos: 600 }, () => barrerRezagoPorEscuela(opts));
+    return r.ejecutado ? r.valor : { escuelas: 0, emitted: 0, failed: 0, skipped: 0 };
+}
+
+async function barrerRezagoPorEscuela(
     opts?: { limit?: number; ahora?: number },
 ): Promise<{ escuelas: number; emitted: number; failed: number; skipped: number }> {
     const limit = opts?.limit ?? 100;
@@ -2003,6 +2013,13 @@ export async function backfillInvoices(params: {
  * volver a correrlo sobre una fila ya completa no cambia nada.
  */
 export async function reconcilePendingInvoices(
+    opts?: { sinceDays?: number; limit?: number },
+): Promise<{ scanned: number; completed: number; stillPending: number; failed: number; stuck: number; stuckOwners: string[] }> {
+    const r = await conCerrojo('facturacion:reconciliar', { ttlSegundos: 600 }, () => reconciliarFacturasPendientes(opts));
+    return r.ejecutado ? r.valor : { scanned: 0, completed: 0, stillPending: 0, failed: 0, stuck: 0, stuckOwners: [] };
+}
+
+async function reconciliarFacturasPendientes(
     opts?: { sinceDays?: number; limit?: number },
 ): Promise<{ scanned: number; completed: number; stillPending: number; failed: number; stuck: number; stuckOwners: string[] }> {
     const sinceDays = opts?.sinceDays ?? 15;
