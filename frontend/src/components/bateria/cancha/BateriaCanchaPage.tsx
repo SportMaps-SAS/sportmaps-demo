@@ -12,7 +12,7 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { ChevronLeft, ChevronRight, ClipboardList, CloudOff, HelpCircle, Search, UserPlus } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ClipboardList, CloudOff, FileSpreadsheet, HelpCircle, Search, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
@@ -206,6 +206,22 @@ function PantallaJornada({ schoolId, jornadaId, pruebaClave, base }: {
         {d.jornada.estado === 'cerrada' && <AvisoCerrada />}
         <ElegirPrueba d={d} captura={captura} base={base} />
         {botonAspirante && <div className="mt-6">{botonAspirante}</div>}
+        {/* Revisar y cerrar, y subir lo que ya está en el Excel: sin esto el entrenador
+            solo llegaba al resumen y al importador desde «Configurar pruebas» (admin). */}
+        <div className="mt-6 grid gap-2 sm:grid-cols-2">
+          <Button asChild variant="secondary" className="min-h-touch w-full gap-2">
+            <Link to={`${base}/${d.jornada.id}/resumen`}>
+              <ClipboardList className="h-5 w-5" aria-hidden="true" /> Ver resumen y cerrar
+            </Link>
+          </Button>
+          {d.jornada.estado === 'abierta' && (
+            <Button asChild variant="outline" className="min-h-touch w-full gap-2">
+              <Link to={`${base}/${d.jornada.id}/importar`}>
+                <FileSpreadsheet className="h-5 w-5" aria-hidden="true" /> Subir el Excel
+              </Link>
+            </Button>
+          )}
+        </div>
       </>
     );
   }
