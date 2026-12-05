@@ -163,6 +163,10 @@ describe('resúmenes en palabras', () => {
     expect(resumenTraer({ creados: 0, ya_estaban: 0, sin_datos: 0, total: 0 })).toBe('Todavía no hay inscritos en esta convocatoria.');
     expect(resumenTraer({ creados: 0, ya_estaban: 0, sin_datos: 0, total: 0, descartadas: 2 }))
       .toBe('No hay inscritos para traer: 2 inscripciones están descartadas.');
+    expect(resumenTraer({ creados: 0, ya_estaban: 5, sin_datos: 0, total: 5, sede_ambigua: 2 }))
+      .toBe('Listo: 0 aspirantes nuevos y 5 ya estaban en la lista. 2 inscripciones viejas solo dicen la sede y esa sede tiene más de una convocatoria: agrégalas a mano si son de esta.');
+    expect(resumenTraer({ creados: 0, ya_estaban: 0, sin_datos: 0, total: 0, sede_ambigua: 1 }))
+      .toBe('Todavía no hay inscritos en esta convocatoria. 1 inscripción vieja solo dice la sede y esa sede tiene más de una convocatoria: agrégala a mano si es de esta.');
   });
 
   it('lote', () => {

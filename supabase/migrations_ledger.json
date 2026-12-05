@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
-  "count": 1014,
-  "head": "20261204225735",
+  "count": 1015,
+  "head": "20261205071237",
   "migrations": [
     {
       "v": "20260217000001",
@@ -7099,6 +7099,13 @@
       "v": "20261204225735",
       "file": "20261204225735_invariantes_i7_gate_finance_read.sql",
       "sha256": "b88b6bf9b9e927ed0e5b21f28055fc8a05e4b03b2356d82eb5c19140d1176d17",
+      "added": "2026-12-05",
+      "by": "Brayan Steven Lopez"
+    },
+    {
+      "v": "20261205071237",
+      "file": "20261205071237_bateria_traer_inscritos_por_sede.sql",
+      "sha256": "1742faf8262d00196b0b6beab5c288c03f0fc6246be3539396999c0e5196aab2",
       "added": "2026-12-05",
       "by": "Brayan Steven Lopez"
     }
