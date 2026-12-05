@@ -38,6 +38,13 @@ import {
   periodKey,
   parsePeriodKey,
   isDuplicatePeriodError,
+  type PeriodBlocker,
+  ACTIVE_PERIOD_STATUSES,
+  nextPeriodOf,
+  findPeriodBlocker,
+  nextMonthUnavailableReason,
+  nextMonthSummary,
+  partialFailureMessage,
 } from '@/lib/paymentPeriod';
 import { chargeCategoryOf, type PaymentChargeCategory } from '@/lib/payment-accounts';
 import { todayColombia } from '@/lib/dateUtils';
@@ -374,7 +381,7 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
 
       // `as any`: discount_pct / list_amount aún no están en los tipos generados de Supabase.
       let q = (supabase.from('payments') as any)
-        .select('id, concept, amount, amount_paid, late_fee_amount, early_payment_discount_applied, due_date, status, requires_review, last_failure_at, last_failure_reason, payment_category, payment_type, discount_pct, list_amount')
+        .select('id, concept, amount, amount_paid, late_fee_amount, early_payment_discount_applied, due_date, status, requires_review, last_failure_at, last_failure_reason, payment_category, payment_type, discount_pct, list_amount, period_year, period_month, period_uniqueness_exempt')
         .eq('school_id', schoolId)
         // 'partial' también: un abono deja saldo y aquí es donde se completa.
         .in('status', OPEN_STATUSES)
@@ -596,6 +603,58 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
   // (típico: la mora de la noche). Se avisa y se pide confirmar de nuevo.
   const [staleNotice, setStaleNotice] = useState<string | null>(null);
   useEffect(() => { setStaleNotice(null); }, [selectedPaymentId, selectedAthleteId]);
+
+  // ── «También pagar el mes siguiente» ──────────────────────────────────────
+  // Segundo cobro Mensualidad (paid) con «Mes que cubre» = mes siguiente al del
+  // primer pago, por el mismo camino de INSERT que «Nuevo cobro». Sin comprobante
+  // (el soporte solo se liga a un pago) y sin tocar RPC.
+  const [alsoNext, setAlsoNext] = useState(false);
+  const [nextAmount, setNextAmount] = useState<number | ''>('');
+  const [nextBlocker, setNextBlocker] = useState<PeriodBlocker | null>(null);
+  const nextBase: PaymentPeriod | null = multiMode ? null
+    : (periodApplies && period) ? period
+    : (selectedPending && pendingIsMensualidad && selectedPending.period_year && selectedPending.period_month)
+      ? { year: Number(selectedPending.period_year), month: Number(selectedPending.period_month) }
+      : null;
+  const nextPeriod = nextBase ? nextPeriodOf(nextBase) : null;
+  const nextKey = nextPeriod ? periodKey(nextPeriod) : '';
+  useEffect(() => {
+    setNextBlocker(null);
+    if (!nextPeriod || !schoolId || !selectedAthleteId) return;
+    const student = athletes.find(a => a.id === selectedAthleteId);
+    if (!student) return;
+    let cancelled = false;
+    (async () => {
+      let q = (supabase.from('payments') as any)
+        .select('status, period_year, period_month, period_uniqueness_exempt')
+        .eq('school_id', schoolId)
+        .eq('period_year', nextPeriod.year)
+        .eq('period_month', nextPeriod.month)
+        .in('status', [...ACTIVE_PERIOD_STATUSES]);
+      if (student.athlete_type === 'child') q = q.eq('child_id', student.id);
+      else if (student.athlete_type === 'adult') q = q.eq('user_id', student.id);
+      else q = q.eq('unregistered_athlete_id', student.id);
+      const { data, error } = await q;
+      // Sin lectura no se bloquea: los indices unicos siguen siendo la red.
+      if (cancelled || error) return;
+      setNextBlocker(findPeriodBlocker(data, nextPeriod));
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nextKey, schoolId, selectedAthleteId, athletes]);
+  const nextUnavailable = nextMonthUnavailableReason({
+    base: nextBase,
+    firstIsPartial: isPartialReceipt,
+    receiptAttached: paymentMethod === 'transfer' && !!receiptUrl,
+    blocker: nextBlocker,
+  });
+  const extraOn = alsoNext && !nextUnavailable && nextPeriod !== null;
+  const nextAmountNum = typeof nextAmount === 'number' ? nextAmount : 0;
+  const extraInvalid = extraOn && nextAmountNum <= 0;
+  // Sugerido: el valor del primer cobro (el modal no conoce el precio del plan).
+  const nextSuggested = selectedPending ? Math.round(pendingBase ?? 0) : (typeof amount === 'number' ? amount : 0);
+  useEffect(() => { setAlsoNext(false); setNextAmount(''); }, [selectedAthleteId, selectedPaymentId, multiMode]);
+  useEffect(() => { if (alsoNext && nextUnavailable) setAlsoNext(false); }, [alsoNext, nextUnavailable]);
 
   const handlePendingSelect = (value: string) => {
     setSelectedPaymentId(value);
@@ -822,6 +881,43 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
       // Abono (menos que el saldo): cambia el aviso a la familia y el toast.
       let abonoInfo: { saldo: number } | null = null;
 
+      // Fila de un cobro NUEVO ya pagado. La usan «Nuevo cobro» y el segundo pago
+      // de «También pagar el mes siguiente»: un solo camino de inserción.
+      const newChargeRow = (
+        cat: PaymentChargeCategory | null, rowConcept: string, rowAmount: number, rowRef: string,
+        rowPeriod: PaymentPeriod | null, extra: Record<string, unknown>,
+      ) => ({
+        school_id: schoolId,
+        child_id: childId,
+        user_id: userId,
+        unregistered_athlete_id: unregisteredId,
+        parent_id: selectedStudent.parent_id || null,
+        // Bloqueador B (docs/specs/vigencia-cobranza-y-sesiones-unificado.md
+        // §3.2): sin esto, trg_extend_enrollment_on_payment_paid nunca
+        // extiende expires_at para un pago registrado directo como 'paid'.
+        // Un cobro único va SIN plan (no extiende vigencia), con su
+        // categoría y exento del índice de período (lib/manualPaymentCharge).
+        ...manualChargeInsertFields(cat, selectedStudent.offering_plan_id || null),
+        amount: rowAmount,
+        concept: rowConcept,
+        status: 'paid',
+        payment_method: paymentMethod === 'cash' ? 'cash' : 'transfer',
+        payment_channel: paymentMethod === 'cash' ? 'cash' : 'transfer',
+        payment_type: 'one_time',
+        payment_date: pickedDay(),
+        due_date: pickedDay(),
+        approved_by: user.id,
+        approved_at: new Date().toISOString(),
+        reference: rowRef,
+        ...(c ? { notes: lineaRecibido(c) } : {}),
+        amount_paid: rowAmount,
+        // Periodo solo en INSERT. En el UPDATE se respeta el que ya trae el
+        // cobro pendiente: pisarlo colisiona con uniq_payment_active_period_*.
+        period_year: rowPeriod ? rowPeriod.year : null,
+        period_month: rowPeriod ? rowPeriod.month : null,
+        ...extra,
+      });
+
       // Apply only to the selected pending payment, or create a new one.
       if (selectedPaymentId !== 'new') {
         const loaded = snapshotOf(selectedPending);
@@ -894,38 +990,10 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
         if (isAbono) abonoInfo = { saldo };
       } else {
         // No pending payment found — create a new one
-        const chargeFields = manualChargeInsertFields(newChargeCategory, selectedStudent.offering_plan_id || null);
-        const { error: insertError } = await supabase.from('payments').insert({
-          school_id: schoolId,
-          child_id: childId,
-          user_id: userId,
-          unregistered_athlete_id: unregisteredId,
-          parent_id: selectedStudent.parent_id || null,
-          // Bloqueador B (docs/specs/vigencia-cobranza-y-sesiones-unificado.md
-          // §3.2): sin esto, trg_extend_enrollment_on_payment_paid nunca
-          // extiende expires_at para un pago registrado directo como 'paid'.
-          // Un cobro único va SIN plan (no extiende vigencia), con su
-          // categoría y exento del índice de período (lib/manualPaymentCharge).
-          ...chargeFields,
-          amount: numericAmount,
-          concept,
-          status: 'paid',
-          payment_method: paymentMethod === 'cash' ? 'cash' : 'transfer',
-          payment_channel: paymentMethod === 'cash' ? 'cash' : 'transfer',
-          payment_type: 'one_time',
-          payment_date: pickedDay(),
-          due_date: pickedDay(),
-          approved_by: user.id,
-          approved_at: new Date().toISOString(),
-          reference,
-          ...(c ? { notes: lineaRecibido(c) } : {}),
-          amount_paid: numericAmount,
-          // Periodo solo en INSERT. En el UPDATE se respeta el que ya trae el
-          // cobro pendiente: pisarlo colisiona con uniq_payment_active_period_*.
-          period_year: periodApplies && period ? period.year : null,
-          period_month: periodApplies && period ? period.month : null,
-          ...receiptFields,
-        } as any);
+        const { error: insertError } = await supabase.from('payments').insert(newChargeRow(
+          newChargeCategory, concept, numericAmount, reference,
+          periodApplies && period ? period : null, receiptFields,
+        ) as any);
 
         if (insertError) {
           // 23505: ya existe un cobro para este atleta+período (el finder de
@@ -1003,6 +1071,24 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
         }
       }
 
+      // «También pagar el mes siguiente»: el primer pago ya quedó escrito. Si este
+      // falla NO se oculta: se avisa cuál quedó hecho y cuál no.
+      let nextDone = false;
+      let nextFailure: { title: string; description: string } | null = null;
+      const nextLabel = nextPeriod ? formatPeriodLabel(nextPeriod.year, nextPeriod.month) : '';
+      const firstLabel = nextBase ? formatPeriodLabel(nextBase.year, nextBase.month) : '';
+      if (extraOn && nextPeriod && nextBase) {
+        const { error: secondErr } = await supabase.from('payments').insert(newChargeRow(
+          'mensualidad', `Mensualidad ${nextLabel}`, nextAmountNum, `${reference}-2`, nextPeriod, {},
+        ) as any);
+        if (secondErr) {
+          console.error(secondErr);
+          nextFailure = partialFailureMessage(firstLabel, nextLabel, secondErr as any);
+        } else {
+          nextDone = true;
+        }
+      }
+
       // Notificar al padre o al atleta (si tienen cuenta)
       const recipientId = selectedStudent.parent_id || userId;
       if (recipientId) {
@@ -1013,7 +1099,7 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
             : paymentMethod === 'cash' ? '✅ Pago en efectivo registrado' : '✅ Transferencia registrada',
           p_message: abonoInfo
             ? `${schoolName || 'La escuela'} registró un abono de ${formatCurrency(numericAmount)} por ${concept}. Saldo pendiente: ${formatCurrency(abonoInfo.saldo)}.`
-            : `${schoolName || 'La escuela'} registró tu pago de ${formatCurrency(numericAmount)} por ${concept}.`,
+            : `${schoolName || 'La escuela'} registró tu pago de ${formatCurrency(numericAmount)} por ${concept}${nextDone ? ` y de ${formatCurrency(nextAmountNum)} por Mensualidad ${nextLabel}` : ''}.`,
           p_type: abonoInfo ? 'payment' : 'success',
           p_link: '/my-payments'
         });
@@ -1035,7 +1121,11 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
       }
 
       const methodLabel = paymentMethod === 'cash' ? 'en efectivo' : 'por transferencia';
-      toast(abonoInfo
+      if (nextFailure) {
+        toast({ ...nextFailure, variant: 'destructive' });
+      } else if (nextDone) {
+        toast({ title: 'Se registraron 2 pagos', description: `${firstLabel}: ${formatCurrency(numericAmount)} y ${nextLabel}: ${formatCurrency(nextAmountNum)}.` });
+      } else toast(abonoInfo
         ? {
             title: 'Abono registrado',
             description: `Se registró un abono ${methodLabel} de ${formatCurrency(numericAmount)}. Queda un saldo de ${formatCurrency(abonoInfo.saldo)}.`,
@@ -1088,6 +1178,8 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
     setAthletePopoverOpen(false);
     setPeriod(null);
     setPeriodSuggested(null);
+    setAlsoNext(false);
+    setNextAmount('');
     setWantsEInvoice(false);
     setPayerDianState(null);
     clearReceipt();
@@ -1775,6 +1867,48 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
             </div>
           </div>
 
+          {/* Pagar también el mes siguiente (segundo cobro Mensualidad, mismo diálogo). */}
+          {!multiMode && nextBase && (
+            <div className="space-y-2 rounded-xl border border-border/40 bg-muted/20 p-3" data-testid="pagar-mes-siguiente">
+              <label className={cn('flex items-start gap-2', nextUnavailable ? 'opacity-60' : 'cursor-pointer')}>
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4"
+                  checked={alsoNext}
+                  disabled={!!nextUnavailable || loading}
+                  onChange={(e) => {
+                    setAlsoNext(e.target.checked);
+                    if (e.target.checked && nextAmount === '' && nextSuggested > 0) setNextAmount(nextSuggested);
+                  }}
+                />
+                <span className="text-[11px]">
+                  <span className="font-bold block">
+                    También pagar el mes siguiente{nextPeriod ? ` (${formatPeriodLabel(nextPeriod.year, nextPeriod.month)})` : ''}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {nextUnavailable ?? 'Registra además una Mensualidad del mes siguiente, con su propio monto.'}
+                  </span>
+                </span>
+              </label>
+              {extraOn && nextPeriod && (
+                <>
+                  <NumberStepper value={nextAmount} onChange={setNextAmount} step={10000} min={0} unit="COP" className="h-12" />
+                  {extraInvalid ? (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">Escribe el monto del mes siguiente.</p>
+                  ) : (
+                    <p className="text-[11px] font-bold" data-testid="resumen-dos-pagos">
+                      {nextMonthSummary(
+                        { period: nextBase, amount: receivedAmount },
+                        { period: nextPeriod, amount: nextAmountNum },
+                        formatCurrency,
+                      )}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
           {/* Sin comprobante: quién del equipo recibió la plata (cómo y cuándo ya están arriba). */}
           {needsReceivedBy && (
             <RecibidoSinComprobanteCampos
@@ -1877,7 +2011,7 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
                 ? "bg-emerald-500 hover:bg-emerald-600 shadow-emerald-500/20"
                 : "bg-blue-500 hover:bg-blue-600 shadow-blue-500/20"
             )}
-            disabled={loading || (multiMode && selectedMulti.length === 0) || (multiMode && recibidoMenor) || (amountDiffersFromCharge && !confirmAmountChange) || faltaConfirmarExceso}
+            disabled={loading || (multiMode && selectedMulti.length === 0) || (multiMode && recibidoMenor) || (amountDiffersFromCharge && !confirmAmountChange) || faltaConfirmarExceso || extraInvalid}
             onClick={multiMode ? handleSaveMulti : handleSave}
           >
             {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <CheckCircle2 className="h-5 w-5" />}
