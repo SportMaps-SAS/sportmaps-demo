@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
-  "count": 1013,
-  "head": "20261204213021",
+  "count": 1014,
+  "head": "20261204225735",
   "migrations": [
     {
       "v": "20260217000001",
@@ -7092,6 +7092,13 @@
       "v": "20261204213021",
       "file": "20261204213021_saldo_a_favor_aplicar_manual.sql",
       "sha256": "233e954f8f8297aae5a44f298bdaae89d711048366d98a8c03cc2f8443a1b05a",
+      "added": "2026-12-05",
+      "by": "Brayan Steven Lopez"
+    },
+    {
+      "v": "20261204225735",
+      "file": "20261204225735_invariantes_i7_gate_finance_read.sql",
+      "sha256": "b88b6bf9b9e927ed0e5b21f28055fc8a05e4b03b2356d82eb5c19140d1176d17",
       "added": "2026-12-05",
       "by": "Brayan Steven Lopez"
     }
