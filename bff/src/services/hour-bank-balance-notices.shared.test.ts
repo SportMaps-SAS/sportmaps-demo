@@ -144,9 +144,9 @@ describe('armarMensaje', () => {
         expect(m.cuerpo).toContain('2 clases más de 2 h');
         expect(m.severidad).toBe('aviso');
     });
-    it('queda 1 clase: título en singular', () => {
+    it('queda 1 clase: el título dice «última clase»', () => {
         const m = armarMensaje({ ...base, aviso: { tipo: 'clases', valor: 1 }, restanteMinutos: 150 });
-        expect(m.titulo).toBe('A Camila le queda 1 clase este mes');
+        expect(m.titulo).toBe('Esta es la última clase de Camila este mes');
         expect(m.cuerpo).toContain('1 clase más');
     });
     it('20 %: cuenta las clases que alcanzan (N sale del bloque, no se escribe a mano)', () => {

@@ -91,3 +91,90 @@ export function isDuplicatePeriodError(err: { code?: string; message?: string } 
     if (err?.code !== '23505') return false;
     return /uniq_payment_active_period_per_(child|adult|unreg)/i.test(err.message ?? '');
 }
+
+// ── «Pagar también el mes siguiente» (modal Registrar pago) ─────────────────
+// Funciones puras (sin supabase) para poder probarlas sin el cliente.
+
+/** Estados que ocupan el periodo en uniq_payment_active_period_per_child/_adult/_unreg. */
+export const ACTIVE_PERIOD_STATUSES = ['pending', 'awaiting_approval', 'paid', 'partial', 'overdue', 'glosado'] as const;
+
+export interface PeriodRow {
+    status?: string | null;
+    period_year?: number | null;
+    period_month?: number | null;
+    period_uniqueness_exempt?: boolean | null;
+}
+
+export interface PeriodBlocker {
+    kind: 'paid' | 'open';
+    status: string;
+}
+
+/** Mes siguiente al dado (diciembre -> enero del año siguiente). */
+export function nextPeriodOf(p: PaymentPeriod): PaymentPeriod {
+    return shiftPeriod(p, 1);
+}
+
+/**
+ * ¿Algún cobro activo ya ocupa ese periodo? Mismas reglas que los indices:
+ * mismo año/mes, estado activo y NO exento (los cobros unicos no cuentan).
+ * 'paid' gana sobre abierto para el mensaje.
+ */
+export function findPeriodBlocker(rows: readonly PeriodRow[] | null | undefined, period: PaymentPeriod): PeriodBlocker | null {
+    let open: PeriodBlocker | null = null;
+    for (const r of rows ?? []) {
+        if (r.period_year !== period.year || r.period_month !== period.month) continue;
+        if (r.period_uniqueness_exempt) continue;
+        const status = String(r.status ?? '');
+        if (!(ACTIVE_PERIOD_STATUSES as readonly string[]).includes(status)) continue;
+        if (status === 'paid') return { kind: 'paid', status };
+        open = open ?? { kind: 'open', status };
+    }
+    return open;
+}
+
+export interface NextMonthAvailabilityInput {
+    /** Periodo del primer pago; null si no se conoce (cobro unico, adulto sin periodo, varios cobros). */
+    base: PaymentPeriod | null;
+    /** El primer pago es un abono: el mes queda sin saldar, no tiene sentido adelantar el siguiente. */
+    firstIsPartial?: boolean;
+    /** Hay comprobante adjunto: el soporte solo se puede ligar a UN pago. */
+    receiptAttached?: boolean;
+    blocker: PeriodBlocker | null;
+}
+
+/** Motivo por el que la opcion esta deshabilitada, o null si se puede usar. */
+export function nextMonthUnavailableReason(i: NextMonthAvailabilityInput): string | null {
+    if (!i.base) return 'Solo disponible al registrar una mensualidad con su mes definido.';
+    const n = nextPeriodOf(i.base);
+    const next = formatPeriodLabel(n.year, n.month);
+    if (i.firstIsPartial) return 'El primer pago es un abono: salda primero el mes en curso.';
+    if (i.receiptAttached) return 'Con comprobante adjunto el soporte solo cubre un pago: registra el mes siguiente por separado.';
+    if (i.blocker?.kind === 'paid') return `Ya existe un pago para este período: ${next} ya está pagado.`;
+    if (i.blocker) return `Ya existe un cobro activo de ${next}: elígelo en «Aplicar a» para registrarlo.`;
+    return null;
+}
+
+/** «Se registrarán 2 pagos: Diciembre 2026 $X y Enero 2027 $Y». */
+export function nextMonthSummary(
+    first: { period: PaymentPeriod; amount: number },
+    second: { period: PaymentPeriod; amount: number },
+    formatMoney: (n: number) => string,
+): string {
+    return `Se registrarán 2 pagos: ${formatPeriodLabel(first.period.year, first.period.month)} ${formatMoney(first.amount)} y ${formatPeriodLabel(second.period.year, second.period.month)} ${formatMoney(second.amount)}`;
+}
+
+/** Texto cuando el primer pago quedo hecho y el segundo fallo (estado parcial). */
+export function partialFailureMessage(
+    firstLabel: string,
+    secondLabel: string,
+    err: { code?: string; message?: string } | null | undefined,
+): { title: string; description: string } {
+    const reason = isDuplicatePeriodError(err)
+        ? 'Ya existe un pago para este período.'
+        : (err?.message || 'Error inesperado.');
+    return {
+        title: 'Solo se registró el primer pago',
+        description: `Quedó registrado el pago de ${firstLabel}. El de ${secondLabel} NO se registró: ${reason} Regístralo aparte; no repitas el de ${firstLabel}.`,
+    };
+}

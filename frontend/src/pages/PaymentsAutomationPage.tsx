@@ -58,6 +58,8 @@ import { GlosaConciliationDialog } from '@/components/payment/GlosaConciliationD
 import { ReconciliationTab } from '@/components/payment/ReconciliationTab';
 import { CreateGlosaDialog } from '@/components/payment/CreateGlosaDialog';
 import { MoverComprobanteDialog } from '@/components/payment/MoverComprobanteDialog';
+import { CorregirMetodoPagoDialog } from '@/components/payment/CorregirMetodoPagoDialog';
+import { metodoCorregible } from '@/lib/payments/corregirMetodoPago';
 import { GLOSAS_HABILITADAS, mostrarInterruptorAutoGlosa } from '@/lib/feature-flags';
 import { listBySchool as listSchoolGlosas, REASON_ADMIN_LABELS, STATUS_LABELS, OPEN_GLOSA_STATUSES, type Glosa } from '@/lib/api/glosas';
 import { PaymentOriginBadge } from '@/components/payment/PaymentOriginBadge';
@@ -649,6 +651,7 @@ export default function PaymentsAutomationPage() {
   const [creatingGlosaPayment, setCreatingGlosaPayment] = useState<PaymentTransaction | null>(null);
   // «Este comprobante es de otro cobro» desde la cola Por aprobar (glosas apagadas: GLOSAS_HABILITADAS).
   const [movingPayment, setMovingPayment] = useState<PaymentTransaction | null>(null);
+  const [corrigiendoMetodo, setCorrigiendoMetodo] = useState<PaymentTransaction | null>(null);
   const [billing, setBilling] = useState<BillingSettings | null>(null);
   // ¿Este ambiente ya tiene la columna payment_accounts? Se resuelve al cargar.
   const accountsColumnReady = useRef(false);
@@ -1388,6 +1391,22 @@ export default function PaymentsAutomationPage() {
     const total = group.reduce((s, o) => s + remainingOf(o), 0);
     return `Cubre ${group.length} cobros: ${joinSpanish(orderReceiptGroup(group).map(o => (o as any).period_label || o.concept))} · ${formatCurrency(total)}`;
   };
+  // «Corregir método de pago»: solo la administración, y solo en pagos pagados en
+  // efectivo/transferencia. La base valida el resto (factura, caja, mes cerrado).
+  const botonCorregirMetodo = (payment: PaymentTransaction, compact = false) =>
+    canManageCharges(currentUserRole) && metodoCorregible(payment) ? (
+      <Button
+        variant="ghost"
+        size="sm"
+        className={compact ? 'h-7 text-slate-600 hover:bg-slate-50 shrink-0' : 'h-8 text-slate-600 hover:bg-slate-50'}
+        onClick={() => setCorrigiendoMetodo(payment)}
+        title="Corregir método de pago (efectivo / transferencia)"
+        data-testid="corregir-metodo-btn"
+      >
+        <ArrowRightLeft className="h-3.5 w-3.5 mr-1" /> Corregir método
+      </Button>
+    ) : null;
+
   const handleShowProof = async (payment: PaymentTransaction) => {
     if (!payment.receipt_url) return;
     if (payment.receipt_url.startsWith('http')) {
@@ -2623,6 +2642,7 @@ export default function PaymentsAutomationPage() {
                             <Eye className="h-3.5 w-3.5 mr-1" /> Ver
                           </Button>
                         )}
+                        {botonCorregirMetodo(payment, true)}
                       </div>
                     </div>
                   );
@@ -2726,6 +2746,7 @@ export default function PaymentsAutomationPage() {
                                 <Eye className="h-4 w-4" />
                               </Button>
                             ) : <span className="text-xs text-muted-foreground">N/A</span>}
+                            {botonCorregirMetodo(payment)}
                           </TableCell>
                         </TableRow>
                       );
@@ -3528,6 +3549,17 @@ export default function PaymentsAutomationPage() {
         open={!!movingPayment}
         onOpenChange={(o) => { if (!o) setMovingPayment(null); }}
         onSuccess={() => { setMovingPayment(null); fetchPayments(); fetchGlosas(); }}
+      />
+      <CorregirMetodoPagoDialog
+        pago={corrigiendoMetodo && metodoCorregible(corrigiendoMetodo) ? {
+          id: corrigiendoMetodo.id,
+          concept: corrigiendoMetodo.concept,
+          persona: corrigiendoMetodo.athlete_name ?? corrigiendoMetodo.child?.full_name ?? corrigiendoMetodo.parent?.full_name ?? null,
+          metodoActual: metodoCorregible(corrigiendoMetodo)!,
+        } : null}
+        open={!!corrigiendoMetodo}
+        onOpenChange={(o) => { if (!o) setCorrigiendoMetodo(null); }}
+        onSuccess={() => { setCorrigiendoMetodo(null); fetchPayments(); }}
       />
       <GlosaConciliationDialog
         glosa={conciliatingGlosa}
