@@ -93,11 +93,12 @@ Límites: 200 atletas y 600 cobros por lote; el vencimiento no puede ser anterio
 | Quitar un descuento de un cobro abierto | Sí | Operaciones → Ver detalle → **Quitar descuento**, con motivo |
 | Rechazar un comprobante que no corresponde | Sí | Pagos → Cobros por Aprobar → «Rechazar» |
 | Anular una factura electrónica emitida | Sí | Nota crédito, en Contabilidad → Facturación electrónica |
-| Cambiar monto, fecha o método de un pago ya registrado | **No existe todavía** | — |
+| Cambiar el método de un pago ya registrado (efectivo ↔ transferencia) | Sí, solo la administración | Pagos → **Pagos recibidos** → botón **Corregir método**, con motivo (3 a 200 caracteres) |
+| Cambiar monto o fecha de un pago ya registrado | **No existe todavía** | — |
 | Borrar o devolver un pago ya registrado | **No existe todavía** | — |
 | Cambiar el valor de un cobro ya creado | **No existe todavía** | Anular el lote y crearlo de nuevo |
 
-> **Lo que ya está pagado es definitivo.** Anular un lote no toca lo pagado, lo que está en revisión ni lo facturado. Hoy no hay forma, desde la app, de corregir un pago registrado con valor, fecha o método equivocado; la guía anterior decía «contacta al administrador» y eso sigue siendo cierto para ese caso: todavía no hay opción de «anular pago».
+> **Lo que ya está pagado es casi definitivo.** Anular un lote no toca lo pagado, lo que está en revisión ni lo facturado. Lo único que se puede corregir de un pago registrado es el **método**, y solo entre efectivo y transferencia. No se puede si el pago tiene factura electrónica (se corrige con nota crédito), si pertenece a una sesión de caja, si su mes está cerrado, si fue por pasarela o saldo a favor, ni pasar a efectivo un pago con comprobante adjunto. La corrección no toca montos ni fechas y queda registrada con quién la hizo y por qué. Para corregir un valor o una fecha equivocados todavía no hay opción de «anular pago»: contacta al administrador de SportMaps.
 
 ### Pagos → Operaciones
 
