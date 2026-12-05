@@ -27,7 +27,7 @@ import { useEnLinea, useWakeLock } from '@/components/coach/v2/useCoachV2Senal';
 import { mensajeDeError } from '@/lib/bateria/api';
 import type { Evaluado, GrupoPrueba, Jornada, Prueba, Sexo } from '@/lib/bateria/types';
 import {
-  agruparPruebas, claveDe, datosDe, filtrarEvaluados, gruposDe, hoyBogota, progresoPrueba, quienLaHace,
+  agruparPruebas, claveDe, datosDe, filtrarEvaluados, grupoInicial, gruposDe, hoyBogota, progresoPrueba, quienLaHace,
   textoProgreso, textoSinEnviar, type CapturaFila, type DatosPersona,
 } from './canchaModel';
 import {
@@ -421,7 +421,7 @@ function ListaPrueba({ userId, d, prueba, captura, cola, barraCola, botonAspiran
 }) {
   useWakeLock(true);
   const hoy = hoyBogota();
-  const [teamId, setTeamId] = useState<string | null>(null);
+  const [teamId, setTeamId] = useState<string | null>(() => grupoInicial(d.jornada.tipo, d.evaluados));
   const [busqueda, setBusqueda] = useState('');
   const [instructivo, setInstructivo] = useState(false);
 

@@ -248,16 +248,37 @@ export function vistaPrueba(a: {
 
 // ---------------------------------------------------------------- lista
 
-export function filtrarEvaluados<T extends Pick<Evaluado, 'nombre' | 'team_id'>>(lista: T[], teamId: string | null, busqueda: string): T[] {
+/**
+ * «Grupo» de los aspirantes de la convocatoria. No es un equipo: en el filtro se
+ * muestra como «Convocatoria» y deja solo a los aspirantes.
+ */
+export const GRUPO_CONVOCATORIA = '__convocatoria__';
+
+export function filtrarEvaluados<T extends Pick<Evaluado, 'nombre' | 'team_id' | 'subject_type'>>(lista: T[], teamId: string | null, busqueda: string): T[] {
   const q = normalizeText(busqueda).trim();
-  return lista.filter((e) => (!teamId || e.team_id === teamId) && (!q || normalizeText(e.nombre).includes(q)));
+  const enGrupo = (e: T) => !teamId
+    || (teamId === GRUPO_CONVOCATORIA ? e.subject_type === 'aspirante' : e.team_id === teamId);
+  return lista.filter((e) => enGrupo(e) && (!q || normalizeText(e.nombre).includes(q)));
 }
 
-/** Grupos presentes en la lista (para el filtro), con los aspirantes al final. */
+/** Grupos presentes en la lista (para el filtro); «Convocatoria» primero si hay aspirantes. */
 export function gruposDe(lista: Pick<Evaluado, 'team_id' | 'team_name' | 'subject_type'>[]): { id: string; nombre: string }[] {
   const m = new Map<string, string>();
-  for (const e of lista) if (e.team_id && e.subject_type !== 'aspirante') m.set(e.team_id, e.team_name ?? 'Grupo');
-  return [...m.entries()].map(([id, nombre]) => ({ id, nombre })).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  let aspirantes = 0;
+  for (const e of lista) {
+    if (e.subject_type === 'aspirante') aspirantes += 1;
+    else if (e.team_id) m.set(e.team_id, e.team_name ?? 'Grupo');
+  }
+  const equipos = [...m.entries()].map(([id, nombre]) => ({ id, nombre })).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  return aspirantes > 0 ? [{ id: GRUPO_CONVOCATORIA, nombre: `Convocatoria (${aspirantes})` }, ...equipos] : equipos;
+}
+
+/**
+ * Filtro con el que abre una jornada: en una convocatoria con aspirantes, solo ellos
+ * (si no tiene grupos asignados trae a todo el club y la lista no se acaba).
+ */
+export function grupoInicial(tipo: string, lista: Pick<Evaluado, 'subject_type'>[]): string | null {
+  return tipo === 'convocatoria' && lista.some((e) => e.subject_type === 'aspirante') ? GRUPO_CONVOCATORIA : null;
 }
 
 export function nombrePosicion(posiciones: Posicion[], key: string | null | undefined): string | null {

@@ -11,6 +11,7 @@ import type {
 } from '@/lib/bateria/types';
 import { ETIQUETA_NIVEL, pct } from '@/lib/bateria/calculo';
 import { aplicaAPosicion, esSalto, type PruebaInfo } from '../informe/informeModel';
+import { GRUPO_CONVOCATORIA } from '../cancha/canchaModel';
 
 export type EstadoFila = EstadoResultado | 'sin_empezar';
 
@@ -209,7 +210,7 @@ const normalizar = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toL
 export function filtrarFilas(filas: FilaResumen[], f: FiltrosResumen): FilaResumen[] {
   const q = normalizar(f.texto ?? '');
   return filas.filter((r) => {
-    if (f.teamId && r.teamId !== f.teamId) return false;
+    if (f.teamId === GRUPO_CONVOCATORIA ? r.subjectType !== 'aspirante' : (f.teamId && r.teamId !== f.teamId)) return false;
     if (f.categoria && (r.categoria ?? '') !== f.categoria) return false;
     if (f.soloFaltan && r.faltan.length === 0) return false;
     if (f.soloSinCerrar && r.estado === 'cerrado') return false;
@@ -221,12 +222,15 @@ export function filtrarFilas(filas: FilaResumen[], f: FiltrosResumen): FilaResum
 export function opcionesDeFiltro(filas: FilaResumen[]): { grupos: { id: string; nombre: string }[]; categorias: string[] } {
   const grupos = new Map<string, string>();
   const categorias = new Set<string>();
+  let aspirantes = 0;
   for (const r of filas) {
-    if (r.teamId) grupos.set(r.teamId, r.teamName ?? 'Grupo');
+    if (r.subjectType === 'aspirante') aspirantes += 1;
+    else if (r.teamId) grupos.set(r.teamId, r.teamName ?? 'Grupo');
     if (r.categoria) categorias.add(r.categoria);
   }
+  const equipos = [...grupos.entries()].map(([id, nombre]) => ({ id, nombre })).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
   return {
-    grupos: [...grupos.entries()].map(([id, nombre]) => ({ id, nombre })).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')),
+    grupos: aspirantes > 0 ? [{ id: GRUPO_CONVOCATORIA, nombre: `Convocatoria (${aspirantes})` }, ...equipos] : equipos,
     categorias: [...categorias].sort((a, b) => compararCategoria(a, b)),
   };
 }

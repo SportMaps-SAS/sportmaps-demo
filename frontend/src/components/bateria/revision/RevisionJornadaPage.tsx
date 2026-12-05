@@ -11,7 +11,7 @@
  * reabrir y decidir aspirantes es del metodólogo o del admin. La base valida
  * todo adentro; aquí solo se ocultan los botones que no le tocan a cada uno.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, CheckCheck, FileSpreadsheet, Loader2, Search } from 'lucide-react';
 import { toast } from 'sonner';
@@ -43,6 +43,7 @@ import {
   ETIQUETA_ESTADO, FILTROS_VACIOS, armarFilas, cerrables, columnasResumen, conteo, filasAspirantes, filtrarFilas,
   hojaExcel, opcionesDeFiltro, textoCelda, type FilaResumen, type FiltrosResumen,
 } from './revisionModel';
+import { GRUPO_CONVOCATORIA } from '../cancha/canchaModel';
 import { useRevisionData } from './useRevisionData';
 
 const TODOS = '__todos__';
@@ -94,6 +95,15 @@ export default function RevisionJornadaPage() {
     posiciones: d.posiciones.data ?? [],
     equipos,
   }), [d.resultados.data, d.mediciones.data, pruebas, d.evaluados.data, d.aspirantes.data, d.posiciones.data, equipos]);
+  // Convocatoria: abre mostrando solo a los aspirantes (una vez, cuando ya cargaron).
+  const filtroInicialPuesto = useRef(false);
+  useEffect(() => {
+    if (filtroInicialPuesto.current || !d.jornada || d.aspirantes.data === undefined) return;
+    filtroInicialPuesto.current = true;
+    if (d.jornada.tipo === 'convocatoria' && filas.some((f) => f.subjectType === 'aspirante')) {
+      setFiltros((f) => ({ ...f, teamId: GRUPO_CONVOCATORIA }));
+    }
+  }, [d.jornada, d.aspirantes.data, filas]);
   const visibles = useMemo(() => filtrarFilas(filas, filtros), [filas, filtros]);
   const opciones = useMemo(() => opcionesDeFiltro(filas), [filas]);
   const cuenta = useMemo(() => conteo(filas), [filas]);
@@ -209,8 +219,8 @@ export default function RevisionJornadaPage() {
       {jornadaId && (
         <AnalizarJornadaConIA
           jornadaId={jornadaId}
-          teamId={filtros.teamId ?? null}
-          nombreGrupo={filtros.teamId ? equipos[filtros.teamId] ?? null : null}
+          teamId={filtros.teamId && filtros.teamId !== GRUPO_CONVOCATORIA ? filtros.teamId : null}
+          nombreGrupo={filtros.teamId && filtros.teamId !== GRUPO_CONVOCATORIA ? equipos[filtros.teamId] ?? null : null}
           nombres={Object.fromEntries(filas.map((f) => [f.subjectId, f.nombre]))}
           nombresPruebas={Object.fromEntries(pruebas.map((p) => [p.clave, p.nombre]))}
         />
