@@ -15,6 +15,7 @@ import type {
   Aspirante, Baremo, Bateria, DecisionAspirante, Evaluado, FilaLote, Jornada, Medicion,
   Posicion, Prueba, RespuestaCalculo, Resultado, Sexo, SubjectType, Valores,
 } from './types';
+import type { FilaListaAspirante, ResultadoLote, ResultadoTraer } from './listaAspirantes';
 
 // Las tablas nuevas están en types.ts, pero varias columnas jsonb llegan como Json:
 // se castea al contrato de types.ts en un solo lugar (aquí).
@@ -258,6 +259,19 @@ export function registrarAspirante(jornadaId: string, datos: {
   return rpc('bateria_registrar_aspirante', { p_jornada_id: jornadaId, p_datos: datos });
 }
 
+/**
+ * Trae a los aspirantes de la jornada los inscritos del bot a su convocatoria
+ * (bot_oferta_id). Idempotente: lo que ya estaba no se duplica, solo se completa.
+ */
+export function traerInscritos(jornadaId: string): Promise<ResultadoTraer> {
+  return rpc('bateria_traer_inscritos', { p_jornada_id: jornadaId });
+}
+
+/** La lista de la escuela (máx. 500). Las filas malas vuelven en `errores` y no se crean. */
+export function registrarAspirantesLote(jornadaId: string, filas: FilaListaAspirante[]): Promise<ResultadoLote> {
+  return rpc('bateria_registrar_aspirantes_lote', { p_jornada_id: jornadaId, p_filas: filas });
+}
+
 export function decidirAspirante(aspiranteId: string, decision: DecisionAspirante, categoria?: string | null, teamId?: string | null): Promise<void> {
   return rpc('bateria_decidir_aspirante', {
     p_aspirante_id: aspiranteId, p_decision: decision, p_categoria: categoria ?? null, p_team_id: teamId ?? null,
@@ -299,6 +313,11 @@ const MENSAJES: Array<[string, string]> = [
   ['posicion_desconocida', 'Esa posición no existe para este deporte.'],
   ['deportista_de_otra_escuela', 'Ese deportista no es de esta escuela.'],
   ['maximo_120_filas', 'Máximo 120 deportistas por envío.'],
+  ['maximo_500_filas', 'Máximo 500 aspirantes por lista. Divide el archivo.'],
+  ['filas_invalidas', 'La lista llegó vacía o dañada. Vuelve a elegir el archivo.'],
+  ['jornada_no_es_convocatoria', 'Esta jornada no es de convocatoria: aquí no hay aspirantes.'],
+  ['jornada_sin_convocatoria_del_bot', 'Esta jornada no está atada a una convocatoria del bot. Elige la convocatoria al crear la jornada.'],
+  ['jornada_no_existe', 'No encontramos esta jornada.'],
 ];
 
 export function mensajeDeError(e: unknown): string {

@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
-  "count": 1011,
-  "head": "20261204201118",
+  "count": 1012,
+  "head": "20261204212944",
   "migrations": [
     {
       "v": "20260217000001",
@@ -7078,6 +7078,13 @@
       "v": "20261204201118",
       "file": "20261204201118_corregir_metodo_pago.sql",
       "sha256": "edc1de8034a6c924d7d6b6dd5d29e646e0996a82fde127bf11c2fe2e662009af",
+      "added": "2026-12-05",
+      "by": "Brayan Steven Lopez"
+    },
+    {
+      "v": "20261204212944",
+      "file": "20261204212944_bateria_aspirantes_desde_convocatoria.sql",
+      "sha256": "c97b06515d7afb98ca877bacaa143925cf083202ff0db63ea2cee349c88f04c8",
       "added": "2026-12-05",
       "by": "Brayan Steven Lopez"
     }

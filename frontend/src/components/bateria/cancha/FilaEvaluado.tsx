@@ -3,9 +3,14 @@
  * Tarjeta (nada de tablas anchas): nombre, chips de posición y sexo si faltan,
  * los campos de la prueba (contadores o número), el resultado al instante a la
  * derecha, la observación de un toque y el estado del guardado.
+ *
+ * Vista compacta (listas largas): la fila es UNA línea (iniciales, nombre, sigla,
+ * resultado o «Sin anotar») y se despliega al tocarla; lo que bloquea el nivel
+ * (sexo, posición, error) se ve también plegada.
  */
-import { memo, useState } from 'react';
-import { Check, CloudOff, Loader2, Lock } from 'lucide-react';
+import { memo, useEffect, useRef, useState } from 'react';
+import { AlertCircle, Check, ChevronDown, ChevronUp, CloudOff, Loader2, Lock } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { cn } from '@/lib/utils';
 import type { Baremo, Bateria, Evaluado, Posicion, Prueba, Sexo, Valores } from '@/lib/bateria/types';
@@ -14,6 +19,7 @@ import {
   otraDe, partesObservacion, puedeSumar, textoContador, textoPorPosicion, TONO_SEMAFORO, usaContadores, vistaPrueba,
   type CapturaFila, type DatosPersona,
 } from './canchaModel';
+import { avisoLinea, siglaPosicion, TEXTO_AVISO } from './canchaVista';
 import { CampoNumero, Contador } from './Contador';
 import type { EstadoFila } from './useCancha';
 
@@ -31,6 +37,21 @@ export interface FilaEvaluadoProps {
   cerrado: boolean;
   onEditar: (c: CapturaFila) => void;
   onCompletar: (d: { sexo?: Sexo; posicionKey?: string }) => Promise<{ ok: boolean; mensaje: string | null }>;
+  /** Vista compacta: una línea que se despliega al tocarla. */
+  compacta?: boolean;
+  /** En vista compacta, ¿está desplegada? (solo una a la vez, la maneja la lista). */
+  expandida?: boolean;
+  onAlternar?: () => void;
+  /** Pasar al siguiente pendiente; null = no queda nadie. */
+  onSiguiente?: (() => void) | null;
+}
+
+function preferirMenosMovimiento(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
 }
 
 function FilaEvaluadoBase(p: FilaEvaluadoProps) {
@@ -62,10 +83,91 @@ function FilaEvaluadoBase(p: FilaEvaluadoProps) {
   const posNombre = nombrePosicion(p.posiciones, datos.posicionKey);
   const porPos = textoPorPosicion(prueba, datos.posicionKey);
   const noAplica = aplica === 'no_aplica';
+  const plegada = !!p.compacta && !p.expandida;
+  const desplegada = !!p.compacta && !!p.expandida;
+
+  // Al desplegar (tocándola o con «Siguiente»), la tarjeta queda arriba, bajo la barra de búsqueda.
+  const ref = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (desplegada) ref.current?.scrollIntoView({ block: 'start', behavior: preferirMenosMovimiento() ? 'auto' : 'smooth' });
+  }, [desplegada]);
+
+  if (plegada) {
+    const aviso = avisoLinea({ prueba, datos, hayError: p.estado?.estado === 'error', cerrado });
+    const sigla = siglaPosicion(p.posiciones, datos.posicionKey);
+    const enCurso = p.estado?.estado === 'pendiente' || p.estado?.estado === 'guardando';
+    return (
+      <li ref={ref} data-testid="fila-evaluado" data-compacta="true">
+        <button
+          type="button"
+          onClick={p.onAlternar}
+          aria-expanded={false}
+          className={cn(
+            'flex min-h-touch w-full items-center gap-2.5 rounded-xl border bg-card px-2.5 py-1.5 text-left active:bg-muted',
+            noAplica && 'bg-muted/50 text-muted-foreground',
+            aviso === 'error' && 'border-destructive',
+          )}
+        >
+          <Avatar className="h-8 w-8 shrink-0">
+            {e.avatar_url && <AvatarImage src={e.avatar_url} alt="" />}
+            <AvatarFallback className="text-xs font-semibold">{iniciales(e.nombre)}</AvatarFallback>
+          </Avatar>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-semibold leading-tight">{e.nombre}</span>
+            <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+              {sigla && <span className="shrink-0 font-medium">{sigla}</span>}
+              {e.subject_type === 'aspirante' && <span className="shrink-0">· Aspirante</span>}
+              {aviso && (
+                <span
+                  className={cn(
+                    'inline-flex min-w-0 items-center gap-1 truncate rounded-full px-1.5 font-medium',
+                    aviso === 'error' ? 'bg-destructive/10 text-destructive' : 'border border-dashed border-primary text-primary',
+                  )}
+                >
+                  {aviso === 'error' && <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />}
+                  {TEXTO_AVISO[aviso]}
+                </span>
+              )}
+            </span>
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5 text-right">
+            {enCurso && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground motion-reduce:animate-none" aria-label="Guardando" />}
+            {p.estado?.estado === 'en_cola' && <CloudOff className="h-3.5 w-3.5" aria-label="En el teléfono, sin enviar" />}
+            {cerrado && <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-label="Cerrado" />}
+            {noAplica ? (
+              <span className="text-xs">No la hace</span>
+            ) : vista.texto ? (
+              <span className="flex flex-col items-end">
+                <span className="text-sm font-bold leading-tight tabular-nums">{vista.texto}</span>
+                {vista.etiqueta && (
+                  <span
+                    className={cn(
+                      'rounded-full border px-1.5 text-[11px] font-bold leading-4',
+                      vista.semaforo ? TONO_SEMAFORO[vista.semaforo] : 'bg-muted text-muted-foreground',
+                    )}
+                  >
+                    {vista.etiqueta}
+                  </span>
+                )}
+              </span>
+            ) : (
+              <span className="text-xs text-muted-foreground">Sin anotar</span>
+            )}
+            <ChevronDown className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+          </span>
+        </button>
+      </li>
+    );
+  }
 
   return (
     <li
-      className={cn('rounded-2xl border bg-card p-3 shadow-sm', noAplica && 'bg-muted/50 text-muted-foreground shadow-none')}
+      ref={ref}
+      className={cn(
+        'rounded-2xl border bg-card p-3 shadow-sm',
+        noAplica && 'bg-muted/50 text-muted-foreground shadow-none',
+        desplegada && 'scroll-mt-36 border-foreground/40',
+      )}
       data-testid="fila-evaluado"
     >
       <div className="flex items-start gap-3">
@@ -245,6 +347,21 @@ function FilaEvaluadoBase(p: FilaEvaluadoProps) {
           {cerrado && captura.observacion && <p className="mt-2 text-sm text-muted-foreground">{captura.observacion}</p>}
           <EstadoGuardado estado={p.estado} />
         </>
+      )}
+
+      {desplegada && (
+        <div className="mt-3 flex gap-2 border-t pt-3">
+          <Button variant="outline" className="min-h-touch flex-1 gap-1" onClick={p.onAlternar} aria-expanded={true}>
+            <ChevronUp className="h-4 w-4" aria-hidden="true" /> Plegar
+          </Button>
+          {p.onSiguiente ? (
+            <Button className="min-h-touch flex-[2] gap-1" onClick={p.onSiguiente}>
+              Siguiente pendiente <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          ) : (
+            <p className="flex flex-[2] items-center justify-center text-center text-sm text-muted-foreground">No queda nadie pendiente</p>
+          )}
+        </div>
       )}
     </li>
   );

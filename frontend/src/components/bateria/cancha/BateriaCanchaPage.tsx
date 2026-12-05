@@ -9,25 +9,36 @@
  * Celular primero, una mano: contadores grandes, resultado al instante con
  * calculo.ts, guardado solo (~800 ms) y cola sin señal (colaBateria → bateria_guardar_lote).
  */
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { ChevronLeft, ChevronRight, ClipboardList, CloudOff, FileSpreadsheet, HelpCircle, Search, UserPlus } from 'lucide-react';
+import {
+  ChevronDown, ChevronLeft, ChevronRight, ClipboardList, CloudOff, FileSpreadsheet, HelpCircle, History, LayoutList, List, Search,
+  UserPlus,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
+import { useAuth } from '@/contexts/AuthContext';
 import { useSchoolContext } from '@/hooks/useSchoolContext';
 import { EmptyNote, InlineError, SectionSkeleton } from '@/components/parent/v2/hijos/parts';
 import { useEnLinea, useWakeLock } from '@/components/coach/v2/useCoachV2Senal';
 import { mensajeDeError } from '@/lib/bateria/api';
-import type { Evaluado, Jornada, Prueba, Sexo } from '@/lib/bateria/types';
+import type { Evaluado, GrupoPrueba, Jornada, Prueba, Sexo } from '@/lib/bateria/types';
 import {
   agruparPruebas, claveDe, datosDe, filtrarEvaluados, gruposDe, hoyBogota, progresoPrueba, quienLaHace,
   textoProgreso, textoSinEnviar, type CapturaFila, type DatosPersona,
 } from './canchaModel';
+import {
+  avanceGrupo, claveModoVista, claveSoloFaltan, claveUltimaPrueba, faltaEnPrueba, filtrarFaltantes, grupoAbiertoInicial,
+  guardarPref, leerPref, modoVistaInicial, pruebaLista, siguientePendiente, textoAvanceGrupo, type ModoVista,
+} from './canchaVista';
 import { FilaEvaluado } from './FilaEvaluado';
 import { HojaInstructivo } from './HojaInstructivo';
 import { FormAspirante } from './FormAspirante';
+import { TraerInscritos } from '../aspirantes/TraerInscritos';
+import { SubirListaAspirantes } from '../aspirantes/SubirListaAspirantes';
 import { useCaptura, useInicioCancha, useJornadaCancha, type DatosJornada, type EstadoFila } from './useCancha';
 import { useColaBateria } from './useColaBateria';
 
@@ -151,6 +162,8 @@ function PantallaJornada({ schoolId, jornadaId, pruebaClave, base }: {
   const cola = useColaBateria(jornadaId, onEnviados);
   const online = useEnLinea();
   const [aspirante, setAspirante] = useState(false);
+  // Preferencias y «última prueba» van con el usuario en la clave: el teléfono se comparte.
+  const userId = useAuth().user?.id ?? null;
 
   if (q.isLoading || !schoolId) {
     return (
@@ -204,8 +217,16 @@ function PantallaJornada({ schoolId, jornadaId, pruebaClave, base }: {
         <Encabezado titulo={d.jornada.nombre} sub="Elige la prueba" volver={base} />
         {barraCola}
         {d.jornada.estado === 'cerrada' && <AvisoCerrada />}
-        <ElegirPrueba d={d} captura={captura} base={base} />
+        <ElegirPrueba d={d} captura={captura} base={base} userId={userId} />
         {botonAspirante && <div className="mt-6">{botonAspirante}</div>}
+        {/* Inscritos de la convocatoria: los del bot y la lista de la escuela, para que
+            todos los entrenadores los vean y los califiquen (solo convocatoria abierta). */}
+        {esConvocatoria && (
+          <div className="mt-3 grid gap-2">
+            <TraerInscritos jornada={d.jornada} onListo={recargar} />
+            <SubirListaAspirantes jornada={d.jornada} posiciones={d.posiciones} onListo={recargar} />
+          </div>
+        )}
         {/* Revisar y cerrar, y subir lo que ya está en el Excel: sin esto el entrenador
             solo llegaba al resumen y al importador desde «Configurar pruebas» (admin). */}
         <div className="mt-6 grid gap-2 sm:grid-cols-2">
@@ -235,6 +256,8 @@ function PantallaJornada({ schoolId, jornadaId, pruebaClave, base }: {
   }
   return (
     <ListaPrueba
+      key={prueba.clave}
+      userId={userId}
       d={d}
       prueba={prueba}
       captura={captura}
@@ -285,49 +308,109 @@ function datosPorPersona(d: DatosJornada, captura: Captura, hoy: string): Record
 
 // ---------------------------------------------------------------- (b) prueba
 
-function ElegirPrueba({ d, captura, base }: { d: DatosJornada; captura: Captura; base: string }) {
+function ElegirPrueba({ d, captura, base, userId }: { d: DatosJornada; captura: Captura; base: string; userId: string | null }) {
   const hoy = hoyBogota();
   const datos = useMemo(() => datosPorPersona(d, captura, hoy), [d, captura, hoy]);
-  const grupos = agruparPruebas(d.pruebas);
+  const [ultimaClave] = useState(() => leerPref(claveUltimaPrueba(userId, d.jornada.id)));
+  // null = todavía no tocó nada: manda el grupo abierto por defecto.
+  const [abiertosUsuario, setAbiertosUsuario] = useState<Set<GrupoPrueba> | null>(null);
+
+  const grupos = agruparPruebas(d.pruebas).map((g) => {
+    const filas = g.pruebas.map((p) => ({ p, prog: progresoPrueba(p, d.evaluados, datos, captura.capturas) }));
+    const avance = avanceGrupo(filas.map((f) => f.prog));
+    return { ...g, filas, avance, pendiente: avance.listas < avance.total };
+  });
   if (grupos.length === 0) return <EmptyNote>Esta batería todavía no tiene pruebas.</EmptyNote>;
+
+  const ultima = grupos.flatMap((g) => g.filas).find((f) => f.p.clave === ultimaClave) ?? null;
+  const inicial = grupoAbiertoInicial(grupos, ultima?.p.grupo ?? null);
+  const abiertos = abiertosUsuario ?? new Set<GrupoPrueba>(inicial ? [inicial] : []);
+  const alternar = (g: GrupoPrueba) => {
+    const s = new Set(abiertos);
+    if (s.has(g)) s.delete(g);
+    else s.add(g);
+    setAbiertosUsuario(s);
+  };
+  const href = (p: Prueba) => `${base}/${d.jornada.id}/${p.clave}`;
+
   return (
-    <div className="space-y-6">
-      {grupos.map((g) => (
-        <section key={g.grupo} aria-labelledby={`grupo-${g.grupo}`}>
-          <h2 id={`grupo-${g.grupo}`} className="mb-2 text-sm font-semibold uppercase tracking-wide text-muted-foreground">{g.titulo}</h2>
-          <ul className="space-y-2">
-            {g.pruebas.map((p) => {
-              const prog = progresoPrueba(p, d.evaluados, datos, captura.capturas);
-              const quien = quienLaHace(p, d.posiciones);
-              const completa = prog.total > 0 && prog.anotados === prog.total;
-              return (
-                <li key={p.clave}>
-                  <Link
-                    to={`${base}/${d.jornada.id}/${p.clave}`}
-                    className="flex min-h-touch items-center gap-3 rounded-2xl border bg-card p-4 shadow-sm active:bg-muted"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-base font-semibold">{p.nombre}</p>
-                      <p className="text-sm text-muted-foreground">
-                        <span className={cn(completa && 'font-semibold text-foreground')}>{textoProgreso(prog)}</span>
-                        {quien ? ` · ${quien}` : ''}
-                      </p>
-                    </div>
-                    <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ))}
+    <div className="space-y-3">
+      {ultima && (
+        <Link
+          to={href(ultima.p)}
+          className="flex min-h-touch items-center gap-3 rounded-2xl border-2 border-primary bg-primary/5 p-4 shadow-sm active:bg-primary/10"
+          data-testid="seguir-donde-ibas"
+        >
+          <History className="h-6 w-6 shrink-0 text-primary" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold uppercase tracking-wide text-primary">Seguir donde ibas</p>
+            <p className="truncate text-base font-semibold">{ultima.p.nombre}</p>
+            <p className="text-sm text-muted-foreground">{textoProgreso(ultima.prog)}</p>
+          </div>
+          <ChevronRight className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+        </Link>
+      )}
+      {grupos.map((g) => {
+        const abierto = abiertos.has(g.grupo);
+        const idLista = `pruebas-${g.grupo}`;
+        return (
+          <section key={g.grupo} className="rounded-2xl border bg-card shadow-sm">
+            <h2>
+              <button
+                type="button"
+                aria-expanded={abierto}
+                aria-controls={idLista}
+                onClick={() => alternar(g.grupo)}
+                className="flex min-h-touch w-full items-center gap-3 rounded-2xl px-4 py-3 text-left active:bg-muted"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block text-base font-bold">{g.titulo}</span>
+                  <span className={cn('block text-sm text-muted-foreground', !g.pendiente && g.avance.total > 0 && 'font-semibold text-foreground')}>
+                    {textoAvanceGrupo(g.avance)}
+                  </span>
+                </span>
+                <ChevronDown
+                  className={cn('h-5 w-5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none', abierto && 'rotate-180')}
+                  aria-hidden="true"
+                />
+              </button>
+            </h2>
+            {abierto && (
+              <ul id={idLista} className="space-y-2 px-2 pb-2">
+                {g.filas.map(({ p, prog }) => {
+                  const quien = quienLaHace(p, d.posiciones);
+                  const completa = pruebaLista(prog);
+                  return (
+                    <li key={p.clave}>
+                      <Link
+                        to={href(p)}
+                        className="flex min-h-touch items-center gap-3 rounded-xl border bg-background px-3 py-2.5 active:bg-muted"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-base font-semibold">{p.nombre}</p>
+                          <p className="text-sm text-muted-foreground">
+                            <span className={cn(completa && 'font-semibold text-foreground')}>{textoProgreso(prog)}</span>
+                            {quien ? ` · ${quien}` : ''}
+                          </p>
+                        </div>
+                        <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        );
+      })}
     </div>
   );
 }
 
 // ---------------------------------------------------------------- (c) lista del grupo
 
-function ListaPrueba({ d, prueba, captura, cola, barraCola, botonAspirante, volver }: {
+function ListaPrueba({ userId, d, prueba, captura, cola, barraCola, botonAspirante, volver }: {
+  userId: string | null;
   d: DatosJornada;
   prueba: Prueba;
   captura: Captura;
@@ -372,9 +455,47 @@ function ListaPrueba({ d, prueba, captura, cola, barraCola, botonAspirante, volv
     return e;
   };
 
+  // «Seguir donde ibas» en el menú de pruebas de esta jornada.
+  useEffect(() => {
+    guardarPref(claveUltimaPrueba(userId, d.jornada.id), prueba.clave);
+  }, [userId, d.jornada.id, prueba.clave]);
+
+  // «Solo los que faltan» y compacta/completa: recordados por usuario.
+  const [soloFaltan, setSoloFaltanEstado] = useState(() => leerPref(claveSoloFaltan(userId)) === '1');
+  const [modo, setModoEstado] = useState<ModoVista>(() => modoVistaInicial(leerPref(claveModoVista(userId)), d.evaluados.length));
+  const [expandida, setExpandida] = useState<string | null>(null);
+  // Los que se tocaron en esta pasada no se esconden al anotar el primer número.
+  const [retenidos, setRetenidos] = useState<ReadonlySet<string>>(() => new Set());
+  const setSoloFaltan = (v: boolean) => {
+    setSoloFaltanEstado(v);
+    if (v) setRetenidos(new Set());
+    guardarPref(claveSoloFaltan(userId), v ? '1' : '0');
+  };
+  const setModo = (m: ModoVista) => {
+    setModoEstado(m);
+    guardarPref(claveModoVista(userId), m);
+  };
+  const retener = useCallback((k: string) => {
+    setRetenidos((prev) => (prev.has(k) ? prev : new Set(prev).add(k)));
+  }, []);
+
+  const falta = (k: string) => faltaEnPrueba(prueba, datos[k], captura.capturas[k]?.[prueba.clave]);
+  const faltanEnLista = lista.filter((e) => falta(claveDe(e))).length;
+  const visibles = soloFaltan
+    ? filtrarFaltantes(lista, falta, expandida ? new Set([...retenidos, expandida]) : retenidos)
+    : lista;
+  const compacta = modo === 'compacta';
+  const clavesLista = lista.map(claveDe);
+
   const { editar, completar } = captura;
-  const onEditar = useCallback((e: Evaluado, c: CapturaFila) => editar(e, prueba, c), [editar, prueba]);
-  const onCompletar = useCallback((e: Evaluado, x: { sexo?: Sexo; posicionKey?: string }) => completar(e, x), [completar]);
+  const onEditar = useCallback((e: Evaluado, c: CapturaFila) => {
+    retener(claveDe(e));
+    editar(e, prueba, c);
+  }, [editar, prueba, retener]);
+  const onCompletar = useCallback((e: Evaluado, x: { sexo?: Sexo; posicionKey?: string }) => {
+    retener(claveDe(e));
+    return completar(e, x);
+  }, [completar, retener]);
 
   return (
     <>
@@ -387,6 +508,35 @@ function ListaPrueba({ d, prueba, captura, cola, barraCola, botonAspirante, volv
           <HelpCircle className="h-5 w-5" aria-hidden="true" /> ¿Cómo es?
         </Button>
         {botonAspirante && <div className="flex-1">{botonAspirante}</div>}
+      </div>
+
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <label htmlFor="solo-faltan" className="flex min-h-touch cursor-pointer items-center gap-2 text-sm font-medium">
+          <Switch id="solo-faltan" checked={soloFaltan} onCheckedChange={setSoloFaltan} />
+          Solo los que faltan{lista.length > 0 ? ` (${faltanEnLista})` : ''}
+        </label>
+        <div className="flex rounded-full border p-0.5" role="group" aria-label="Vista de la lista">
+          {(['compacta', 'completa'] as ModoVista[]).map((m) => {
+            const Icono = m === 'compacta' ? List : LayoutList;
+            const nombre = m === 'compacta' ? 'Vista compacta: una línea por deportista' : 'Vista completa: tarjeta con los contadores';
+            return (
+              <button
+                key={m}
+                type="button"
+                aria-pressed={modo === m}
+                aria-label={nombre}
+                title={nombre}
+                onClick={() => setModo(m)}
+                className={cn(
+                  'flex h-touch w-touch items-center justify-center rounded-full',
+                  modo === m ? 'bg-foreground text-background' : 'text-muted-foreground',
+                )}
+              >
+                <Icono className="h-5 w-5" aria-hidden="true" />
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       <div className="sticky top-0 z-10 -mx-gutter mb-3 space-y-2 bg-background/95 px-gutter py-2 backdrop-blur">
@@ -425,10 +575,19 @@ function ListaPrueba({ d, prueba, captura, cola, barraCola, botonAspirante, volv
         <EmptyNote>No hay deportistas en los grupos de esta jornada.</EmptyNote>
       ) : lista.length === 0 ? (
         <EmptyNote>Nadie coincide con la búsqueda.</EmptyNote>
+      ) : visibles.length === 0 ? (
+        <div role="status" className="rounded-2xl border bg-card p-6 text-center">
+          <p className="text-base font-semibold">Todos anotados en esta prueba</p>
+          <Button variant="outline" className="mt-3 min-h-touch" onClick={() => setSoloFaltan(false)}>
+            Ver todos
+          </Button>
+        </div>
       ) : (
-        <ul className="space-y-3">
-          {lista.map((e) => {
+        <ul className={compacta ? 'space-y-1.5' : 'space-y-3'}>
+          {visibles.map((e) => {
             const k = claveDe(e);
+            const abierta = compacta && expandida === k;
+            const sig = abierta ? siguientePendiente(clavesLista, k, falta) : null;
             return (
               <FilaEvaluado
                 key={k}
@@ -444,6 +603,10 @@ function ListaPrueba({ d, prueba, captura, cola, barraCola, botonAspirante, volv
                 cerrado={jornadaCerrada || captura.resultados[k]?.estado === 'cerrado'}
                 onEditar={(c) => onEditar(e, c)}
                 onCompletar={(x) => onCompletar(e, x)}
+                compacta={compacta}
+                expandida={abierta}
+                onAlternar={() => setExpandida(abierta ? null : k)}
+                onSiguiente={sig ? () => setExpandida(sig) : null}
               />
             );
           })}

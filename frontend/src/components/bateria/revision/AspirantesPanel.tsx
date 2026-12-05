@@ -18,9 +18,11 @@ import {
 } from '@/components/ui/select';
 import * as api from '@/lib/bateria/api';
 import { pct } from '@/lib/bateria/calculo';
-import type { DecisionAspirante } from '@/lib/bateria/types';
+import type { DecisionAspirante, Jornada, Posicion } from '@/lib/bateria/types';
 import { EmptyNote } from '@/components/parent/v2/hijos/parts';
 import { NivelBadge } from '../informe/NivelBadge';
+import { SubirListaAspirantes } from '../aspirantes/SubirListaAspirantes';
+import { TraerInscritos } from '../aspirantes/TraerInscritos';
 import { ETIQUETA_DECISION, admitibles, type FilaAspirante } from './revisionModel';
 import type { RolBateria } from './useRevisionData';
 
@@ -31,13 +33,16 @@ interface Borrador { decision: DecisionAspirante; categoria: string | null; team
 
 type ResultadoAdmision = { id: string; nombre: string; texto: string; ok: boolean };
 
-export function AspirantesPanel({ lista, rol, categorias, equipos, onCambio, onVer }: {
+export function AspirantesPanel({ lista, rol, categorias, equipos, onCambio, onVer, jornada, posiciones = [] }: {
   lista: FilaAspirante[];
   rol: RolBateria;
   categorias: string[];
   equipos: { id: string; name: string }[];
   onCambio: () => Promise<void>;
   onVer: (key: string) => void;
+  /** Con la jornada (convocatoria abierta) aparecen «Traer inscritos» y «Subir lista». */
+  jornada?: Jornada | null;
+  posiciones?: Posicion[];
 }) {
   const puede = rol === 'admin' || rol === 'metodologo';
   const [borradores, setBorradores] = useState<Record<string, Borrador>>({});
@@ -61,12 +66,24 @@ export function AspirantesPanel({ lista, rol, categorias, equipos, onCambio, onV
     return [...set].sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
   }, [categorias, lista]);
 
+  // Traer del bot y subir la lista: lo puede hacer el staff que anota (gate 'captura').
+  const herramientas = jornada && jornada.tipo === 'convocatoria' && jornada.estado === 'abierta'
+    && (rol === 'admin' || rol === 'metodologo' || rol === 'coach') ? (
+      <div className="flex flex-col gap-3 rounded-xl border p-3">
+        <TraerInscritos jornada={jornada} onListo={onCambio} />
+        <SubirListaAspirantes jornada={jornada} posiciones={posiciones} onListo={onCambio} />
+      </div>
+    ) : null;
+
   if (!lista.length) {
     return (
-      <EmptyNote>
-        <p className="font-medium text-foreground">Esta convocatoria todavía no tiene aspirantes.</p>
-        <p className="mt-1">Se registran desde la cancha o llegan por la convocatoria del bot.</p>
-      </EmptyNote>
+      <div className="space-y-4">
+        {herramientas}
+        <EmptyNote>
+          <p className="font-medium text-foreground">Esta convocatoria todavía no tiene aspirantes.</p>
+          <p className="mt-1">Tráelos de la convocatoria del bot, sube la lista en Excel o regístralos desde la cancha.</p>
+        </EmptyNote>
+      </div>
     );
   }
 
@@ -129,6 +146,7 @@ export function AspirantesPanel({ lista, rol, categorias, equipos, onCambio, onV
 
   return (
     <div className="space-y-4">
+      {herramientas}
       <div className="flex gap-2 rounded-xl border bg-muted/40 p-3 text-sm">
         <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
         <p>

@@ -4960,8 +4960,10 @@ export type Database = {
           decision: string
           documento: string | null
           fecha_nacimiento: string | null
+          fecha_nacimiento_aprox: boolean
           id: string
           jornada_id: string
+          lead_id: string | null
           nombre: string
           payment_id: string | null
           posicion_key: string | null
@@ -4983,8 +4985,10 @@ export type Database = {
           decision?: string
           documento?: string | null
           fecha_nacimiento?: string | null
+          fecha_nacimiento_aprox?: boolean
           id?: string
           jornada_id: string
+          lead_id?: string | null
           nombre: string
           payment_id?: string | null
           posicion_key?: string | null
@@ -5005,8 +5009,10 @@ export type Database = {
           decision?: string
           documento?: string | null
           fecha_nacimiento?: string | null
+          fecha_nacimiento_aprox?: boolean
           id?: string
           jornada_id?: string
+          lead_id?: string | null
           nombre?: string
           payment_id?: string | null
           posicion_key?: string | null
@@ -5050,6 +5056,13 @@ export type Database = {
             columns: ["jornada_id"]
             isOneToOne: false
             referencedRelation: "bateria_jornadas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_aspirantes_lead_id_fkey"
+            columns: ["lead_id"]
+            isOneToOne: false
+            referencedRelation: "school_signup_leads"
             referencedColumns: ["id"]
           },
           {
@@ -23158,8 +23171,11 @@ export type Database = {
         Row: {
           address: string | null
           answered_at: string | null
+          aviso_factura_at: string | null
+          aviso_factura_resultado: string | null
           city_dane: string | null
           created_at: string
+          deadline_at: string | null
           department: string | null
           document_number: string | null
           document_type: string | null
@@ -23167,6 +23183,7 @@ export type Database = {
           invoice_email: string | null
           legal_name: string | null
           phone10: string | null
+          precarga_origen: string | null
           preference: string
           profile_id: string | null
           school_id: string | null
@@ -23177,8 +23194,11 @@ export type Database = {
         Insert: {
           address?: string | null
           answered_at?: string | null
+          aviso_factura_at?: string | null
+          aviso_factura_resultado?: string | null
           city_dane?: string | null
           created_at?: string
+          deadline_at?: string | null
           department?: string | null
           document_number?: string | null
           document_type?: string | null
@@ -23186,6 +23206,7 @@ export type Database = {
           invoice_email?: string | null
           legal_name?: string | null
           phone10?: string | null
+          precarga_origen?: string | null
           preference?: string
           profile_id?: string | null
           school_id?: string | null
@@ -23195,8 +23216,11 @@ export type Database = {
         Update: {
           address?: string | null
           answered_at?: string | null
+          aviso_factura_at?: string | null
+          aviso_factura_resultado?: string | null
           city_dane?: string | null
           created_at?: string
+          deadline_at?: string | null
           department?: string | null
           document_number?: string | null
           document_type?: string | null
@@ -23204,6 +23228,7 @@ export type Database = {
           invoice_email?: string | null
           legal_name?: string | null
           phone10?: string | null
+          precarga_origen?: string | null
           preference?: string
           profile_id?: string | null
           school_id?: string | null
@@ -48379,10 +48404,28 @@ export type Database = {
         }
         Returns: string
       }
+      _bateria_aspirante_alta: {
+        Args: {
+          p_doc: string
+          p_jornada: Omit<
+            Database["public"]["Tables"]["bateria_jornadas"]["Row"],
+            Database["public"]["Tables"]["bateria_jornadas"]["ComputedFields"]
+          >
+          p_lead: string
+          p_nac: string
+          p_nac_aprox: boolean
+          p_nombre: string
+          p_pos: string
+          p_sexo: string
+          p_tel: string
+        }
+        Returns: string
+      }
       _bateria_calif: {
         Args: { p_alto: number; p_bajo: number; p_valor: number }
         Returns: string
       }
+      _bateria_fecha_segura: { Args: { p: string }; Returns: string }
       _bateria_guardar_una: {
         Args: {
           p_jornada_id: string
@@ -48400,10 +48443,16 @@ export type Database = {
         Args: { p_sid: string; p_st: string }
         Returns: string
       }
+      _bateria_norm_doc: { Args: { p: string }; Returns: string }
       _bateria_norm_nombre: { Args: { p: string }; Returns: string }
       _bateria_norm_sexo: { Args: { p: string }; Returns: string }
+      _bateria_norm_tel: { Args: { p: string }; Returns: string }
       _bateria_posicion: {
         Args: { p_school: string; p_sid: string; p_st: string }
+        Returns: string
+      }
+      _bateria_posicion_de_texto: {
+        Args: { p_school: string; p_sport: string; p_texto: string }
         Returns: string
       }
       _bateria_resultado_para: {
@@ -50833,6 +50882,10 @@ export type Database = {
         Args: { p_datos: Json; p_jornada_id: string }
         Returns: Json
       }
+      bateria_registrar_aspirantes_lote: {
+        Args: { p_filas: Json; p_jornada_id: string }
+        Returns: Json
+      }
       bateria_resultado_visible: {
         Args: { p_resultado_id: string }
         Returns: boolean
@@ -50841,6 +50894,7 @@ export type Database = {
         Args: { p_staff_id: string; p_valor: boolean }
         Returns: undefined
       }
+      bateria_traer_inscritos: { Args: { p_jornada_id: string }; Returns: Json }
       begin_school_video_upload: {
         Args: {
           p_max_duration_s: number
@@ -51334,6 +51388,10 @@ export type Database = {
           p_snapshot: Json
         }
         Returns: number
+      }
+      corregir_metodo_pago: {
+        Args: { p_motivo: string; p_nuevo_metodo: string; p_payment_id: string }
+        Returns: Json
       }
       create_cart_order: {
         Args: {
@@ -51902,6 +51960,23 @@ export type Database = {
         Args: { p_token: string }
         Returns: string
       }
+      factura_pagador_confirmar: {
+        Args: {
+          p_fuente: string
+          p_phone10: string
+          p_profile_id: string
+          p_school_id: string
+        }
+        Returns: Json
+      }
+      factura_pagador_confirmar_mio: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      factura_pagador_confirmar_por_token: {
+        Args: { p_token: string }
+        Returns: Json
+      }
       factura_pagador_de_cobro: {
         Args: { p_payment_id: string }
         Returns: {
@@ -51919,6 +51994,10 @@ export type Database = {
           p_tipo: string
         }
         Returns: string
+      }
+      factura_pagador_faltan: {
+        Args: { p_nombre: string; p_numero: string; p_tipo: string }
+        Returns: string[]
       }
       factura_pagador_guardar_mio: {
         Args: {
@@ -51948,6 +52027,15 @@ export type Database = {
         Returns: Json
       }
       factura_pagador_por_token: { Args: { p_token: string }; Returns: Json }
+      factura_pagador_precargar: {
+        Args: {
+          p_deadline: string
+          p_filas: Json
+          p_origen?: string
+          p_school_id: string
+        }
+        Returns: Json
+      }
       factura_pagador_upsert: {
         Args: {
           p_ciudad: string
