@@ -437,8 +437,9 @@ export function CreateChildModal({ open, onClose, onSuccess, schoolId, canWaiveF
 
         if (existingChild) {
           toast({
-            title: 'Menor ya registrado',
-            description: `Ya existe un menor con documento ${docNumber} en esta escuela: "${existingChild.full_name}".`,
+            title: 'Ya hay un menor con ese documento',
+            description: `"${existingChild.full_name}" ya está registrado en esta escuela con el documento ${docNumber}. `
+              + 'Si es la misma persona, abre su ficha. Si es otro menor (por ejemplo un hermano), corrige el documento: no puede repetirse dentro de la escuela.',
             variant: 'destructive',
           });
           setSubmitting(false);
@@ -522,9 +523,17 @@ export function CreateChildModal({ open, onClose, onSuccess, schoolId, canWaiveF
         setSiblingPreviewNonce(n => n + 1);
         return;
       }
+      if (e?.status === 409 && code === 'ATLETA_DUPLICADO') {
+        toast({
+          title: 'Posible menor duplicado',
+          description: e?.body?.error || e.message || 'La escuela ya tiene a esta persona registrada. Revisa su ficha.',
+          variant: 'destructive',
+        });
+        return;
+      }
       toast({
         title: 'Error al registrar',
-        description: e.message || 'Error inesperado',
+        description: e?.body?.error || e.message || 'Error inesperado',
         variant: 'destructive',
       });
     } finally {

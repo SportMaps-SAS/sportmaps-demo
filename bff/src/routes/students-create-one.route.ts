@@ -339,6 +339,70 @@ export class AltaError extends Error {
 }
 
 /**
+ * Traduce el error del INSERT en `children` cuando lo rechaza el guard de
+ * duplicados de la base (trigger bloquear_atleta_duplicado: unique_violation
+ * con DETAIL atleta_existente_id=… / ficha_existente_id=…). Devuelve un 409
+ * legible que nombra al posible duplicado; null si es otro tipo de error.
+ * No relaja el guard: solo explica por qué se bloqueó.
+ */
+export function mapearErrorDuplicadoChildren(err: { code?: string; message?: string; details?: string } | null | undefined): AltaError | null {
+  if (!err) return null;
+  const msg = String(err.message || '');
+  const detail = String(err.details || '');
+  const esGuard = /^Ya existe /i.test(msg) || /(atleta|ficha)_existente_id=/.test(detail);
+  if (!esGuard) return null;
+  const id = /(?:atleta|ficha)_existente_id=([0-9a-f-]{36})/i.exec(detail)?.[1] ?? null;
+  const nombre = /^Ya existe (?:una ficha de )?(.+?) en esta escuela/i.exec(msg)?.[1] ?? null;
+  const quien = nombre ? `"${nombre}"` : 'otra persona';
+  return new AltaError(
+    409,
+    `No se creó el menor: la escuela ya tiene registrado a ${quien} con un documento o una fecha de nacimiento y nombre muy parecidos. `
+    + 'Si es la misma persona, abre esa ficha en vez de crear otra. '
+    + 'Si son hermanos con datos repetidos por error de digitación, corrige el documento o la fecha de nacimiento.',
+    'ATLETA_DUPLICADO',
+    { existing_id: id, existing_name: nombre, detalle: msg },
+  );
+}
+
+/** Mapea 'hermanos_desactualizado' (RPC create_enrollment_with_payments) a 409. */
+export function mapearErrorHermanosDesactualizado(msg: string): AltaError | null {
+  if (!/hermanos_desactualizado/.test(msg)) return null;
+  return new AltaError(409,
+    'El descuento por hermanos cambió mientras registrabas (otro hermano entró o salió). No se creó nada: revisa el nuevo descuento y vuelve a registrar.',
+    'HERMANOS_DESACTUALIZADO');
+}
+
+/**
+ * Deshace el menor recién creado por ESTA petición cuando la inscripción/cobros
+ * fallaron, para no dejar un huérfano que choque con el reintento. Solo borra
+ * por id (y escuela) y solo si no tiene filas dependientes. Nunca lanza.
+ */
+export async function revertirMenorHuerfano(
+  childId: string, schoolId: string, log?: { error: (...a: any[]) => void; warn?: (...a: any[]) => void },
+): Promise<boolean> {
+  try {
+    for (const tabla of ['enrollments', 'payments']) {
+      const { count, error } = await supabase
+        .from(tabla).select('id', { count: 'exact', head: true }).eq('child_id', childId);
+      if (error || (count ?? 0) > 0) {
+        log?.warn?.({ childId, tabla, count, err: error }, 'Menor no revertido: tiene filas dependientes o no se pudo verificar');
+        return false;
+      }
+    }
+    const { error: delErr } = await supabase
+      .from('children').delete().eq('id', childId).eq('school_id', schoolId);
+    if (delErr) {
+      log?.error({ childId, err: delErr }, 'No se pudo revertir el menor huérfano');
+      return false;
+    }
+    return true;
+  } catch (e: any) {
+    log?.error({ childId, err: e?.message || e }, 'Error revirtiendo el menor huérfano');
+    return false;
+  }
+}
+
+/**
  * ¿Ya hay una inscripción activa/pendiente igual? Mismo criterio que el viejo
  * createEnrollment: si existe, el alta NO crea otra ni cobra inscripción/seguro
  * (no es un alta nueva — D18), pero los cobros del período se intentan igual,
@@ -574,11 +638,13 @@ async function altaConCobros(req: AuthenticatedRequest, p: {
         `El atleta ya tiene un cobro activo del período ${ocupado[1]}. No se creó la inscripción ni sus cobros: revisa su ficha antes de inscribirlo de nuevo.`,
         'PERIODO_OCUPADO', { period: ocupado[1] });
     }
+    const hermanos = mapearErrorHermanosDesactualizado(msg);
+    if (hermanos) throw hermanos;
     if (/plan_no_encontrado/.test(msg)) {
       throw new AltaError(400, 'El plan elegido no pertenece a esta escuela.', 'PLAN_NO_ENCONTRADO');
     }
     req.log?.error({ err: error }, 'Error en create_enrollment_with_payments');
-    throw new AltaError(500, 'No se pudo crear la inscripción y sus cobros. No se guardó nada de la inscripción.', 'ALTA_FALLIDA');
+    throw new AltaError(500, 'No se pudo crear la inscripción y sus cobros. No se guardó nada de la inscripción.', 'ALTA_FALLIDA', { detalle: msg.slice(0, 300) });
   }
 
   const result = (data ?? {}) as { enrollment_id?: string | null; payment_ids?: string[] };
@@ -838,6 +904,8 @@ router.post(
           .single();
 
         if (childErr || !child) {
+          const dupErr = mapearErrorDuplicadoChildren(childErr);
+          if (dupErr) throw dupErr;
           return res.status(500).json({ error: childErr?.message || 'Error al crear el menor.' });
         }
 
@@ -866,7 +934,9 @@ router.post(
 
         // UNA sola inscripción con equipo (roster) y/o plan (cobro) + UN cobro
         // (dos con clases restantes) + inscripción/seguro, en una transacción.
-        const alta = await altaConCobros(req, {
+        let alta: Awaited<ReturnType<typeof altaConCobros>>;
+        try {
+         alta = await altaConCobros(req, {
           feeWaivers: feeWaiversOf(data),
           siblingOfChildId: data.sibling_of_child_id ?? null,
           schoolId: schoolId!, athleteCol: 'child_id', athleteId: childId,
@@ -883,7 +953,17 @@ router.post(
             cycleType, cutoffDay, conceptName: planName ? conceptoDePlan(planName) : `Equipo ${teamName}`,
             personName: data.full_name, remaining, today,
           }),
-        });
+         });
+        } catch (altaErr: any) {
+          // El menor lo creó ESTA petición: si la inscripción/cobros fallaron, no
+          // se deja huérfano (el reintento chocaría por nombre duplicado).
+          const revertido = await revertirMenorHuerfano(childId, schoolId!, req.log as any);
+          if (altaErr instanceof AltaError) {
+            altaErr.extra = { ...altaErr.extra, menor_revertido: revertido };
+            if (revertido) altaErr.message += ' El menor no quedó registrado: puedes volver a intentarlo.';
+          }
+          throw altaErr;
+        }
         const enrollmentsCreated = alta.enrollmentsCreated;
         const paymentCreated = alta.paymentCreated;
 

@@ -756,8 +756,8 @@ export function CobrosYPagosDialog({
                                         <p className="rounded-lg border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 p-2 text-xs flex items-start gap-1.5" data-testid="cyp-aviso-saldo-a-favor">
                                             <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-emerald-600" />
                                             {preview.saldo_a_favor.length === 1
-                                                ? `Tiene ${formatCurrency(preview.saldo_a_favor[0].disponible)} de saldo a favor: se descuenta solo del cobro pendiente más antiguo al generar. El total final puede quedar menor que el que ves.`
-                                                : `${preview.saldo_a_favor.length} atletas tienen saldo a favor (${formatCurrency(preview.saldo_a_favor.reduce((s, x) => s + x.disponible, 0))} en total): se descuenta solo de su cobro pendiente más antiguo al generar. El total final puede quedar menor.`}
+                                                ? `Tiene ${formatCurrency(preview.saldo_a_favor[0].disponible)} de saldo a favor: se descuenta solo de la próxima mensualidad pendiente (no de copas, torneos ni cobros únicos). El total final puede quedar menor que el que ves.`
+                                                : `${preview.saldo_a_favor.length} atletas tienen saldo a favor (${formatCurrency(preview.saldo_a_favor.reduce((s, x) => s + x.disponible, 0))} en total): se descuenta solo de su próxima mensualidad pendiente (no de copas, torneos ni cobros únicos). El total final puede quedar menor.`}
                                         </p>
                                     ) : null}
                                     </>);

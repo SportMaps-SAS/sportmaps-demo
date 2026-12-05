@@ -9,6 +9,7 @@ import {
     PRODUCT_EDITABLE_FIELDS,
     VARIANT_EDITABLE_FIELDS,
     parseStock,
+    parseTaxRate,
     pickEditable,
     buildDuplicateRow,
 } from './store-product-fields';
@@ -65,5 +66,21 @@ describe('buildDuplicateRow', () => {
             stock: 40, sku: 'SKU-1', status: 'active', created_at: 't', product_variants: [{}],
         });
         expect(row).toEqual({ name: 'Balón (copia)', price: 1, vendor_profile_id: 'vp1', status: 'draft', stock: 0 });
+    });
+});
+
+describe('parseTaxRate', () => {
+    it('ausente (undefined) no valida', () => {
+        expect(parseTaxRate({})).toEqual({ present: false });
+        expect(parseTaxRate({ tax_rate: undefined })).toEqual({ present: false });
+    });
+    it.each([0, 0.05, 0.19, 1, '0.19'])('acepta %s', (v) => {
+        expect(parseTaxRate({ tax_rate: v })).toMatchObject({ present: true, valid: true });
+    });
+    it('redondea 0.07 a 4 decimales', () => {
+        expect(parseTaxRate({ tax_rate: 0.07000000000000001 })).toEqual({ present: true, valid: true, value: 0.07 });
+    });
+    it.each([-0.01, 1.01, 19, NaN, Infinity, null, '', 'abc', {}])('rechaza %s', (v) => {
+        expect(parseTaxRate({ tax_rate: v })).toEqual({ present: true, valid: false });
     });
 });

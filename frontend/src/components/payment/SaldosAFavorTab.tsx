@@ -55,7 +55,7 @@ export function SaldosAFavorTab({ schoolId }: { schoolId: string }) {
       <CardHeader>
         <CardTitle>Saldos a favor</CardTitle>
         <CardDescription>
-          Lo que cada atleta pagó de más. Se descuenta solo del siguiente cobro pendiente.
+          Lo que cada atleta pagó de más. Se descuenta solo de la próxima mensualidad pendiente o vencida; no aplica a copas, torneos ni cobros únicos.
           {filas && filas.length > 0 && <> · <strong>{conSaldo}</strong> con saldo · <strong>{formatCurrency(totalDisponible)}</strong> disponible</>}
         </CardDescription>
       </CardHeader>
