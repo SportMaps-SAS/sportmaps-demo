@@ -74,6 +74,9 @@ import { RegisterCashPaymentModal } from './RegisterCashPaymentModal';
 import { AthletePicker } from './cobros-y-pagos/AthletePicker';
 import { NewAthleteForm } from './cobros-y-pagos/NewAthleteForm';
 import { PendingChargesSection } from './cobros-y-pagos/PendingChargesSection';
+import { AplicarSaldoAFavorDialog } from './cobros-y-pagos/AplicarSaldoAFavorDialog';
+import { esCobroAplicable, formatearPesos, type SaldoDisponibleInfo } from '@/lib/payments/aplicarSaldoAFavor';
+import { leerSaldoDisponible } from '@/lib/payments/aplicarSaldoAFavorApi';
 import { NewChargeLines } from './cobros-y-pagos/NewChargeLines';
 import { cargarArticulosDelCatalogo, type ArticuloDeCatalogo } from '@/lib/catalogoDeArticulos';
 import { GlobalDiscount, type GlobalTarget } from './cobros-y-pagos/GlobalDiscount';
@@ -313,6 +316,20 @@ export function CobrosYPagosDialog({
             setLoadingCharges(false);
         }
     }, []);
+
+    // Saldo a favor de la persona: UNA lectura puntual por persona abierta (no por fila).
+    // Se prefiere un cobro que no sea mensualidad (ahí el tope es el relevante).
+    const [saldoInfo, setSaldoInfo] = useState<SaldoDisponibleInfo | null>(null);
+    const [saldoCobro, setSaldoCobro] = useState<{ id: string; concept: string } | null>(null);
+    useEffect(() => {
+        setSaldoInfo(null);
+        if (!canDiscount || !open || mode !== 'single' || charges.length === 0) return;
+        const base = charges.find((c) => esCobroAplicable(c) && !pendingBlockReason(c)) ?? charges[0];
+        let vivo = true;
+        leerSaldoDisponible(base.id).then((r) => { if (vivo) setSaldoInfo(r); });
+        return () => { vivo = false; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [charges, open, mode, canDiscount]);
 
     useEffect(() => {
         if (!open || mode !== 'single' || !athleteRef) { return; }
@@ -877,6 +894,13 @@ export function CobrosYPagosDialog({
                                     {mode === 'single' && !newAthleteOn && athleteRef && (
                                         <section className="space-y-1.5">
                                             <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Cobros pendientes · marca los que cubre</p>
+                                            {saldoInfo && saldoInfo.saldoDisponible > 0 && (
+                                                <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300" data-testid="cyp-saldo-a-favor">
+                                                    Saldo a favor disponible: <b>{formatearPesos(saldoInfo.saldoDisponible)}</b>
+                                                    {' · se descuenta solo de la mensualidad'}
+                                                    {saldoInfo.habilitado ? '; en los demás cobros usa «Aplicar saldo a favor».' : '.'}
+                                                </p>
+                                            )}
                                             <PendingChargesSection
                                                 compact={v2}
                                                 charges={charges}
@@ -889,6 +913,14 @@ export function CobrosYPagosDialog({
                                                 onChange={(id, next) => setDrafts((d) => ({ ...d, [id]: next }))}
                                                 severalMonthsMin={severalMonthsMin}
                                                 onUseSeveralMonths={useSeveralMonths}
+                                                saldoAFavor={canDiscount ? saldoInfo : null}
+                                                onAplicarSaldo={(c) => setSaldoCobro({ id: c.id, concept: c.concept })}
+                                            />
+                                            <AplicarSaldoAFavorDialog
+                                                cobro={saldoCobro}
+                                                open={!!saldoCobro}
+                                                onOpenChange={(o) => { if (!o) setSaldoCobro(null); }}
+                                                onApplied={() => { if (athleteRef) void loadAthleteData(athleteRef, false); onSuccess(); }}
                                             />
                                         </section>
                                     )}
