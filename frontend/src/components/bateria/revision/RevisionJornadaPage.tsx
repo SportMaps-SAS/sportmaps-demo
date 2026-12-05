@@ -393,6 +393,8 @@ export default function RevisionJornadaPage() {
                 equipos={(teams ?? []).map((t) => ({ id: t.id, name: t.name }))}
                 onCambio={d.recargar}
                 onVer={setAbierto}
+                jornada={j}
+                posiciones={d.posiciones.data ?? []}
               />
             )}
           </TabsContent>

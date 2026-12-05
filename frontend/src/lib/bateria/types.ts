@@ -121,6 +121,10 @@ export interface Aspirante {
   telefono: string | null;
   documento: string | null;
   posicion_key: string | null;
+  /** Inscripción del bot de la que salió (bateria_traer_inscritos). */
+  lead_id?: string | null;
+  /** true = solo se sabía el año: la fecha es el 1 de julio de ese año. */
+  fecha_nacimiento_aprox?: boolean;
   decision: DecisionAspirante;
   categoria_asignada: string | null;
   team_sugerido_id: string | null;
