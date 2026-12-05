@@ -56,6 +56,30 @@ describe('valores sueltos', () => {
     expect(posicionDeTexto('Delantero', POSICIONES)).toBeNull();
     expect(posicionDeTexto(null, POSICIONES)).toBeNull();
   });
+
+  it('posición en femenino, con «/a» y con nombres comunes', () => {
+    const VOLEY: Posicion[] = [
+      { position_key: 'armador', sigla: 'ARM', nombre: 'Armador', orden: 1 },
+      { position_key: 'punta', sigla: 'PUN', nombre: 'Punta', orden: 2 },
+      { position_key: 'central', sigla: 'CEN', nombre: 'Central', orden: 3 },
+      { position_key: 'opuesto', sigla: 'OPU', nombre: 'Opuesto', orden: 4 },
+      { position_key: 'libero', sigla: 'LIB', nombre: 'Líbero', orden: 5 },
+    ];
+    expect(posicionDeTexto('Armadora', VOLEY)).toBe('armador');
+    expect(posicionDeTexto('Opuesta', VOLEY)).toBe('opuesto');
+    expect(posicionDeTexto('Armador/a', VOLEY)).toBe('armador');
+    expect(posicionDeTexto('Opuesto/a', VOLEY)).toBe('opuesto');
+    expect(posicionDeTexto('Punta receptora', VOLEY)).toBe('punta');
+    expect(posicionDeTexto('Receptora', VOLEY)).toBe('punta');
+    expect(posicionDeTexto('Colocadora', VOLEY)).toBe('armador');
+    expect(posicionDeTexto('Levantador', VOLEY)).toBe('armador');
+    expect(posicionDeTexto('Punta', VOLEY)).toBe('punta');
+    expect(posicionDeTexto('Pasadora', POSICIONES)).toBe('armador');
+    // Sinónimo de una posición que el club no tiene: no se inventa.
+    expect(posicionDeTexto('Opuesta', POSICIONES)).toBeNull();
+    expect(posicionDeTexto('Delantera', VOLEY)).toBeNull();
+    expect(posicionDeTexto('Aún no tengo posición', VOLEY)).toBeNull();
+  });
 });
 
 describe('leerFilasLista', () => {
