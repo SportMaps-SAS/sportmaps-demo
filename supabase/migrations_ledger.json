@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
-  "count": 1012,
-  "head": "20261204212944",
+  "count": 1013,
+  "head": "20261204213021",
   "migrations": [
     {
       "v": "20260217000001",
@@ -7085,6 +7085,13 @@
       "v": "20261204212944",
       "file": "20261204212944_bateria_aspirantes_desde_convocatoria.sql",
       "sha256": "c97b06515d7afb98ca877bacaa143925cf083202ff0db63ea2cee349c88f04c8",
+      "added": "2026-12-05",
+      "by": "Brayan Steven Lopez"
+    },
+    {
+      "v": "20261204213021",
+      "file": "20261204213021_saldo_a_favor_aplicar_manual.sql",
+      "sha256": "233e954f8f8297aae5a44f298bdaae89d711048366d98a8c03cc2f8443a1b05a",
       "added": "2026-12-05",
       "by": "Brayan Steven Lopez"
     }

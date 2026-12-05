@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { supabase } from '@/integrations/supabase/client';
 import { formatCurrency } from '@/lib/utils';
+import { TEXTO_SALDO_ESCUELA } from '@/lib/payments/aplicarSaldoAFavor';
 
 interface Fila {
   dueno: string;
@@ -55,7 +56,7 @@ export function SaldosAFavorTab({ schoolId }: { schoolId: string }) {
       <CardHeader>
         <CardTitle>Saldos a favor</CardTitle>
         <CardDescription>
-          Lo que cada atleta pagó de más. Se descuenta solo de la próxima mensualidad pendiente o vencida; no aplica a copas, torneos ni cobros únicos.
+          Lo que cada atleta pagó de más. {TEXTO_SALDO_ESCUELA}
           {filas && filas.length > 0 && <> · <strong>{conSaldo}</strong> con saldo · <strong>{formatCurrency(totalDisponible)}</strong> disponible</>}
         </CardDescription>
       </CardHeader>

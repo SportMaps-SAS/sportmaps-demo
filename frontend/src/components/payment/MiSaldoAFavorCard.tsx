@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { Wallet } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { formatCurrency } from '@/lib/utils';
+import { TEXTO_SALDO_PADRES } from '@/lib/payments/aplicarSaldoAFavor';
 
 interface MiSaldo {
   school_id: string;
@@ -44,7 +45,7 @@ export function MiSaldoAFavorCard() {
         ))}
       </ul>
       <p className="mt-2 text-xs text-muted-foreground">
-        Se descuenta solo de tu próxima mensualidad: no tienes que hacer nada. No aplica a copas, torneos ni cobros únicos.
+        {TEXTO_SALDO_PADRES}
       </p>
     </div>
   );
