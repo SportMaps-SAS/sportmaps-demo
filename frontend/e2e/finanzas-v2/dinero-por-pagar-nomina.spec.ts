@@ -125,11 +125,9 @@ test.describe('Por pagar y Nómina (escritorio)', () => {
     await page.waitForTimeout(9000); // pasada la ventana de 8 s no debe haberse inactivado
     await expect(botonInactivar()).toBeVisible();
 
-    // (b) Pasada la ventana de 8 s la acción ya corrió: al recargar no figura entre los activos.
-    // LIMITACIÓN CONOCIDA: recargar ANTES de los 8 s cancela la petición en vuelo (el navegador la aborta);
-    // la acción se pierde y el empleado sigue activo. Es el comportamiento heredado de la cola del coach.
+    // (b) La inactivación se aplica al instante: recargar a los 3 s ya la deja inactiva.
     await botonInactivar().click();
-    await page.waitForTimeout(9500);
+    await page.waitForTimeout(3000);
     await page.reload();
     await page.getByRole('tab', { name: /^Empleados$/ }).click();
     await expect(page.getByRole('button', { name: 'Inactivar a ' + nombre })).toHaveCount(0, { timeout: 20_000 });

@@ -110,7 +110,7 @@ test.describe('Resumen y Reportes (escritorio)', () => {
     await expect(page.getByText(/No se pudo cargar/i)).toHaveCount(0, { timeout: 25_000 });
   });
 
-  test('Reportes: se llama «Resultado del mes», con filtro de periodo en la URL, sin «Estado de resultados»', async ({ page }) => {
+  test('Reportes: se llama «Resultado del año», con filtro de periodo en la URL, sin «Estado de resultados»', async ({ page }) => {
     await irADinero(page, '?tab=reportes&mes=2026-11');
     await expect(pestana(page, 'Reportes')).toHaveAttribute('aria-selected', 'true');
     await page.waitForLoadState('networkidle').catch(() => undefined);

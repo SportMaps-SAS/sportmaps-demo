@@ -100,7 +100,7 @@ Contab §7 pide: Ingresos del mes, Egresos del mes, Resultado, **Caja y bancos**
 |---|---|---|---|
 | Ingresos del mes | total + «cobros de la escuela / tienda» | `?tab=movimientos&tipo=ingreso&mes=AAAA-MM` | mismas RPC de totales y `fetchStoreIncome` que `AccountingPage` |
 | Gastos del mes | total | `?tab=movimientos&tipo=gasto&mes=…` | idem |
-| Resultado del mes | ingresos − gastos, verde/rojo | `?tab=reportes&mes=…` | derivado de los dos anteriores |
+| Resultado del año | ingresos − gastos, verde/rojo, con barras por mes | `?tab=reportes` (el año se elige en pantalla, no va en la URL) | derivado de los dos anteriores |
 | Por pagar esta semana | suma + cuántas vencen | `?tab=por-pagar&filtro=semana` | facturas de proveedor no pagadas con `due_date` ≤ hoy+7 (lo que ya calcula `AccountingSuppliersPage.tsx:122`) |
 
 Debajo, una **frase** («Esta semana tienes 3 cosas por revisar», regla 02) y hasta 4 filas de atención, cada una a su pestaña: facturas vencidas por pagar · nómina del mes sin pagar · gastos sin comprobante (hoy ya se calcula `attachmentsQuery`) · **facturas rechazadas por la DIAN** (enlaza a `/facturacion-electronica?estado=rechazada`). Si una fila no se puede calcular → su propio `MoneyState` en error, las demás siguen.
@@ -170,7 +170,7 @@ const { valores, set, limpiar } = useFiltrosUrl({
 |---|---|---|
 | **Movimientos** | Libro de caja, Libro mayor, Ledger | pestaña y título |
 | **Ingreso / Gasto** | Egreso, Salida, Débito | «Egresos» desaparece de la UI |
-| **Resultado** | Flujo neto, Utilidad, Estado de resultados (título de pestaña: «Reportes»; el reporte se llama «Resultado del mes») | |
+| **Resultado** | Flujo neto, Utilidad, Estado de resultados (título de pestaña: «Reportes»; el reporte se llama «Resultado del año» (vista anual con el detalle mes a mes)) | |
 | **Por pagar** | CxP, Cuentas por pagar, Proveedores y cuentas por pagar | pestaña |
 | **Por cobrar** | CxC, Cartera (en texto al dueño) | solo enlace a `/finances` |
 | **Anular** | Cancelar, Eliminar, Borrar | los gastos y facturas **no se borran** |

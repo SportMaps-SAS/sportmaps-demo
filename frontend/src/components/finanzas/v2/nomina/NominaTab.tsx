@@ -18,7 +18,7 @@ import { cn, formatCurrency } from '@/lib/utils';
 import { useYearInput } from '@/lib/accounting/year';
 import { MoneyState } from '../MoneyState';
 import { TablaOTarjetas, type ColumnaDinero } from '../TablaOTarjetas';
-import { useDeshacerDinero } from '../useDeshacerDinero';
+import { DESHACER_MS } from '../useDeshacerDinero';
 import { BotonVerLiquidacion, EstadoLiquidacionBadge, LiquidacionTarjeta } from './LiquidacionTarjeta';
 import { EmpleadoSheet } from './EmpleadoSheet';
 import { PagarNominaSheet } from './PagarNominaSheet';
@@ -84,7 +84,6 @@ export function NominaTab() {
   const [selectedRun, setSelectedRun] = useState<string | null>(null);
   const d = useNomina(selectedRun);
   const { canManage, empleados, liquidaciones, items, configAnios } = d;
-  const { programar } = useDeshacerDinero();
 
   // Hoy en Bogotá, calculado al montar (no al cargar el módulo).
   const hoy = useMemo(() => todayColombia(), []);
@@ -103,14 +102,19 @@ export function NominaTab() {
   const mostrar = (id: string) => setOcultos((s) => { const n = new Set(s); n.delete(id); return n; });
   const inactivar = (e: Empleado) => {
     setOcultos((s) => new Set(s).add(e.id));
-    programar({
-      id: `inactivar-empleado-${e.id}`,
-      mensaje: `${e.full_name} inactivado. Dejará de entrar en las próximas nóminas.`,
-      run: () => d.inactivarEmpleado(e.id),
-      onDeshacer: () => mostrar(e.id),
-      onError: () => mostrar(e.id),
-      mensajeError: `No se pudo inactivar a ${e.full_name}.`,
-    });
+    d.inactivarEmpleado(e.id).then(
+      () => toast(`${e.full_name} inactivado. Dejará de entrar en las próximas nóminas.`, {
+        duration: DESHACER_MS,
+        action: {
+          label: 'Deshacer',
+          onClick: () => {
+            mostrar(e.id);
+            d.reactivarEmpleado(e.id).catch(() => { setOcultos((s) => new Set(s).add(e.id)); toast.error(`No se pudo reactivar a ${e.full_name}.`); });
+          },
+        },
+      }),
+      () => { mostrar(e.id); toast.error(`No se pudo inactivar a ${e.full_name}.`); },
+    );
   };
 
   const editarEmp = (e: Empleado) => setEmpSheet({ n: aperturas, empleado: e });

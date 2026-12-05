@@ -91,9 +91,15 @@ export function useNomina(runSeleccionada: string | null) {
     },
   });
 
-  /** Inactivar NO borra: cambia un estado. Se llama dentro de `useDeshacerDinero.programar` (8 s). */
+  /** Inactivar NO borra: cambia un estado. Se aplica de inmediato; «Deshacer» lo reactiva (así recargar no pierde la acción). */
   const inactivarEmpleado = async (id: string): Promise<void> => {
     const { error } = await supabase.from('payroll_employees').update({ active: false }).eq('id', id);
+    if (error) throw error;
+    void qc.invalidateQueries({ queryKey: dineroKeys.empleados(schoolId) });
+  };
+
+  const reactivarEmpleado = async (id: string): Promise<void> => {
+    const { error } = await supabase.from('payroll_employees').update({ active: true }).eq('id', id);
     if (error) throw error;
     void qc.invalidateQueries({ queryKey: dineroKeys.empleados(schoolId) });
   };
@@ -135,7 +141,7 @@ export function useNomina(runSeleccionada: string | null) {
     },
   });
 
-  return { schoolId, canManage, empleados, liquidaciones, items, configAnios, guardarEmpleado, inactivarEmpleado, calcular, pagar };
+  return { schoolId, canManage, empleados, liquidaciones, items, configAnios, guardarEmpleado, inactivarEmpleado, reactivarEmpleado, calcular, pagar };
 }
 
 export type UseNomina = ReturnType<typeof useNomina>;
