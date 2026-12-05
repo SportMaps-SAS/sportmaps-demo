@@ -129,13 +129,47 @@ export function telefonoDeTexto(v: string | null): string | null {
   return d.length >= 7 && d.length <= 20 ? d : null;
 }
 
-/** Texto de posición («Armador(a)», «Líbero», «L») → position_key del deporte, o null. */
+/** Palabra en femenino → masculino: «armadora» → armador, «opuesta» → opuesto. «punta» no cambia. */
+function aMasculino(w: string): string {
+  if (w.length < 4 || w === 'punta') return w;
+  if (/ora$/.test(w)) return w.slice(0, -1);
+  if (/a$/.test(w)) return `${w.slice(0, -1)}o`;
+  return w;
+}
+
+/**
+ * Otros nombres comunes de una posición → position_key. Solo se usan si el club tiene
+ * esa clave, así que no inventan posiciones de otro deporte.
+ */
+const SINONIMOS_POSICION: Record<string, string> = {
+  receptor: 'punta', 'punta receptor': 'punta', 'atacante punta': 'punta', 'atacante de punta': 'punta',
+  colocador: 'armador', levantador: 'armador', 'armador pasador': 'armador',
+  'central bloqueador': 'central', bloqueador: 'central', 'bloqueador central': 'central',
+  'atacante opuesto': 'opuesto', 'universal': 'opuesto',
+};
+
+/**
+ * Texto de posición → position_key del deporte, o null. Acepta la clave, el nombre del
+ * club o la sigla, en masculino o femenino («Armadora», «Opuesta», «Armador/a»,
+ * «Armador(a)»), y nombres comunes («Punta receptora», «Colocadora»).
+ */
 export function posicionDeTexto(v: string | null, posiciones: Posicion[]): string | null {
   if (!v) return null;
-  const t = norm(v.replace(/\([^)]*\)/g, ''));
+  const crudo = norm(v.replace(/\([^)]*\)/g, ''));
+  // «armador a» (venía de «Armador/a») → «armador».
+  const t = crudo.replace(/ (a|o|as|os)$/, '');
   if (!t) return null;
-  for (const p of posiciones) {
-    if (p.position_key === t.replace(/ /g, '_') || norm(p.nombre) === t || (p.sigla && norm(p.sigla) === t)) return p.position_key;
+  const masc = t.split(' ').map(aMasculino).join(' ');
+  const candidatos = [...new Set([t, masc])];
+  const coincide = (x: string) => posiciones.find((p) =>
+    p.position_key === x.replace(/ /g, '_') || norm(p.nombre) === x || (p.sigla && norm(p.sigla) === x));
+  for (const x of candidatos) {
+    const p = coincide(x);
+    if (p) return p.position_key;
+  }
+  for (const x of candidatos) {
+    const k = SINONIMOS_POSICION[x];
+    if (k && posiciones.some((p) => p.position_key === k)) return k;
   }
   return null;
 }
