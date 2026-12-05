@@ -105,6 +105,15 @@ vi.mock('../config/supabase', () => ({
     supabase: { from: (tabla: string) => builder(tabla) },
 }));
 
+// Cerrojo persistente entre procesos (lib/jobLock.ts, probado aparte): acá se
+// reemplaza por uno controlable. Por defecto lo concede; un test lo ocupa.
+let cerrojoOcupado = false;
+const conCerrojoFalso = vi.fn(async (_k: string, _o: unknown, fn: (c: { perdido: () => boolean }) => Promise<unknown>) =>
+    cerrojoOcupado
+        ? { ejecutado: false as const, motivo: 'ocupado' as const }
+        : { ejecutado: true as const, valor: await fn({ perdido: () => false }) });
+vi.mock('../lib/jobLock', () => ({ conCerrojo: (...a: Parameters<typeof conCerrojoFalso>) => conCerrojoFalso(...a) }));
+
 // El facturador del dueño y el adaptador del PAC se inyectan por test.
 let cfgFalso: any = null;
 let adaptadorFalso: any = null;
@@ -120,7 +129,7 @@ vi.mock('./invoicing', () => ({
 
 import {
     emitInvoiceForPayment, backfillInvoices, autoEmitPendingInvoices, pagosConEsperaVencida, registrarFalloTerminalEspera,
-    reconcilePendingInvoices, autoEmitPendingMarketplaceInvoices,
+    reconcilePendingInvoices, autoEmitPendingMarketplaceInvoices, autoEmitRezagoPorEscuela,
 } from './invoicing.service';
 
 // ─── Datos base ───────────────────────────────────────────────────────────────
@@ -1105,6 +1114,27 @@ describe('F: el draft nunca degrada un estado avanzado y el barrido no se solapa
         libera();
         expect((await primero).emitted).toBe(1);
         expect(adaptadorFalso.emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('si OTRO proceso tiene el cerrojo persistente, las tres pasadas se omiten sin leer ni emitir', async () => {
+        sembrarPago();
+        tablas.electronic_invoice_providers = [{ owner_type: 'school', owner_id: ESCUELA, enabled: true }];
+        adaptadorFalso = { provider: 'factus_v2', emit: vi.fn(async () => ACEPTADA) };
+        cerrojoOcupado = true;
+        try {
+            const pagos = await autoEmitPendingInvoices({ ahora: hace(-9000) });
+            const rezago = await autoEmitRezagoPorEscuela({ ahora: hace(-9000) });
+            const recon = await reconcilePendingInvoices();
+            expect(pagos.scanned).toBe(0);
+            expect(rezago.escuelas).toBe(0);
+            expect(recon.scanned).toBe(0);
+            expect(adaptadorFalso.emit).not.toHaveBeenCalled();
+            expect(conCerrojoFalso.mock.calls.map((c) => c[0])).toEqual([
+                'facturacion:barrido-pagos', 'facturacion:rezago', 'facturacion:reconciliar',
+            ]);
+        } finally {
+            cerrojoOcupado = false;
+        }
     });
 });
 
