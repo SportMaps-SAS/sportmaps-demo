@@ -548,6 +548,12 @@ const App = () => (
                           <BateriaConfigurarDesdeDocumentosPage />
                         </ProtectedRoute>
                       } />
+                      {/* Elegir la prueba dentro de una jornada (la lista de jornadas enlaza aquí). */}
+                      <Route path="pruebas/:jornadaId" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaCanchaPage />
+                        </ProtectedRoute>
+                      } />
                       <Route path="pruebas/:jornadaId/resumen" element={
                         <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
                           <BateriaRevisionJornadaPage />
