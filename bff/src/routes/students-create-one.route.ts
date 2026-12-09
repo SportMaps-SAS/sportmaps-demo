@@ -364,6 +364,33 @@ export function mapearErrorDuplicadoChildren(err: { code?: string; message?: str
   );
 }
 
+/**
+ * Crea el menor. Sin `allowDuplicate`: INSERT normal (el trigger de duplicados de
+ * la base protege). Con `allowDuplicate` (el equipo confirmó que son personas
+ * distintas): RPC que enciende la válvula SOLO para ese INSERT, exige que quien
+ * confirma administre la escuela y deja rastro en audit_logs. Devuelve el error
+ * crudo para que el llamador lo mapee (409 legible, 403 sin permiso…).
+ */
+export async function insertarMenor(p: {
+  schoolId: string;
+  row: Record<string, unknown>;
+  allowDuplicate: boolean;
+  actorId: string | null;
+}): Promise<{ child: { id: string } | null; childErr: { code?: string; message?: string; details?: string } | null }> {
+  if (p.allowDuplicate) {
+    const { data, error } = await supabase.rpc('crear_menor_confirmando_duplicado', {
+      p_school_id: p.schoolId,
+      p_menor: p.row,
+      p_actor: p.actorId,
+      p_motivo: 'Confirmado en el alta de menor: son personas distintas',
+    });
+    if (error) return { child: null, childErr: error };
+    return data ? { child: { id: String(data) }, childErr: null } : { child: null, childErr: null };
+  }
+  const ins = await supabase.from('children').insert(p.row).select('id').single();
+  return { child: ins.data ?? null, childErr: ins.error ?? null };
+}
+
 /** Mapea 'hermanos_desactualizado' (RPC create_enrollment_with_payments) a 409. */
 export function mapearErrorHermanosDesactualizado(msg: string): AltaError | null {
   if (!/hermanos_desactualizado/.test(msg)) return null;
@@ -877,33 +904,44 @@ router.post(
         }
 
         // 2. INSERT children
-        const { data: child, error: childErr } = await supabase
-          .from('children')
-          .insert({
-            full_name:         data.full_name,
-            doc_type:          data.doc_type,
-            doc_number:        data.doc_number || null,
-            date_of_birth:     data.date_of_birth     || null,
-            gender:            data.gender             || null,
-            grade:             data.grade              || null,
-            dorsal:            data.dorsal             || null,
-            medical_info:      data.medical_info       || JSON.stringify({ has_allergies: false }),
-            school_id:         schoolId,
-            branch_id:         data.branch_id          || null,
-            // Guardamos team_id en children solo como referencia rápida
-            // El enrollment es la fuente de verdad
-            team_id:           data.team_id            || null,
-            monthly_fee:       data.monthly_fee        || null,
-            parent_name_temp:  data.parent_name,
-            parent_email_temp: data.parent_email,
-            parent_phone_temp: data.parent_phone,
-            is_active:         true,
-            is_demo:           false,
-          })
-          .select('id')
-          .single();
+        const menorRow = {
+          full_name:         data.full_name,
+          doc_type:          data.doc_type,
+          doc_number:        data.doc_number || null,
+          date_of_birth:     data.date_of_birth     || null,
+          gender:            data.gender             || null,
+          grade:             data.grade              || null,
+          dorsal:            data.dorsal             || null,
+          medical_info:      data.medical_info       || JSON.stringify({ has_allergies: false }),
+          school_id:         schoolId,
+          branch_id:         data.branch_id          || null,
+          // Guardamos team_id en children solo como referencia rápida
+          // El enrollment es la fuente de verdad
+          team_id:           data.team_id            || null,
+          monthly_fee:       data.monthly_fee        || null,
+          parent_name_temp:  data.parent_name,
+          parent_email_temp: data.parent_email,
+          parent_phone_temp: data.parent_phone,
+          is_active:         true,
+          is_demo:           false,
+        };
+
+        // Con `allow_duplicate` el equipo ya confirmó que son personas distintas
+        // (mellizas, hermanos con datos repetidos): el trigger de la base seguiría
+        // bloqueando un INSERT directo, así que se crea por la RPC que enciende la
+        // válvula SOLO para ese INSERT, valida que quien confirma administre la
+        // escuela y deja el hecho en audit_logs. Sin confirmar, el INSERT normal.
+        const { child, childErr } = await insertarMenor({
+          schoolId: schoolId!, row: menorRow, allowDuplicate: data.allow_duplicate, actorId: req.user?.id ?? null,
+        });
 
         if (childErr || !child) {
+          if (/^sin_permiso/i.test(String(childErr?.message || ''))) {
+            return res.status(403).json({
+              error: 'Solo la administración de la escuela puede confirmar que son personas distintas. Pídele a un administrador que registre al menor.',
+              code: 'DUPLICADO_SIN_PERMISO',
+            });
+          }
           const dupErr = mapearErrorDuplicadoChildren(childErr);
           if (dupErr) throw dupErr;
           return res.status(500).json({ error: childErr?.message || 'Error al crear el menor.' });

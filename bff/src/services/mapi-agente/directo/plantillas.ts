@@ -291,11 +291,28 @@ export function plantillaClasesPrueba(d: any, canal: CanalDirecto): string {
 export function plantillaInformes(d: any, canal: CanalDirecto): string {
     const p = vineta(canal);
     const informes = (d?.informes ?? []) as any[];
+    const detalle = (r: any) => [
+        r.asistencia_del_mes ? `asistencia ${limpio(r.asistencia_del_mes, 12)}` : null,
+        Array.isArray(r.lo_que_mas_mejoro) && r.lo_que_mas_mejoro.length ? `mejoró: ${r.lo_que_mas_mejoro.slice(0, 2).map((x: unknown) => limpio(x, 60)).join(', ')}` : null,
+        Array.isArray(r.en_que_trabajar) && r.en_que_trabajar.length ? `a trabajar: ${r.en_que_trabajar.slice(0, 2).map((x: unknown) => limpio(x, 60)).join(', ')}` : null,
+    ].filter(Boolean).join(' · ');
     return unir([
         negrita(canal, `Informes mensuales de ${limpio(d?.nombre, 60)}`),
         informes.length ? null : limpio(d?.nota, 200) || 'Todavía no tiene informes mensuales.',
-        ...informes.map((r) => `${p} ${capital(limpio(r.mes, 30))}: ${limpio(r.estado, 30)}${dia(r.enviado) ? ` · enviado el ${dia(r.enviado)}` : ''}${dia(r.visto_por_la_familia) ? ` · visto por la familia el ${dia(r.visto_por_la_familia)}` : ''}`),
+        ...informes.map((r) => `${p} ${capital(limpio(r.mes, 30))}: ${limpio(r.estado, 30)}${dia(r.enviado) ? ` · enviado el ${dia(r.enviado)}` : ''}${dia(r.visto_por_la_familia) ? ` · visto por la familia el ${dia(r.visto_por_la_familia)}` : ''}${detalle(r) ? ` · ${detalle(r)}` : ''}`),
         pantalla(canal, 'Informe mensual'),
+    ]);
+}
+
+export function plantillaEvaluaciones(d: any, canal: CanalDirecto): string {
+    const p = vineta(canal);
+    const ms = (d?.metricas ?? []) as any[];
+    return unir([
+        negrita(canal, `Evaluaciones de ${limpio(d?.nombre, 60)}`),
+        ms.length ? `${n(d?.mediciones_total)} mediciones desde el ${dia(d?.desde) ?? ''}` : limpio(d?.nota, 200) || 'No tiene evaluaciones registradas en ese período.',
+        ...ms.slice(0, 12).map((m) => `${p} ${limpio(m.metrica, 50)}: ${limpio(m.ultima, 40)}${m.cambio ? ` · ${limpio(m.cambio, 20)} desde la primera` : ''} · ${limpio(m.tendencia, 30)}`),
+        ms.length > 12 || n(d?.otras_metricas) > 0 ? `Y ${Math.max(ms.length - 12, 0) + n(d?.otras_metricas)} métricas más.` : null,
+        pantalla(canal, limpio(d?.pantalla?.nombre, 60) || 'Ficha del deportista'),
     ]);
 }
 

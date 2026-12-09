@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 
 const bff = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const toastEstable = vi.hoisted(() => ({ toast: () => {} }));
@@ -7,7 +7,7 @@ vi.mock('@/lib/api/bffClient', () => ({ bffClient: bff }));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => toastEstable }));
 
 const bffClient = bff;
-import { PorClasificarCard, explicarErrorDeCreacion, diasEsperando, quienEnvio } from './PorClasificarCard';
+import { PorClasificarCard, explicarErrorDeCreacion, explicarErrorDeAplicar, diasEsperando, quienEnvio } from './PorClasificarCard';
 
 const fila = (o: Record<string, unknown> = {}) => ({
     id: 'f1', contacto: '573001234567', contacto_nombre: 'Isaac Zaidman', monto: 150000, referencia: 'M20540656',
@@ -79,5 +79,61 @@ describe('helpers', () => {
     it('cuenta los días de espera', () => {
         expect(diasEsperando('2026-11-15T12:00:00Z', Date.parse('2026-11-18T12:00:00Z'))).toBe(3);
         expect(diasEsperando('2026-11-18T12:00:00Z', Date.parse('2026-11-18T13:00:00Z'))).toBe(0);
+    });
+});
+
+describe('Aplicar a varios cobros', () => {
+    const cobros = [
+        { id: 'p1', concepto: 'Mensualidad 12/2026', monto: 165000, saldo: 165000, estado: 'pending', vence: null, dueno: 'child:a' },
+        { id: 'p2', concepto: 'Copa Navidad U17', monto: 85000, saldo: 85000, estado: 'pending', vence: null, dueno: 'child:a' },
+        { id: 'p3', concepto: 'Copa Navidad mixto', monto: 85000, saldo: 85000, estado: 'pending', vence: null, dueno: 'child:a' },
+        { id: 'p4', concepto: 'Mensualidad 12/2026 otra', monto: 100000, saldo: 100000, estado: 'pending', vence: null, dueno: 'child:b' },
+    ];
+    const abrir = async () => {
+        (bffClient.get as any).mockReset(); (bffClient.post as any).mockReset();
+        (bffClient.get as any).mockImplementation(async (url: string) =>
+            url.includes('cobros-abiertos') ? { resultados: cobros } : { filas: [fila({ monto: 335000 })], servicios: [] });
+        (bffClient.post as any).mockResolvedValue({});
+        render(<PorClasificarCard schoolId="s1" />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Aplicar a un cobro' }));
+        fireEvent.change(screen.getByLabelText('Buscar cobro'), { target: { value: 'shara' } });
+        await screen.findByLabelText(/Mensualidad 12\/2026 \$/);
+    };
+    const marcar = (re: RegExp) => fireEvent.click(screen.getAllByRole('checkbox').find((c) => re.test(c.getAttribute('aria-label') ?? ''))!);
+    const boton = () => screen.getByRole('button', { name: /Aplicar (a \d+ cobros|y dejar)/ }) as HTMLButtonElement;
+
+    it('suma lo marcado y solo deja aplicar cuando cuadra con el comprobante', async () => {
+        await abrir();
+        marcar(/^Mensualidad 12\/2026 \$/); marcar(/Copa Navidad U17/);
+        expect(screen.getByTestId('pc-marcados').textContent).toMatch(/faltan/);
+        expect(boton().disabled).toBe(true);
+        marcar(/Copa Navidad mixto/);
+        expect(screen.getByTestId('pc-marcados').textContent).toMatch(/cuadra/);
+        expect(boton().disabled).toBe(false);
+        fireEvent.click(boton());
+        await waitFor(() => expect(bffClient.post).toHaveBeenCalled());
+        const [url, body] = (bffClient.post as any).mock.calls[0];
+        expect(url).toContain('/aplicar');
+        expect(body).toEqual({ payment_ids: ['p1', 'p2', 'p3'] });
+    });
+
+    it('no deja mezclar cobros de personas distintas', async () => {
+        await abrir();
+        marcar(/^Mensualidad 12\/2026 \$/); marcar(/otra/);
+        expect(screen.getByTestId('pc-marcados').textContent).toMatch(/personas distintas/);
+        expect(boton().disabled).toBe(true);
+    });
+
+    it('con un solo cobro manda payment_id como siempre', async () => {
+        await abrir();
+        marcar(/Copa Navidad U17/);
+        fireEvent.click(boton());
+        await waitFor(() => expect(bffClient.post).toHaveBeenCalled());
+        expect((bffClient.post as any).mock.calls[0][1]).toEqual({ payment_id: 'p2' });
+    });
+
+    it('explica la suma que no cuadra con los números', () => {
+        expect(explicarErrorDeAplicar({ error: 'suma_no_cuadra', suma: 250000, monto: 335000, diferencia: 85000 })).toMatch(/faltan.*85\.000/);
+        expect(explicarErrorDeAplicar({ error: 'varios_duenos' })).toMatch(/misma persona/);
     });
 });

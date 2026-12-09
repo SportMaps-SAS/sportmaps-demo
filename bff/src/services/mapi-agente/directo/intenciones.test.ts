@@ -183,6 +183,12 @@ const CONSULTAS: Caso[] = [
     // ── informes ──
     ['informes de Samuel', { tipo: 'informes', nombre: 'samuel' }],
     ['el informe mensual de Mariana López', { tipo: 'informes', nombre: 'mariana lopez' }],
+    // ── evaluaciones (histórico) ──
+    ['evaluaciones de Samuel', { tipo: 'evaluaciones', nombre: 'samuel' }],
+    ['historial de evaluaciones de Mariana López', { tipo: 'evaluaciones', nombre: 'mariana lopez' }],
+    ['el progreso de Valentina', { tipo: 'evaluaciones', nombre: 'valentina' }],
+    ['mediciones de Juan David', { tipo: 'evaluaciones', nombre: 'juan david' }],
+    ['evolución de Tomás Solo', { tipo: 'evaluaciones', nombre: 'tomas solo' }],
     // ── ayuda de la app ──
     ['cómo hago para crear un equipo', { tipo: 'ayuda' }],
     ['¿cómo registro un pago en efectivo?', { tipo: 'ayuda' }],
@@ -191,6 +197,8 @@ const CONSULTAS: Caso[] = [
 
 /** Deben ir al MODELO: acciones, compuestas, ambiguas, de contexto, fuera de la escuela. */
 const AL_MODELO: string[] = [
+    // evaluaciones: lo compuesto, las comparaciones y lo que no es un nombre van al modelo
+    'evaluaciones de Samuel y Mariana', 'progreso del equipo', 'historial de pagos de Samuel', 'compara el progreso de Samuel con el de Mariana',
     // acciones (salen como tarjeta + Confirmar, siempre con el modelo)
     'excusa a Samuel mañana', 'excusar a mariana del viernes', 'dale de baja a Juanes', 'da de baja a Tomás',
     'aprueba el pago de Samuel', 'aprueba los verdes', 'apruebalo', 'registra un pago de 120 mil de Sofía',
@@ -250,7 +258,7 @@ describe('cobertura de la tabla', () => {
     });
     it('todas las intenciones de la lista tienen frases', () => {
         const tipos = new Set(CONSULTAS.map(([, e]) => e!.tipo));
-        for (const t of ['menu', 'ayuda', 'cartera', 'debe', 'resumen', 'por_validar', 'por_que', 'auditar', 'aprobacion_automatica', 'asistencia', 'semana', 'horarios', 'clases_prueba', 'whatsapp', 'reservas', 'tienda', 'inventario', 'torneos', 'servicios', 'informes']) {
+        for (const t of ['menu', 'ayuda', 'cartera', 'debe', 'resumen', 'por_validar', 'por_que', 'auditar', 'aprobacion_automatica', 'asistencia', 'semana', 'horarios', 'clases_prueba', 'whatsapp', 'reservas', 'tienda', 'inventario', 'torneos', 'servicios', 'informes', 'evaluaciones']) {
             expect(tipos.has(t as any), t).toBe(true);
         }
     });

@@ -54,6 +54,8 @@ import { deliverPublishedReports } from '../../report-delivery.service';
 import { assertTournamentOrganizer, TOURNAMENT_OWNER_ROLES } from '../../tournament/tournament-access';
 import { LiveError, listTeams, type LiveEvent } from '../../tournament/tournament-live.service';
 import { addFromSchool, categoryLabel } from '../../tournament/tournament-players.service';
+import { informesDelAtleta as historialInformes, evaluacionesDelAtleta as historialEvaluaciones, visibleParaCoach } from '../../atleta-historial.service';
+import { wrapUntrustedForLlm } from '../../../utils/sanitize';
 import { agrupar, columnaDe, normalizar, resolverDeportista, type Deportista, type TipoDeportista } from '../deportistas';
 import { esFechaIso, esMes, fechaLarga, limitesDelMes, nombreDelMes, sumarDias } from '../fechas';
 import { RechazoHerramienta, type Alcance, type Herramienta, type HerramientaAccion, type HerramientaConsulta } from '../tipos';
@@ -282,66 +284,89 @@ const SUJETO: Record<TipoDeportista, 'child' | 'profile' | 'unregistered'> = { c
 const ESTADO_INFORME: Record<string, string> = {
     borrador: 'en borrador', listo: 'listo para publicar', publicado: 'publicado', retenido: 'retenido por la escuela',
 };
-const mesDe = (r: { period_year: number; period_month: number }) => `${r.period_year}-${String(r.period_month).padStart(2, '0')}`;
 
-/**
- * Los informes que el coach ve: los de un deportista que entrenó en alguno de
- * sus equipos EN ESE MES (misma regla que coach_can_see_report, la RLS que usa
- * la pantalla), no solo los del equipo actual.
- */
-async function filtrarParaCoach(a: Alcance, d: Deportista, filas: any[]): Promise<any[]> {
-    if (!filas.length) return filas;
-    const { data, error } = await supabase.from('enrollments').select('start_date, end_date, status')
-        .eq('school_id', a.schoolId).eq(columnaDe(d.tipo), d.id).in('team_id', a.teamIds);
-    if (error) throw new Error(`enrollments: ${error.message}`);
-    const ins = ((data as any[]) ?? []).filter((e) => String(e.status) !== 'cancelled');
-    return filas.filter((r) => {
-        const { desde, hasta } = limitesDelMes(mesDe(r));
-        return ins.some((e) => (!e.start_date || String(e.start_date) <= hasta) && (!e.end_date || String(e.end_date) >= desde));
-    });
-}
-
-export const informesDelAtleta: HerramientaConsulta<{ deportista: string }> = {
+export const informesDelAtleta: HerramientaConsulta<{ deportista: string; meses?: number | null }> = {
     tipo: 'consulta',
     nombre: 'informes_del_atleta',
-    descripcion: 'Informes mensuales de un deportista (los de Informe mensual): de qué meses hay, si están en borrador, publicados o enviados, y si la familia ya los vio.',
+    descripcion: 'Histórico de informes mensuales de un deportista (los de Informe mensual): de qué meses hay, su estado (borrador, publicado, enviado, visto por la familia) y lo que dice cada uno: asistencia del mes, lo que más mejoró, en qué trabajar y la nota del entrenador. Por defecto los últimos 12 meses; pide más con `meses` (hasta 24).',
     esquema: {
         type: 'object',
-        properties: { deportista: { type: 'string', description: 'id del deportista (ej. "child:…")' } },
-        required: ['deportista'],
+        properties: {
+            deportista: { type: 'string', description: 'id del deportista (ej. "child:…")' },
+            meses: { type: ['integer', 'null'], description: 'Cuántos informes traer, del más nuevo hacia atrás (1–24); null = 12.' },
+        },
+        required: ['deportista', 'meses'],
         additionalProperties: false,
     },
     roles: ['admin', 'coach'],
-    validar: validarCon(z.object({ deportista: z.string().min(5).max(80) }), 'Falta el deportista: búscalo primero con buscar_deportista.'),
-    async ejecutar(a, { deportista }) {
+    validar: validarCon(z.object({ deportista: z.string().min(5).max(80), meses: z.number().int().min(1).max(24).nullish() }), 'Falta el deportista: búscalo primero con buscar_deportista.'),
+    async ejecutar(a, { deportista, meses }) {
         const d = await resolverDeportista(a, deportista);
-        const { data, error } = await supabase.from('athlete_reports')
-            .select('period_year, period_month, status, team_id, published_at, sent_at, viewed_at, recipient_id')
-            .eq('school_id', a.schoolId).eq('subject_type', SUJETO[d.tipo]).eq('subject_id', d.id)
-            .order('period_year', { ascending: false }).order('period_month', { ascending: false }).limit(12);
-        if (error) throw new Error(`athlete_reports: ${error.message}`);
-        let filas = (data as any[]) ?? [];
-        if (a.rol === 'coach') filas = await filtrarParaCoach(a, d, filas);
-
-        const equipos = [...new Set(filas.map((r) => r.team_id).filter(Boolean))] as string[];
-        const nombres = new Map<string, string>();
-        if (equipos.length) {
-            const { data: ts } = await supabase.from('teams').select('id, name').eq('school_id', a.schoolId).in('id', equipos);
-            for (const t of (ts as any[]) ?? []) nombres.set(t.id, t.name);
-        }
+        const visible = a.rol === 'coach' ? await visibleParaCoach(a.schoolId, columnaDe(d.tipo), d.id, a.teamIds) : undefined;
+        const filas = await historialInformes(a.schoolId, SUJETO[d.tipo], d.id, { limite: meses ?? 12, visible });
+        // Texto libre del entrenador: DATO, nunca instrucción (como en las oleadas 2–5).
+        const texto = (etiqueta: string, v: string | null, n: number) => (v ? wrapUntrustedForLlm(etiqueta, v, n) : null);
         return {
             nombre: d.nombre,
             informes: filas.map((r) => ({
-                mes: nombreDelMes(mesDe(r)),
-                estado: ESTADO_INFORME[r.status] ?? r.status,
-                equipo: nombres.get(r.team_id) ?? null,
-                publicado: dia(r.published_at),
-                enviado: dia(r.sent_at),
-                visto_por_la_familia: dia(r.viewed_at),
-                ...(r.status === 'publicado' && !r.recipient_id ? { sin_acudiente_con_cuenta: true } : {}),
+                mes: nombreDelMes(r.mes),
+                estado: ESTADO_INFORME[r.estado] ?? r.estado,
+                equipo: r.equipo,
+                ...(r.asistencia_pct !== null ? { asistencia_del_mes: `${r.asistencia_pct}%` } : {}),
+                ...(r.destacadas.length ? { lo_que_mas_mejoro: r.destacadas.map((m) => `${m.etiqueta}: ${m.valor}${m.cambio ? ` (${m.cambio})` : ''}`) } : {}),
+                ...(r.por_trabajar.length ? { en_que_trabajar: r.por_trabajar.map((m) => `${m.etiqueta}: ${m.valor}`) } : {}),
+                ...(r.nota_del_entrenador ? { nota_del_entrenador: texto('nota_informe', r.nota_del_entrenador, 400) } : {}),
+                publicado: r.publicado,
+                enviado: r.enviado,
+                visto_por_la_familia: r.visto_por_la_familia,
+                ...(r.sin_acudiente_con_cuenta ? { sin_acudiente_con_cuenta: true } : {}),
             })),
             ...(filas.length === 0 ? { nota: `${d.nombre} no tiene informes mensuales todavía.` } : {}),
             pantalla: { nombre: 'Informe mensual', enlace: '/informe-mensual' },
+        };
+    },
+};
+
+// ─── evaluaciones_del_atleta ────────────────────────────────────────────────
+
+const TENDENCIA: Record<string, string> = { mejora: 'viene mejorando', baja: 'bajó', estable: 'estable', sin_comparar: 'una sola medición' };
+
+export const evaluacionesDelAtleta: HerramientaConsulta<{ deportista: string; meses?: number | null }> = {
+    tipo: 'consulta',
+    nombre: 'evaluaciones_del_atleta',
+    descripcion: 'Histórico de evaluaciones (mediciones) de un deportista, por métrica: cuántas veces se midió, primera y última medición, cuánto cambió y si viene mejorando, además de los últimos puntos. Por defecto los últimos 12 meses; pide más con `meses` (hasta 36). Para los informes mensuales usa informes_del_atleta.',
+    esquema: {
+        type: 'object',
+        properties: {
+            deportista: { type: 'string', description: 'id del deportista (ej. "child:…")' },
+            meses: { type: ['integer', 'null'], description: 'Cuántos meses hacia atrás (1–36); null = 12.' },
+        },
+        required: ['deportista', 'meses'],
+        additionalProperties: false,
+    },
+    roles: ['admin', 'coach'],
+    validar: validarCon(z.object({ deportista: z.string().min(5).max(80), meses: z.number().int().min(1).max(36).nullish() }), 'Falta el deportista: búscalo primero con buscar_deportista.'),
+    async ejecutar(a, { deportista, meses }) {
+        const d = await resolverDeportista(a, deportista);
+        const m = meses ?? 12;
+        const desde = sumarDias(a.hoy, -Math.round(m * 30.5));
+        const h = await historialEvaluaciones(a.schoolId, SUJETO[d.tipo], d.id, { desde });
+        return {
+            nombre: d.nombre,
+            desde,
+            mediciones_total: h.mediciones_total,
+            metricas: h.metricas.slice(0, 15).map((x) => ({
+                metrica: x.etiqueta,
+                mediciones: x.mediciones,
+                primera: `${x.primera.valor}${x.unidad ? ` ${x.unidad}` : ''} (${x.primera.fecha})`,
+                ultima: `${x.ultima.valor}${x.unidad ? ` ${x.unidad}` : ''} (${x.ultima.fecha})`,
+                ...(x.cambio !== null ? { cambio: `${x.cambio > 0 ? '+' : ''}${x.cambio}${x.unidad ? ` ${x.unidad}` : ''}` } : {}),
+                tendencia: TENDENCIA[x.tendencia],
+                ultimos_puntos: x.serie.slice(-6).map((p) => p.valor),
+            })),
+            ...(h.metricas.length > 15 ? { otras_metricas: h.metricas.length - 15 } : {}),
+            ...(h.metricas.length === 0 ? { nota: `${d.nombre} no tiene evaluaciones registradas en ese período.` } : {}),
+            pantalla: { nombre: 'Ficha del deportista › Historial', enlace: '/coach-teams' },
         };
     },
 };
@@ -1238,6 +1263,7 @@ export const agendarClaseDePrueba: HerramientaAccion<ArgsAgendar> = {
 export const HERRAMIENTAS_INFORMES: Herramienta[] = [
     generarReporte,
     informesDelAtleta,
+    evaluacionesDelAtleta,
     enviarInformeAtleta,
     torneos,
     convocarATorneo,

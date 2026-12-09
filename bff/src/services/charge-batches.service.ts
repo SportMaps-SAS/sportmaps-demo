@@ -110,6 +110,9 @@ export function traducirErrorRpc(err: ErrorRpc, contexto: 'preview' | 'create' |
     if (!codigo && (err.code === '23514' || err.code === '22023' || err.code === '22P02')) codigo = 'VALIDACION';
     if (codigo && SINONIMOS[codigo]) codigo = SINONIMOS[codigo];
     if (!codigo) {
+        // Sin esto el error real de la base se pierde y «ERROR_INTERNO» no se puede diagnosticar
+        // (Monster, 2026-12-08: el modal falló una vez y a los minutos pasó el mismo registro).
+        console.error('[charge-batches] error de RPC sin código conocido', { contexto, code: err.code, message: err.message, details: err.details, hint: err.hint });
         return new CobrosError(500, 'ERROR_INTERNO', 'No se pudo completar la operación. Intenta de nuevo; si sigue fallando, avísanos.');
     }
     const def = ERRORES_RPC[codigo];
