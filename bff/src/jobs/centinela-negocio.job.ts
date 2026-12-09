@@ -7,7 +7,8 @@
  *  2. solicitudes de unión pendientes hace más de 2 días.
  *  3. comprobantes por clasificar con más de 3 días.
  *  4. pagos «awaiting_approval» con más de 7 días.
- *  5. (solo los lunes) escuelas cuyo uso baja: asistencia de los últimos 30 días vs los 30 anteriores,
+ *  5. comprobantes por validar SIN lectura automática (proveedores caídos); la relectura los recoge sola.
+ *  6. (solo los lunes) escuelas cuyo uso baja: asistencia de los últimos 30 días vs los 30 anteriores,
  *     o sin asistencia hace más de 14 días habiendo tenido volumen.
  *
  * Solo manda si hay algo que reportar. Idempotente entre los 3 BFF: reserva por día en email_sends
@@ -108,6 +109,7 @@ export interface DepsCentinela {
     solicitudesUnion(antesDeIso: string): Promise<Array<{ school_id: string; created_at: string }>>;
     porClasificar(antesDeIso: string): Promise<Array<{ school_id: string; created_at: string }>>;
     pagosPorValidar(antesDeIso: string): Promise<Array<{ school_id: string; created_at: string }>>;
+    sinLectura(): Promise<Array<{ school_id: string; created_at: string }>>;
     asistencia90d(desdeIso: string): Promise<Array<{ school_id: string; created_at: string }>>;
     nombresDeEscuelas(ids: string[]): Promise<Map<string, string>>;
     enviar(p: { clave: string; asunto: string; html: string; texto: string[] }): Promise<'enviado' | 'duplicado' | 'fallo'>;
@@ -135,6 +137,10 @@ const DEPS: DepsCentinela = {
     pagosPorValidar: (antes) => leer(
         supabase.from('payments').select('school_id, created_at')
             .eq('status', 'awaiting_approval').lte('created_at', antes).limit(LIMITE), 'pagos por validar'),
+    sinLectura: () => leer(
+        supabase.from('payments').select('school_id, created_at')
+            .eq('status', 'awaiting_approval').eq('receipt_verdict', 'amarillo')
+            .contains('receipt_verdict_reasons', [{ code: 'LECTURA_FALLIDA' }]).limit(LIMITE), 'comprobantes sin lectura'),
     async asistencia90d(desdeIso) {
         // Una vez por semana; páginas de 1000 (tope de PostgREST) y tope duro para no quemar IO.
         const out: Array<{ school_id: string; created_at: string }> = [];
@@ -187,19 +193,20 @@ export async function runCentinelaNegocio(
     const d = { ...DEPS, ...(opts.deps ?? {}) };
     const iso = (dias: number) => new Date(ahora - dias * DIA_MS).toISOString();
 
-    const [errores, union0, clasif0, validar0] = await Promise.all([
+    const [errores, union0, clasif0, validar0, sinLec0] = await Promise.all([
         d.erroresDeProveedor(iso(1)),
         d.solicitudesUnion(iso(UMBRAL_UNION_DIAS)),
         d.porClasificar(iso(UMBRAL_POR_CLASIFICAR_DIAS)),
         d.pagosPorValidar(iso(UMBRAL_POR_VALIDAR_DIAS)),
+        d.sinLectura(),
     ]);
 
     const usoBruto = esLunesColombia(ahora) ? evaluarUsoEscuelas(await d.asistencia90d(iso(90)), ahora) : [];
 
-    const ids = [...new Set([...union0, ...clasif0, ...validar0].map((f) => f.school_id).concat(usoBruto.map((u) => u.schoolId)))];
+    const ids = [...new Set([...union0, ...clasif0, ...validar0, ...sinLec0].map((f) => f.school_id).concat(usoBruto.map((u) => u.schoolId)))];
     const nombres = ids.length ? await d.nombresDeEscuelas(ids) : new Map<string, string>();
     const reales = <T extends { school_id: string }>(l: T[]) => l.filter((f) => nombres.has(f.school_id));
-    const union = reales(union0), clasif = reales(clasif0), validar = reales(validar0);
+    const union = reales(union0), clasif = reales(clasif0), validar = reales(validar0), sinLec = reales(sinLec0);
     const uso = usoBruto.filter((u) => nombres.has(u.schoolId));
 
     const hallazgos: Hallazgo[] = [];
@@ -214,6 +221,7 @@ export async function runCentinelaNegocio(
     if (clasif.length) hallazgos.push({ regla: 'por_clasificar', titulo: `Comprobantes por clasificar (más de ${UMBRAL_POR_CLASIFICAR_DIAS} días)`, detalle: resumirPorEscuela(clasif, nombres, ahora) });
     if (validar.length) hallazgos.push({ regla: 'por_validar', titulo: `Pagos por validar (más de ${UMBRAL_POR_VALIDAR_DIAS} días)`, detalle: resumirPorEscuela(validar, nombres, ahora) });
 
+    if (sinLec.length) hallazgos.push({ regla: 'sin_lectura', titulo: 'Comprobantes por validar sin lectura automática (se releen solos cuando el lector responda)', detalle: resumirPorEscuela(sinLec, nombres, ahora) });
     if (uso.length) hallazgos.push({ regla: 'uso', titulo: 'Escuelas cuyo uso baja (asistencia)', detalle: uso.map((u) => `${nombres.get(u.schoolId) ?? u.schoolId.slice(0, 8)}: ${u.motivo}`) });
 
     if (hallazgos.length === 0) return { hallazgos: 0, resultado: 'nada' };
