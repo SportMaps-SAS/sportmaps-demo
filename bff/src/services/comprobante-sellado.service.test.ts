@@ -49,6 +49,11 @@ vi.mock('../config/supabase', () => ({
 }));
 
 const lecturaMock = vi.fn();
+const plantillaMock = vi.fn();
+vi.mock('./comprobante-plantillas.service', () => ({
+    leerComprobantePorPlantilla: (...a: any[]) => plantillaMock(...a),
+}));
+
 vi.mock('./ocr.service', () => ({
     extractReceiptWithFallback: (...a: any[]) => lecturaMock(...a),
     listConfiguredProviders: () => ['gemini', 'claude'],
@@ -88,6 +93,7 @@ beforeEach(() => {
     archivo = { bytes: BYTES, error: null };
     rpcRespuesta = { data: { ok: true }, error: null };
     lecturaMock.mockReset().mockResolvedValue({ provider: 'gemini', result: OCR });
+    plantillaMock.mockReset().mockResolvedValue(null);
     _reiniciarSellado();
     deps = {
         estamparComprobante: vi.fn(async () => ({ ok: true, veredicto: { verdict: 'verde', reasons: [], referenceNorm: 'M00944183' }, actualizado: true })),
@@ -280,6 +286,45 @@ describe('lectura y veredicto del servidor', () => {
         expect(llamadas).toContainEqual({ tabla: 'payments', op: 'eq', args: ['receipt_url', `${FAMILIA}/1700000000_abc.png`] });
         expect(deps.estamparComprobante).not.toHaveBeenCalled();
         expect(deps.evaluatePaymentReceipt).not.toHaveBeenCalled();
+    });
+
+    it('respaldo por plantilla: sin IA pero con monto leído → amarillo con la pista del monto, SIN evaluar ni aprobar', async () => {
+        conCobro(cobro());
+        lecturaMock.mockResolvedValue(null);
+        plantillaMock.mockResolvedValue({ bank: 'Nequi', amount: 142500, reference: null, rawText: 'x' });
+        respuestas['payments:update'] = [{ data: [{ id: PAGO }], error: null }];
+        const r = await sellar(FAMILIA);
+        expect(r).toEqual({ ok: true, verdict: 'amarillo', action: 'none', motivo: 'lectura_fallida' });
+        const upd = llamadas.find((l) => l.tabla === 'payments' && l.op === 'update')!.args[0];
+        expect(upd).toMatchObject({
+            receipt_verdict: 'amarillo', ocr_amount: 142500, ocr_bank: 'Nequi', ocr_provider: 'plantillas',
+            ocr_reference: null, ocr_destination: null, ocr_date: null, receipt_reference_norm: null,
+            receipt_image_sha256: SHA_REAL,
+        });
+        // Mismo motivo y etapa que la lectura fallida: el job de relectura lo recoge y lo sobrescribe con la IA.
+        expect(upd.receipt_verdict_reasons[0]).toMatchObject({
+            code: MOTIVO_LECTURA_FALLIDA, level: 'amarillo', detail: { etapa: 'ocr', parcial: 'plantillas', monto_leido: 142500 },
+        });
+        expect(deps.estamparComprobante).not.toHaveBeenCalled();
+        expect(deps.evaluatePaymentReceipt).not.toHaveBeenCalled();
+        expect(rpcs).toEqual([]);
+    });
+
+    it('respaldo por plantilla sin lectura (apagado o no pudo) → lectura fallida de siempre', async () => {
+        conCobro(cobro());
+        lecturaMock.mockResolvedValue(null);
+        plantillaMock.mockResolvedValue(null);
+        respuestas['payments:update'] = [{ data: [{ id: PAGO }], error: null }];
+        await sellar(FAMILIA);
+        const upd = llamadas.find((l) => l.tabla === 'payments' && l.op === 'update')!.args[0];
+        expect(upd).toMatchObject({ ocr_amount: null, ocr_provider: null });
+        expect(upd.receipt_verdict_reasons[0].detail).toEqual({ etapa: 'ocr' });
+    });
+
+    it('con la IA funcionando el respaldo ni se consulta', async () => {
+        conCobro(cobro());
+        await sellar(FAMILIA);
+        expect(plantillaMock).not.toHaveBeenCalled();
     });
 
     it('archivo que no se puede descargar → lectura fallida (etapa descarga)', async () => {
