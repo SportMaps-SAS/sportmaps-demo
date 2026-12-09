@@ -32,6 +32,7 @@ import { runWhatsAppPaymentOutcome } from './whatsapp-payment-outcome.job';
 import { runReceiptReviewAlerts } from './receipt-review-alerts.job';
 import { runPagosPorValidar, pagosPorValidarActivo, type Tramo as TramoPagosPorValidar } from './pagos-por-validar.job';
 import { runResumenCuentas, resumenCuentasActivo } from './resumen-cuentas.job';
+import { runReleerLecturas, releerLecturasActivo } from './releer-lecturas-fallidas.job';
 import { runCentinelaNegocio, centinelaNegocioActivo } from './centinela-negocio.job';
 import { runSolicitudesUnionAvisos, solicitudesUnionAvisosActivo } from './solicitudes-union-avisos.job';
 import { runAcuerdosRecordatorios, correrMantenimientoAcuerdos } from './acuerdos-de-pago-recordatorios.job';
@@ -780,6 +781,22 @@ export function initMaintenanceJobs() {
     console.log(solicitudesUnionAvisosActivo()
         ? '[CRON] Avisos de solicitudes de unión registrados (cada 10 min).'
         : '[CRON] Avisos de solicitudes de unión APAGADOS en este servidor (solo NODE_ENV=production; o DISABLE_SOLICITUDES_UNION_AVISOS=true).');
+
+    // ────────────────────────────────────────────────────────────────────────
+    // Relectura de comprobantes sin lectura automática (proveedores de IA caídos o sin saldo):
+    // cada 10 min toma los más viejos y los vuelve a sellar; si el lector sigue caído, se detiene
+    // tras el primer intento. Solo producción; kill-switch DISABLE_RELEER_LECTURAS=true.
+    // ────────────────────────────────────────────────────────────────────────
+    cron.schedule('*/10 * * * *', async () => {
+        if (!releerLecturasActivo()) return;
+        try {
+            const r = await runReleerLecturas();
+            if (r.leidas > 0) console.log(`[CRON] Relectura de comprobantes: ${r.leidas}/${r.intentadas} leído(s).`);
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en la relectura de comprobantes:', err?.message || err);
+        }
+    });
 
     // ────────────────────────────────────────────────────────────────────────
     // Centinela de negocio: un correo al día (08:00 COT) a contacto@sportmaps.co con lo atascado

@@ -382,7 +382,7 @@ async function escribirLecturaFallida(
         check: 0,
         code: MOTIVO_LECTURA_FALLIDA,
         level: 'amarillo' as const,
-        message: 'El servidor no pudo leer el comprobante guardado: revísalo a mano con la foto.',
+        message: 'El servidor no pudo leer el comprobante guardado: revísalo a mano con la foto. Se vuelve a leer solo cuando el lector responda.',
         detail: { etapa },
     };
     const { data, error } = await supabase.from('payments').update({

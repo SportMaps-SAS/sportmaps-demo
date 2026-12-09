@@ -13,6 +13,7 @@ const hace = (d: number) => new Date(AHORA - d * 86400_000).toISOString();
 const vacio = async () => [] as any[];
 const base = {
     asistencia90d: vacio,
+    sinLectura: vacio,
     erroresDeProveedor: vacio, solicitudesUnion: vacio, porClasificar: vacio, pagosPorValidar: vacio,
     nombresDeEscuelas: async () => new Map([['s1', 'Monster']]),
 };
@@ -67,5 +68,12 @@ describe('centinela de negocio', () => {
             pagosPorValidar: async () => [{ school_id: 'demo', created_at: hace(160) }] } });
         expect(r).toEqual({ hallazgos: 0, resultado: 'nada' });
         expect(enviar).not.toHaveBeenCalled();
+    });
+    it('avisa los comprobantes sin lectura automática', async () => {
+        const enviar = vi.fn().mockResolvedValue('enviado');
+        const r = await runCentinelaNegocio({ ahora: AHORA, deps: { ...base, enviar,
+            sinLectura: async () => [{ school_id: 's1', created_at: hace(1) }] } });
+        expect(r.hallazgos).toBe(1);
+        expect(enviar.mock.calls[0][0].html).toContain('sin lectura automática');
     });
 });
