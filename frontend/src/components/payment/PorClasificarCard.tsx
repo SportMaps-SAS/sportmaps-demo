@@ -54,7 +54,7 @@ export interface ServicioDelCatalogo {
     opciones: { clave: string; etiqueta: string; precio: number }[];
 }
 interface Dueno { tipo: 'child' | 'unregistered' | 'lead' | 'user'; id: string; nombre: string; detalle: string }
-interface CobroAbierto { id: string; concepto: string; monto: number; estado: string; vence: string | null }
+interface CobroAbierto { id: string; concepto: string; monto: number; estado: string; vence: string | null; /** Lo que falta por pagar. */ saldo?: number; /** «child:<id>» etc.: de quién es el cobro. */ dueno?: string | null }
 
 export const ETIQUETA_DE: Record<string, string> = {
     abono_de_cobro: 'Posible abono', saldo_de_cobro: 'Posible saldo', servicio_nuevo: 'Servicio nuevo',
@@ -103,6 +103,26 @@ export function explicarErrorDeCreacion(e: { error?: string; precio?: number | n
         case 'referencia_ya_usada': return 'Esa referencia de banco ya está en otro pago: este comprobante es un repetido.';
         case 'sin_lectura': return 'El comprobante no tiene lectura guardada: regístralo a mano en Pagos.';
         default: return 'No se pudo crear el cobro.';
+    }
+}
+
+/** Errores de «Aplicar a un cobro» (uno o varios cobros). */
+export function explicarErrorDeAplicar(e: { error?: string; suma?: number; monto?: number; diferencia?: number }): string {
+    switch (e.error) {
+        case 'suma_no_cuadra': {
+            const dif = Number(e.diferencia ?? 0);
+            return `Los cobros marcados suman ${cop(Number(e.suma ?? 0))} y el comprobante es de ${cop(Number(e.monto ?? 0))}`
+                + (dif > 0 ? ` (faltan ${cop(dif)}: marca el cobro que falta o créalo primero).` : ` (sobran ${cop(-dif)}: quita algún cobro).`);
+        }
+        case 'varios_duenos': return 'Los cobros tienen que ser de la misma persona: un comprobante no se reparte entre familias.';
+        case 'cobro_con_comprobante': return 'Uno de los cobros ya tiene un comprobante. Aplícalo uno por uno o resuelve ese primero.';
+        case 'cobro_no_abierto': return 'Uno de los cobros ya no está abierto (se pagó, se anuló o está en revisión). Vuelve a buscar.';
+        case 'cobro_cambio': return 'Un cobro cambió mientras se aplicaba. El comprobante sigue en Por clasificar: reintenta.';
+        case 'cubrir_incompleto': return 'El comprobante quedó en el cobro más antiguo pero no en todos. Revisa Pagos antes de reintentar.';
+        case 'referencia_ya_usada': return 'Esa referencia de banco ya está en otro pago: este comprobante es un repetido.';
+        case 'sin_lectura': return 'El comprobante no tiene lectura guardada: aplícalo a mano en Pagos.';
+        case 'ya_cerrada': return 'Este comprobante ya se cerró.';
+        default: return 'No se pudo aplicar. Intenta de nuevo.';
     }
 }
 
@@ -371,7 +391,8 @@ function AplicarDialog({ schoolId, fila, onClose, onListo }: {
 }) {
     const [q, setQ] = useState('');
     const [resultados, setResultados] = useState<CobroAbierto[]>([]);
-    const [elegido, setElegido] = useState<CobroAbierto | null>(null);
+    // Varios cobros: un comprobante largo puede pagar la mensualidad + otros cobros de la misma persona.
+    const [elegidos, setElegidos] = useState<CobroAbierto[]>([]);
     const [enviando, setEnviando] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const temporizador = useRef<ReturnType<typeof setTimeout>>();
@@ -389,14 +410,27 @@ function AplicarDialog({ schoolId, fila, onClose, onListo }: {
         return () => clearTimeout(temporizador.current);
     }, [q, schoolId]);
 
+    const monto = Number(fila.monto);
+    const saldoDe = (c: CobroAbierto) => c.saldo ?? c.monto;
+    const suma = elegidos.reduce((s, c) => s + saldoDe(c), 0);
+    const diferencia = monto - suma;
+    const estaElegido = (c: CobroAbierto) => elegidos.some((e) => e.id === c.id);
+    const alternar = (c: CobroAbierto) => setElegidos((prev) => (prev.some((e) => e.id === c.id) ? prev.filter((e) => e.id !== c.id) : [...prev, c]));
+    const duenos = new Set(elegidos.map((c) => c.dueno ?? c.id));
+    const mezcla = elegidos.length > 1 && duenos.size > 1;
+    const varios = elegidos.length > 1;
+    // Uno: como siempre (queda en revisión; abono o pago completo lo decide quien aprueba). Varios: tienen que sumar el comprobante.
+    const puedeAplicar = elegidos.length === 1 || (varios && !mezcla && Math.abs(diferencia) <= 1);
+
     const confirmar = async () => {
-        if (!elegido) return;
+        if (!elegidos.length) return;
         setEnviando(true); setError(null);
         try {
-            await bffClient.post(`/api/v1/whatsapp/${schoolId}/por-clasificar/${fila.id}/aplicar`, { payment_id: elegido.id });
+            await bffClient.post(`/api/v1/whatsapp/${schoolId}/por-clasificar/${fila.id}/aplicar`,
+                varios ? { payment_ids: elegidos.map((c) => c.id) } : { payment_id: elegidos[0].id });
             await onListo();
         } catch (e: any) {
-            setError(explicarErrorDeCreacion(e?.body ?? e?.data ?? { error: e?.code ?? e?.message }, Number(fila.monto)));
+            setError(explicarErrorDeAplicar(e?.body ?? e?.data ?? { error: e?.code ?? e?.message }));
         } finally { setEnviando(false); }
     };
 
@@ -404,34 +438,56 @@ function AplicarDialog({ schoolId, fila, onClose, onListo }: {
         <Dialog open onOpenChange={(o) => !o && onClose()}>
             <DialogContent className="max-w-lg">
                 <DialogHeader>
-                    <DialogTitle>Aplicar a un cobro</DialogTitle>
+                    <DialogTitle>Aplicar a uno o varios cobros</DialogTitle>
                     <DialogDescription>
-                        Comprobante de {cop(Number(fila.monto))}. Busca el cobro por el nombre del deportista o el concepto; el comprobante queda
-                        «En revisión» en ese cobro y tú decides si es abono o pago completo al aprobarlo.
+                        Comprobante de {cop(monto)}. Busca por el nombre del deportista o el concepto y marca los cobros que paga: si paga varios
+                        (mensualidad, torneos…) márcalos todos y tienen que sumar el comprobante. Queda «En revisión» y tú lo apruebas después.
                     </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-3">
-                    <Input value={q} onChange={(e) => { setQ(e.target.value); setElegido(null); }} placeholder="Ej.: Mariana, Mensualidad noviembre, Clínica…" aria-label="Buscar cobro" />
-                    {elegido ? (
-                        <p className="text-sm">Elegido: <b>{elegido.concepto}</b> · {cop(elegido.monto)}</p>
-                    ) : resultados.length > 0 ? (
-                        <div className="max-h-52 space-y-1 overflow-auto rounded border p-1">
+                    <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ej.: Mariana, Mensualidad noviembre, Clínica…" aria-label="Buscar cobro" />
+                    {resultados.length > 0 ? (
+                        <div className="max-h-52 space-y-1 overflow-auto rounded border p-1" role="group" aria-label="Cobros abiertos">
                             {resultados.map((c) => (
-                                <button type="button" key={c.id} onClick={() => setElegido(c)} className="flex w-full justify-between gap-3 rounded px-2 py-1 text-left text-sm hover:bg-muted">
-                                    <span className="truncate">{c.concepto}</span>
-                                    <span className="shrink-0 text-xs text-muted-foreground">{cop(c.monto)}{c.estado === 'partial' ? ' · con abono' : ''}</span>
-                                </button>
+                                <label key={c.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted">
+                                    <input type="checkbox" checked={estaElegido(c)} onChange={() => alternar(c)} aria-label={`${c.concepto} ${cop(saldoDe(c))}`} />
+                                    <span className="min-w-0 flex-1 truncate">{c.concepto}</span>
+                                    <span className="shrink-0 text-xs text-muted-foreground">{cop(saldoDe(c))}{c.estado === 'partial' ? ' · con abono' : ''}</span>
+                                </label>
                             ))}
                         </div>
                     ) : q.trim().length >= 2 ? (
                         <p className="text-xs text-muted-foreground">No hay cobros abiertos con ese texto.</p>
                     ) : null}
+                    {elegidos.length > 0 && (
+                        <div className="rounded border bg-muted/40 p-2 text-sm" data-testid="pc-marcados">
+                            <ul className="space-y-0.5">
+                                {elegidos.map((c) => (
+                                    <li key={c.id} className="flex justify-between gap-2">
+                                        <span className="truncate">{c.concepto}</span>
+                                        <span className="shrink-0">{cop(saldoDe(c))}</span>
+                                    </li>
+                                ))}
+                            </ul>
+                            {varios && (
+                                <p className={`mt-1 border-t pt-1 font-medium ${mezcla || Math.abs(diferencia) > 1 ? 'text-amber-700' : 'text-green-700'}`}>
+                                    {mezcla
+                                        ? 'Son de personas distintas: marca solo los de una persona.'
+                                        : Math.abs(diferencia) <= 1
+                                            ? `Suman ${cop(suma)}: cuadra con el comprobante.`
+                                            : diferencia > 0
+                                                ? `Suman ${cop(suma)}; faltan ${cop(diferencia)} para cubrir el comprobante.`
+                                                : `Suman ${cop(suma)}; sobran ${cop(-diferencia)}: quita algún cobro.`}
+                                </p>
+                            )}
+                        </div>
+                    )}
                     {error && <p role="alert" className="rounded border border-red-300 bg-red-50 p-2 text-sm text-red-700">{error}</p>}
                 </div>
                 <DialogFooter>
                     <Button variant="ghost" onClick={onClose} disabled={enviando}>Cancelar</Button>
-                    <Button onClick={confirmar} disabled={!elegido || enviando}>
-                        {enviando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Aplicar y dejar en revisión
+                    <Button onClick={confirmar} disabled={!puedeAplicar || enviando}>
+                        {enviando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{varios ? `Aplicar a ${elegidos.length} cobros y dejar en revisión` : 'Aplicar y dejar en revisión'}
                     </Button>
                 </DialogFooter>
             </DialogContent>

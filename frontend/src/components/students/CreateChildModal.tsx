@@ -122,6 +122,9 @@ export function CreateChildModal({ open, onClose, onSuccess, schoolId, canWaiveF
   const siblingsAllowed = canUseSiblings ?? canWaiveFees;
   const { toast } = useToast();
   const [submitting, setSubmitting] = useState(false);
+  // Posible duplicado detectado (local o por el BFF). Mientras exista, se ofrece
+  // «Es otra persona: crear igual» (mellizas, hermanas con datos parecidos).
+  const [duplicadoPendiente, setDuplicadoPendiente] = useState<{ nombre: string | null } | null>(null);
   // «¿Quién lo refirió?»: solo con la campaña activa; se registra tras crear la inscripción.
   const referido = useReferidoAlta(schoolId);
   const [showMedical, setShowMedical] = useState(false);
@@ -258,6 +261,7 @@ export function CreateChildModal({ open, onClose, onSuccess, schoolId, canWaiveF
 
   // ── Reset ──────────────────────────────────────────────────────────────────
   const reset = () => {
+    setDuplicadoPendiente(null);
     setDocType('TI'); setDocNumber(''); setFullName(''); setDob('');
     setGender(''); setGrade(''); setDorsal(''); setZkPin('');
     setMedicalHasAllergies('false'); setMedicalNotes('');
@@ -414,7 +418,10 @@ export function CreateChildModal({ open, onClose, onSuccess, schoolId, canWaiveF
       suggestEmail, suggestPhone]);
 
   // ── Submit ─────────────────────────────────────────────────────────────────
-  const handleSubmit = async () => {
+  // Si el equipo cambia nombre, documento o fecha, el aviso de duplicado ya no aplica.
+  useEffect(() => { setDuplicadoPendiente(null); }, [fullName, docNumber, dob]);
+
+  const handleSubmit = async (confirmarDuplicado = false) => {
     const err = validate();
     if (err) { toast({ title: 'Datos incompletos', description: err, variant: 'destructive' }); return; }
 
@@ -427,7 +434,7 @@ export function CreateChildModal({ open, onClose, onSuccess, schoolId, canWaiveF
 
     try {
       // Verificar duplicado localmente
-      if (docNumber.trim()) {
+      if (docNumber.trim() && !confirmarDuplicado) {
         const { data: existingChild } = await supabase
           .from('children')
           .select('id, full_name')
@@ -439,9 +446,10 @@ export function CreateChildModal({ open, onClose, onSuccess, schoolId, canWaiveF
           toast({
             title: 'Ya hay un menor con ese documento',
             description: `"${existingChild.full_name}" ya está registrado en esta escuela con el documento ${docNumber}. `
-              + 'Si es la misma persona, abre su ficha. Si es otro menor (por ejemplo un hermano), corrige el documento: no puede repetirse dentro de la escuela.',
+              + 'Si es la misma persona, abre su ficha. Si es otro menor (por ejemplo un hermano o mellizo), confírmalo con «Es otra persona: crear igual».',
             variant: 'destructive',
           });
+          setDuplicadoPendiente({ nombre: existingChild.full_name });
           setSubmitting(false);
           return;
         }
@@ -479,6 +487,7 @@ export function CreateChildModal({ open, onClose, onSuccess, schoolId, canWaiveF
         parent_email: parentEmail.trim() ? parentEmail.trim().toLowerCase() : null,
         parent_phone: parentPhone.replace(/\D/g, ''),
         send_invite:  sendInviteEmail,
+        ...(confirmarDuplicado ? { allow_duplicate: true } : {}),
       }, { 'x-school-id': schoolId }) as any;
 
       toast({
@@ -527,6 +536,15 @@ export function CreateChildModal({ open, onClose, onSuccess, schoolId, canWaiveF
         toast({
           title: 'Posible menor duplicado',
           description: e?.body?.error || e.message || 'La escuela ya tiene a esta persona registrada. Revisa su ficha.',
+          variant: 'destructive',
+        });
+        setDuplicadoPendiente({ nombre: e?.body?.existing_name ?? e?.body?.duplicate?.full_name ?? null });
+        return;
+      }
+      if (e?.status === 403 && code === 'DUPLICADO_SIN_PERMISO') {
+        toast({
+          title: 'Solo la administración puede confirmarlo',
+          description: e?.body?.error || 'Pídele a un administrador que registre al menor.',
           variant: 'destructive',
         });
         return;
@@ -977,11 +995,25 @@ export function CreateChildModal({ open, onClose, onSuccess, schoolId, canWaiveF
 
         {referido.campo}
 
+        {duplicadoPendiente && (
+          <div role="alert" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 space-y-2">
+            <p>
+              <strong>Posible duplicado{duplicadoPendiente.nombre ? `: «${duplicadoPendiente.nombre}»` : ''}.</strong>{' '}
+              Si es la misma persona, abre su ficha en vez de crear otra. Si son personas distintas
+              (por ejemplo mellizas o hermanas con datos parecidos), confírmalo: queda registrado quién lo confirmó.
+            </p>
+            <Button type="button" size="sm" variant="outline" className="border-amber-400 bg-white"
+              onClick={() => handleSubmit(true)} disabled={submitting}>
+              Es otra persona: crear igual
+            </Button>
+          </div>
+        )}
+
         <DialogFooter>
           <Button variant="outline" onClick={handleClose} disabled={submitting}>
             Cancelar
           </Button>
-          <Button onClick={handleSubmit} disabled={submitting || checkingParentEmail}>
+          <Button onClick={() => handleSubmit()} disabled={submitting || checkingParentEmail}>
             {submitting ? (
               <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Guardando...</>
             ) : (

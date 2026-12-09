@@ -36,7 +36,8 @@ export type Intencion =
     | { tipo: 'inventario'; producto: string | null }
     | { tipo: 'torneos'; estado: FiltroTorneo }
     | { tipo: 'servicios'; item: string | null }
-    | { tipo: 'informes'; nombre: string };
+    | { tipo: 'informes'; nombre: string }
+    | { tipo: 'evaluaciones'; nombre: string };
 
 export type TipoIntencion = Intencion['tipo'];
 
@@ -177,6 +178,13 @@ const informes: Reconocedor = (t) => {
     return nombre ? { tipo: 'informes', nombre } : null;
 };
 
+const evaluaciones: Reconocedor = (t) => {
+    const m = /^(?:el |los |la |las )?(?:historial|historico|evolucion|progreso|avance|avances|evaluaciones|evaluacion|mediciones|medicion|pruebas fisicas)(?: de evaluaciones| de mediciones)? (?:de|del|para) (.+)$/.exec(t);
+    if (!m) return null;
+    const nombre = nombreValido(m[1]);
+    return nombre ? { tipo: 'evaluaciones', nombre } : null;
+};
+
 const resumen: Reconocedor = (t, hoy) => {
     const m = /^(?:como (?:va|le va a|le va|le ha ido a|le fue a|anda|esta)|resumen de|resumen del|estado de|ficha de|info de|informacion de|datos de|novedades de|que tal va) (.+)$/.exec(t);
     if (!m) return null;
@@ -305,7 +313,7 @@ const semana: Reconocedor = (t) => {
 };
 
 const RECONOCEDORES: Reconocedor[] = [
-    porQue, auditar, aprobacionAutomatica, porValidar, cartera, debe, informes, resumen, clasesPrueba, whatsapp, reservas,
+    porQue, auditar, aprobacionAutomatica, porValidar, cartera, debe, informes, evaluaciones, resumen, clasesPrueba, whatsapp, reservas,
     inventario, torneos, servicios, tienda, horarios, asistencia, semana,
 ];
 

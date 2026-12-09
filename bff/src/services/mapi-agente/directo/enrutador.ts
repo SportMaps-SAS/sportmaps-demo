@@ -123,6 +123,7 @@ const HERRAMIENTAS: Record<Exclude<TipoIntencion, 'menu'>, string[]> = {
     torneos: ['torneos'],
     servicios: ['ventas_de_servicio'],
     informes: ['buscar_deportista', 'informes_del_atleta'],
+    evaluaciones: ['buscar_deportista', 'evaluaciones_del_atleta'],
 };
 
 /** Consultas de plata: al entrenador se le responde lo mismo que la herramienta de pagos. */
@@ -197,7 +198,7 @@ function menu(a: Alcance, canal: CanalDirecto, capa: 1 | 2): RespuestaDirecta {
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const CLAVE = `(?:child|adult|unregistered):${UUID}`;
 const RE_MENU = /^mapi:m:([a-z_]{2,20})$/;
-const RE_DEPORTISTA = new RegExp(`^mapi:q:([dri]):(${CLAVE})(?::(\\d{4}-(?:0[1-9]|1[0-2])))?$`, 'i');
+const RE_DEPORTISTA = new RegExp(`^mapi:q:([drie]):(${CLAVE})(?::(\\d{4}-(?:0[1-9]|1[0-2])))?$`, 'i');
 const RE_PAGO = new RegExp(`^mapi:q:p:(${UUID})$`, 'i');
 const RE_ASISTENCIA = new RegExp(`^mapi:q:a:(${UUID}):(\\d{4}-\\d{2}-\\d{2})$`, 'i');
 const RE_SEMANA = new RegExp(`^mapi:q:s:(${UUID})$`, 'i');
@@ -208,7 +209,7 @@ export function esBotonDeConsulta(id: string | null | undefined): boolean {
     return /^mapi:[mq]:/.test(String(id ?? ''));
 }
 
-const COD_DEPORTISTA = { debe: 'd', resumen: 'r', informes: 'i' } as const;
+const COD_DEPORTISTA = { debe: 'd', resumen: 'r', informes: 'i', evaluaciones: 'e' } as const;
 type IntencionDeportista = keyof typeof COD_DEPORTISTA;
 
 // ─── Deportistas: búsqueda con la MISMA herramienta (apodos + fonética) ─────
@@ -222,6 +223,7 @@ function frase(tipo: IntencionDeportista, nombre: string, mes: string | null): s
     const enMes = mes ? ` en ${P.limpio(mes)}` : '';
     if (tipo === 'debe') return `cuánto debe ${nombre}${enMes}`;
     if (tipo === 'resumen') return `cómo va ${nombre}${enMes}`;
+    if (tipo === 'evaluaciones') return `evaluaciones de ${nombre}`;
     return `informes de ${nombre}`;
 }
 
@@ -347,6 +349,11 @@ async function ejecutarIntencion(a: Alcance, it: Intencion, canal: CanalDirecto,
             if (!id.ok) return id.respuesta;
             return deportistaPorId(a, canal, capa, it.tipo, id.valor, it.mes);
         }
+        case 'evaluaciones': {
+            const id = await resolverDeportistaPorNombre(a, canal, capa, 'evaluaciones', it.nombre, null);
+            if (!id.ok) return id.respuesta;
+            return deportistaPorId(a, canal, capa, 'evaluaciones', id.valor, null);
+        }
         case 'informes': {
             const id = await resolverDeportistaPorNombre(a, canal, capa, 'informes', it.nombre, null);
             if (!id.ok) return id.respuesta;
@@ -401,8 +408,11 @@ async function ejecutarIntencion(a: Alcance, it: Intencion, canal: CanalDirecto,
 }
 
 async function deportistaPorId(a: Alcance, canal: CanalDirecto, capa: 1 | 2, tipo: IntencionDeportista, clave: string, mes: string | null): Promise<RespuestaDirecta> {
+    if (tipo === 'evaluaciones') {
+        return conPlantilla(capa, tipo, await consultar(a, 'evaluaciones_del_atleta', { deportista: clave, meses: null }), (d) => P.plantillaEvaluaciones(d, canal));
+    }
     if (tipo === 'informes') {
-        return conPlantilla(capa, tipo, await consultar(a, 'informes_del_atleta', { deportista: clave }), (d) => P.plantillaInformes(d, canal));
+        return conPlantilla(capa, tipo, await consultar(a, 'informes_del_atleta', { deportista: clave, meses: null }), (d) => P.plantillaInformes(d, canal));
     }
     const r = await consultar(a, 'resumen_deportista', { deportista: clave, ...(mes ? { mes } : {}) });
     return conPlantilla(capa, tipo, r, (d) => (tipo === 'debe' ? P.plantillaDebe(d, canal) : P.plantillaResumen(d, canal)));

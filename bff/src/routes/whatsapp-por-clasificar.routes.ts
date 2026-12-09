@@ -4,7 +4,7 @@
  *   GET   /api/v1/whatsapp/:schoolId/por-clasificar                     → abiertos + catálogo de servicios
  *   GET   /api/v1/whatsapp/:schoolId/por-clasificar/duenos?q=           → deportistas / prospectos para asignar
  *   GET   /api/v1/whatsapp/:schoolId/por-clasificar/cobros-abiertos?q=  → cobros donde aplicarlo
- *   POST  /api/v1/whatsapp/:schoolId/por-clasificar/:id/aplicar         { payment_id }
+ *   POST  /api/v1/whatsapp/:schoolId/por-clasificar/:id/aplicar         { payment_id } | { payment_ids: [2..8] }
  *   POST  /api/v1/whatsapp/:schoolId/por-clasificar/:id/crear-servicio  { item_id, opcion?, dueno:{tipo,id} }
  *
  * Descartar NO pasa por acá: lo hace el frontend con la RPC `wa_comprobante_por_clasificar_descartar`
@@ -30,6 +30,7 @@ import { estamparComprobante } from '../jobs/whatsapp-queue.job';
 import { anularCobroCreado, crearCobroDesdeComprobante } from '../services/wa-cobro-desde-comprobante.service';
 import type { PagoPendiente } from '../services/whatsapp-receipt-matching.service';
 import { cerrarPorClasificar, lecturaComoOcr } from '../services/wa-comprobante-por-clasificar.service';
+import { cubrirCobrosConComprobante, ordenarDelMasAntiguo } from '../services/whatsapp-excedente.service';
 
 const router = Router();
 
@@ -248,25 +249,118 @@ router.get('/:schoolId/por-clasificar/cobros-abiertos', requireAuth, async (req:
     if (q.length < 2) return res.json({ resultados: [] });
 
     const { data, error } = await supabase.from('payments')
-        .select('id, concept, amount, status, due_date')
+        .select('id, concept, amount, amount_paid, status, due_date, child_id, unregistered_athlete_id, user_id')
         .eq('school_id', schoolId).in('status', ['pending', 'overdue', 'partial'])
         .ilike('concept', `%${paraIlike(q)}%`).order('due_date', { ascending: true }).limit(15);
     if (error) return res.status(500).json({ error: error.message });
     return res.json({
         resultados: ((data ?? []) as any[]).map((p) => ({
             id: p.id, concepto: p.concept, monto: Number(p.amount), estado: p.status, vence: p.due_date,
+            // Lo que falta por pagar: es lo que suma un comprobante repartido en varios cobros.
+            saldo: Math.max(Number(p.amount) - Number(p.amount_paid ?? 0), 0),
+            dueno: p.child_id ? `child:${p.child_id}` : p.unregistered_athlete_id ? `unregistered:${p.unregistered_athlete_id}` : p.user_id ? `user:${p.user_id}` : null,
         })),
     });
 });
 
 // ── POST /:id/aplicar — a un cobro que ya existe ────────────────────────────
-const AplicarSchema = z.object({ payment_id: UUID });
+const AplicarSchema = z.union([
+    z.object({ payment_id: UUID }),
+    z.object({ payment_ids: z.array(UUID).min(2).max(8) }),
+]);
+const TOLERANCIA_SUMA = 1; // pesos
+
+/**
+ * Un comprobante que paga VARIOS cobros de la misma persona (Monster, 2026-12-08: $515.000 = mensualidad + restante
+ * + dos torneos de Shara). Mismo camino del bot para una suma exacta (`whatsapp-queue.job`, `combinacion`):
+ * el cobro más antiguo es el principal y lleva la referencia, el sha y el veredicto contra la SUMA; los demás quedan
+ * en revisión con el mismo archivo (`wa_cubrir_cobros_con_comprobante`, una transacción). NADA se aprueba: la
+ * escuela aprueba en Pagos como siempre. Si la suma de los saldos no es el monto del comprobante, no se aplica nada.
+ */
+async function aplicarAVarios(req: AuthenticatedRequest, res: Response, schoolId: string, id: string, ids: string[]) {
+    const unicos = [...new Set(ids)];
+    if (unicos.length !== ids.length) return res.status(400).json({ error: 'cobros_repetidos' });
+
+    const { fila, error } = await filaPorClasificar(schoolId, id);
+    if (error) return res.status(500).json({ error: error.message });
+    if (!fila) return res.status(404).json({ error: 'no_encontrada' });
+    if (fila.estado !== 'por_clasificar') return res.status(409).json({ error: 'ya_cerrada', estado: fila.estado });
+
+    const { data: filas, error: errCobros } = await supabase.from('payments')
+        .select('id, amount, amount_paid, early_payment_discount_applied, concept, due_date, child_id, unregistered_athlete_id, user_id, status, payment_category, receipt_url')
+        .eq('school_id', schoolId).in('id', unicos);
+    if (errCobros) return res.status(500).json({ error: errCobros.message });
+    const cobros = (filas ?? []) as any[];
+    if (cobros.length !== unicos.length) return res.status(404).json({ error: 'cobro_no_encontrado' });
+
+    const cerrado = cobros.find((c) => !['pending', 'overdue', 'partial'].includes(c.status));
+    if (cerrado) return res.status(409).json({ error: 'cobro_no_abierto', estado: cerrado.status, payment_id: cerrado.id });
+    // Un cobro que ya guarda un comprobante lo perdería: va uno por uno, con su historial.
+    const conArchivo = cobros.find((c) => !!c.receipt_url);
+    if (conArchivo) return res.status(409).json({ error: 'cobro_con_comprobante', payment_id: conArchivo.id });
+
+    // Todos de la MISMA persona: un comprobante no se reparte entre familias.
+    const duenos = new Set(cobros.map((c) => (c.child_id ? `child:${c.child_id}` : c.unregistered_athlete_id ? `unregistered:${c.unregistered_athlete_id}` : c.user_id ? `user:${c.user_id}` : 'sin_dueno')));
+    if (duenos.size !== 1 || duenos.has('sin_dueno')) return res.status(422).json({ error: 'varios_duenos', detalle: 'Los cobros tienen que ser de la misma persona.' });
+
+    const saldo = (c: any) => Math.max(
+        Number(c.amount) - Number(c.amount_paid ?? 0) - Math.max(Number(c.early_payment_discount_applied ?? 0) || 0, 0), 0,
+    ) || Number(c.amount);
+    const suma = cobros.reduce((s, c) => s + saldo(c), 0);
+    const monto = Number(fila.monto);
+    if (Math.abs(suma - monto) > TOLERANCIA_SUMA) {
+        return res.status(422).json({ error: 'suma_no_cuadra', suma, monto, diferencia: monto - suma, detalle: 'Los cobros marcados no suman lo que dice el comprobante.' });
+    }
+
+    const lectura = await lecturaDeLaCola(fila.queue_id, schoolId);
+    if (!lectura) return res.status(422).json({ error: 'sin_lectura', detalle: 'El comprobante no tiene lectura guardada: se aplica a mano en Pagos.' });
+    const vigente = await sigueAbierta(schoolId, id);
+    if (!vigente.abierta) return res.status(409).json({ error: 'ya_cerrada', estado: vigente.estado ?? null });
+
+    const pendientes: PagoPendiente[] = cobros.map((c) => ({
+        id: c.id, amount: Number(c.amount), concept: c.concept ?? null, due_date: c.due_date ?? null,
+        child_id: c.child_id ?? null, atleta: null, categoria: c.payment_category ?? null,
+    }));
+    const [principal, ...otros] = ordenarDelMasAntiguo(pendientes);
+    const nuevoArchivo = lectura.storagePath ?? fila.storage_path;
+
+    const r = await estamparSeguro(() => estamparComprobante(
+        { schoolId, storagePath: nuevoArchivo, sha: lectura.sha, ocr: lecturaComoOcr(lectura.ocr), log: req.log as any, queueId: fila.queue_id },
+        principal, suma, { estados: ['pending', 'overdue', 'partial'], archivo: null },
+    ));
+    if (!r.ok) {
+        if (r.duplicado) return res.status(409).json({ error: 'referencia_ya_usada', pago: r.yaAplicado ?? null });
+        return res.status(500).json({ error: r.error });
+    }
+    if (!r.actualizado) {
+        return res.status(409).json({ error: 'cobro_cambio', detalle: 'El cobro cambió mientras se aplicaba (ya no está abierto). El comprobante sigue en Por clasificar.' });
+    }
+    const cubiertos = await cubrirCobrosConComprobante(schoolId, principal.id, otros.map((o) => o.id));
+    if (!cubiertos.ok || cubiertos.cubiertos !== otros.length) {
+        // El principal ya lleva el comprobante (en revisión) y no se deshace solo: se avisa para que la escuela lo vea en Pagos.
+        req.log?.error({ schoolId, id, principal: principal.id, otros: otros.map((o) => o.id), cubiertos }, '[wa-por-clasificar] aplicado al principal, pero no se cubrieron los demás cobros');
+        return res.status(500).json({
+            error: 'cubrir_incompleto', payment_id: principal.id, cubiertos: cubiertos.cubiertos,
+            detalle: 'El comprobante quedó en el cobro más antiguo, pero no en todos los demás. Revísalo en Pagos antes de reintentar.',
+        });
+    }
+
+    const cierre = await cerrarPorClasificar({ id, paymentId: principal.id, resolucion: 'aplicado_a_cobro_existente', por: req.user.id });
+    if (!cierre.ok) {
+        req.log?.error({ schoolId, id, paymentId: principal.id, por: req.user.id, cierre }, '[wa-por-clasificar] aplicado a varios cobros, pero la fila no se cerró');
+        return res.status(cierre.http).json(respuestaCierreFallido(cierre, principal.id));
+    }
+    req.log?.info({ schoolId, id, principal: principal.id, cobros: unicos.length, suma, por: req.user.id }, '[wa-por-clasificar] aplicado a varios cobros');
+    return res.json({ ok: true, payment_id: principal.id, payment_ids: unicos, veredicto: r.veredicto.verdict });
+}
 
 router.post('/:schoolId/por-clasificar/:id/aplicar', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId, id } = req.params as { schoolId: string; id: string };
     if (!(await administraEstaEscuela(req.user.id, schoolId))) return res.status(403).json({ error: 'forbidden' });
     const parsed = AplicarSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'datos_invalidos', details: parsed.error.issues });
+    if ('payment_ids' in parsed.data) return aplicarAVarios(req, res, schoolId, id, parsed.data.payment_ids);
+    const paymentId = parsed.data.payment_id;
 
     const { fila, error } = await filaPorClasificar(schoolId, id);
     if (error) return res.status(500).json({ error: error.message });
@@ -275,7 +369,7 @@ router.post('/:schoolId/por-clasificar/:id/aplicar', requireAuth, async (req: Au
 
     const { data: pago } = await supabase.from('payments')
         .select('id, amount, amount_paid, early_payment_discount_applied, concept, due_date, child_id, status, payment_category, receipt_url, receipt_storage_bucket')
-        .eq('id', parsed.data.payment_id).eq('school_id', schoolId).maybeSingle();
+        .eq('id', paymentId).eq('school_id', schoolId).maybeSingle();
     if (!pago) return res.status(404).json({ error: 'cobro_no_encontrado' });
     if (!['pending', 'overdue', 'partial'].includes((pago as any).status)) {
         return res.status(409).json({ error: 'cobro_no_abierto', estado: (pago as any).status });
