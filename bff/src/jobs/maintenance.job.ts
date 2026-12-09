@@ -32,6 +32,7 @@ import { runWhatsAppPaymentOutcome } from './whatsapp-payment-outcome.job';
 import { runReceiptReviewAlerts } from './receipt-review-alerts.job';
 import { runPagosPorValidar, pagosPorValidarActivo, type Tramo as TramoPagosPorValidar } from './pagos-por-validar.job';
 import { runResumenCuentas, resumenCuentasActivo } from './resumen-cuentas.job';
+import { runCentinelaNegocio, centinelaNegocioActivo } from './centinela-negocio.job';
 import { runSolicitudesUnionAvisos, solicitudesUnionAvisosActivo } from './solicitudes-union-avisos.job';
 import { runAcuerdosRecordatorios, correrMantenimientoAcuerdos } from './acuerdos-de-pago-recordatorios.job';
 import { runBienvenidaEscuelas } from './bienvenida-escuelas.job';
@@ -779,6 +780,22 @@ export function initMaintenanceJobs() {
     console.log(solicitudesUnionAvisosActivo()
         ? '[CRON] Avisos de solicitudes de unión registrados (cada 10 min).'
         : '[CRON] Avisos de solicitudes de unión APAGADOS en este servidor (solo NODE_ENV=production; o DISABLE_SOLICITUDES_UNION_AVISOS=true).');
+
+    // ────────────────────────────────────────────────────────────────────────
+    // Centinela de negocio: un correo al día (08:00 COT) a contacto@sportmaps.co con lo atascado
+    // (fallos de proveedores, solicitudes/comprobantes/pagos sin atender). Solo producción;
+    // kill-switch DISABLE_CENTINELA_NEGOCIO=true. Idempotente por día entre los 3 BFF.
+    // ────────────────────────────────────────────────────────────────────────
+    cron.schedule('0 8 * * *', async () => {
+        if (!centinelaNegocioActivo()) return;
+        try {
+            const r = await runCentinelaNegocio();
+            if (r.hallazgos) console.log(`[CRON] Centinela de negocio: ${r.hallazgos} hallazgo(s), correo ${r.resultado}.`);
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en el centinela de negocio:', err?.message || err);
+        }
+    }, { timezone: 'America/Bogota' });
 
     // ────────────────────────────────────────────────────────────────────────
     // Resumen de cuentas cada 4 horas (07:00, 11:00, 15:00 y 19:00 COT) para las escuelas de

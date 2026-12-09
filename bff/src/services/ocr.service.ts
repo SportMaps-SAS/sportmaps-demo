@@ -370,7 +370,7 @@ async function extractWithGemini(base64Image: string, mimeType: string): Promise
     const model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
-    const res = await fetch(url, {
+    const peticion = () => fetch(url, {
         method: 'POST',
         signal: AbortSignal.timeout(20_000),
         headers: { 'Content-Type': 'application/json' },
@@ -398,6 +398,16 @@ async function extractWithGemini(base64Image: string, mimeType: string): Promise
             },
         }),
     });
+
+    // Gemini responde 503 («high demand») y 429 en picos y se recupera a los segundos: se reintenta dos veces
+    // antes de pasar al siguiente proveedor (Monster, 2026-12-07/08: 5 comprobantes quedaron «No se pudo procesar»
+    // por 503 con Claude sin saldo y OpenAI sin llave). Un timeout NO se reintenta: ya gastó sus 20 s.
+    let res = await peticion();
+    for (const esperaMs of [1_500, 4_000]) {
+        if (res.status !== 503 && res.status !== 429) break;
+        await new Promise((r) => setTimeout(r, esperaMs));
+        res = await peticion();
+    }
 
     if (!res.ok) {
         const errText = await res.text();
