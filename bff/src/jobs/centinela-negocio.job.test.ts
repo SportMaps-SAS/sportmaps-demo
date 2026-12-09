@@ -60,4 +60,12 @@ describe('centinela de negocio', () => {
         expect(esLunesColombia(Date.parse('2026-12-07T15:00:00Z'))).toBe(true);
         expect(esLunesColombia(AHORA)).toBe(false);
     });
+    it('las escuelas demo (fuera del mapa de reales) no generan hallazgos', async () => {
+        const enviar = vi.fn();
+        const r = await runCentinelaNegocio({ ahora: AHORA, deps: { ...base, enviar,
+            nombresDeEscuelas: async () => new Map(),
+            pagosPorValidar: async () => [{ school_id: 'demo', created_at: hace(160) }] } });
+        expect(r).toEqual({ hallazgos: 0, resultado: 'nada' });
+        expect(enviar).not.toHaveBeenCalled();
+    });
 });

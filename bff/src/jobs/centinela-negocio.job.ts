@@ -150,8 +150,10 @@ const DEPS: DepsCentinela = {
     async nombresDeEscuelas(ids) {
         const out = new Map<string, string>();
         if (ids.length === 0) return out;
-        const f = await leer<{ id: string; name: string }>(supabase.from('schools').select('id, name').in('id', ids), 'escuelas');
-        for (const e of f) out.set(e.id, e.name);
+        // Solo escuelas reales: las demo y de pruebas no entran al centinela (mismo criterio que pagos-por-validar).
+        const f = await leer<{ id: string; name: string; is_demo: boolean | null; account_type: string | null }>(
+            supabase.from('schools').select('id, name, is_demo, account_type').in('id', ids), 'escuelas');
+        for (const e of f) if (e.account_type === 'real' && e.is_demo !== true) out.set(e.id, e.name);
         return out;
     },
     async enviar({ clave, asunto, html, texto }) {
@@ -185,17 +187,20 @@ export async function runCentinelaNegocio(
     const d = { ...DEPS, ...(opts.deps ?? {}) };
     const iso = (dias: number) => new Date(ahora - dias * DIA_MS).toISOString();
 
-    const [errores, union, clasif, validar] = await Promise.all([
+    const [errores, union0, clasif0, validar0] = await Promise.all([
         d.erroresDeProveedor(iso(1)),
         d.solicitudesUnion(iso(UMBRAL_UNION_DIAS)),
         d.porClasificar(iso(UMBRAL_POR_CLASIFICAR_DIAS)),
         d.pagosPorValidar(iso(UMBRAL_POR_VALIDAR_DIAS)),
     ]);
 
-    const uso = esLunesColombia(ahora) ? evaluarUsoEscuelas(await d.asistencia90d(iso(90)), ahora) : [];
+    const usoBruto = esLunesColombia(ahora) ? evaluarUsoEscuelas(await d.asistencia90d(iso(90)), ahora) : [];
 
-    const ids = [...new Set([...union, ...clasif, ...validar].map((f) => f.school_id).concat(uso.map((u) => u.schoolId)))];
+    const ids = [...new Set([...union0, ...clasif0, ...validar0].map((f) => f.school_id).concat(usoBruto.map((u) => u.schoolId)))];
     const nombres = ids.length ? await d.nombresDeEscuelas(ids) : new Map<string, string>();
+    const reales = <T extends { school_id: string }>(l: T[]) => l.filter((f) => nombres.has(f.school_id));
+    const union = reales(union0), clasif = reales(clasif0), validar = reales(validar0);
+    const uso = usoBruto.filter((u) => nombres.has(u.schoolId));
 
     const hallazgos: Hallazgo[] = [];
     const causas = agruparErrores(errores);
