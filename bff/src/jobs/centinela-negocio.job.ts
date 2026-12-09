@@ -7,6 +7,8 @@
  *  2. solicitudes de unión pendientes hace más de 2 días.
  *  3. comprobantes por clasificar con más de 3 días.
  *  4. pagos «awaiting_approval» con más de 7 días.
+ *  5. (solo los lunes) escuelas cuyo uso baja: asistencia de los últimos 30 días vs los 30 anteriores,
+ *     o sin asistencia hace más de 14 días habiendo tenido volumen.
  *
  * Solo manda si hay algo que reportar. Idempotente entre los 3 BFF: reserva por día en email_sends
  * (enviarConReserva). Solo producción; kill-switch DISABLE_CENTINELA_NEGOCIO=true.
@@ -24,6 +26,40 @@ export function centinelaNegocioActivo(env: NodeJS.ProcessEnv = process.env): bo
     if (env.DISABLE_CENTINELA_NEGOCIO === 'true') return false;
     if (env.NODE_ENV === 'production') return true;
     return env.CENTINELA_NEGOCIO_FUERA_DE_PROD === 'true';
+}
+
+export const USO_MIN_VOLUMEN = 100;
+export const USO_CAIDA = 0.6;
+export const USO_SIN_ASISTENCIA_DIAS = 14;
+
+export interface UsoEscuela { schoolId: string; actual: number; previa: number; ultimoDias: number; motivo: string }
+
+/** Escuelas cuyo uso de asistencia baja o se detuvo. Pura. `filas` = registros de los últimos 90 días. */
+export function evaluarUsoEscuelas(filas: Array<{ school_id: string; created_at: string }>, ahora: number): UsoEscuela[] {
+    const por = new Map<string, { actual: number; previa: number; ultimo: number }>();
+    for (const f of filas) {
+        const t = new Date(f.created_at).getTime();
+        const edad = (ahora - t) / DIA_MS;
+        const cur = por.get(f.school_id) ?? { actual: 0, previa: 0, ultimo: 0 };
+        if (edad <= 30) cur.actual++; else if (edad <= 60) cur.previa++;
+        cur.ultimo = Math.max(cur.ultimo, t);
+        por.set(f.school_id, cur);
+    }
+    const out: UsoEscuela[] = [];
+    for (const [schoolId, v] of por) {
+        const ultimoDias = Math.floor((ahora - v.ultimo) / DIA_MS);
+        const tuvoVolumen = Math.max(v.actual, v.previa) >= USO_MIN_VOLUMEN;
+        let motivo = '';
+        if (tuvoVolumen && ultimoDias > USO_SIN_ASISTENCIA_DIAS) motivo = `sin asistencia hace ${ultimoDias} días`;
+        else if (v.previa >= USO_MIN_VOLUMEN && v.actual < v.previa * USO_CAIDA) motivo = `la asistencia cayó de ${v.previa} a ${v.actual} registros`;
+        if (motivo) out.push({ schoolId, actual: v.actual, previa: v.previa, ultimoDias, motivo });
+    }
+    return out.sort((a, b) => b.previa - a.previa);
+}
+
+/** 1 = lunes, en hora de Colombia. */
+export function esLunesColombia(ahora: number): boolean {
+    return new Date(ahora - 5 * 3600_000).getUTCDay() === 1;
 }
 
 export interface Hallazgo { regla: string; titulo: string; detalle: string[] }
@@ -72,6 +108,7 @@ export interface DepsCentinela {
     solicitudesUnion(antesDeIso: string): Promise<Array<{ school_id: string; created_at: string }>>;
     porClasificar(antesDeIso: string): Promise<Array<{ school_id: string; created_at: string }>>;
     pagosPorValidar(antesDeIso: string): Promise<Array<{ school_id: string; created_at: string }>>;
+    asistencia90d(desdeIso: string): Promise<Array<{ school_id: string; created_at: string }>>;
     nombresDeEscuelas(ids: string[]): Promise<Map<string, string>>;
     enviar(p: { clave: string; asunto: string; html: string; texto: string[] }): Promise<'enviado' | 'duplicado' | 'fallo'>;
 }
@@ -98,6 +135,18 @@ const DEPS: DepsCentinela = {
     pagosPorValidar: (antes) => leer(
         supabase.from('payments').select('school_id, created_at')
             .eq('status', 'awaiting_approval').lte('created_at', antes).limit(LIMITE), 'pagos por validar'),
+    async asistencia90d(desdeIso) {
+        // Una vez por semana; páginas de 1000 (tope de PostgREST) y tope duro para no quemar IO.
+        const out: Array<{ school_id: string; created_at: string }> = [];
+        for (let desde = 0; desde < 30_000; desde += 1000) {
+            const { data, error } = await supabase.from('attendance_records').select('school_id, created_at')
+                .gte('created_at', desdeIso).order('created_at', { ascending: true }).range(desde, desde + 999);
+            if (error) { console.warn('[centinela-negocio] no se pudo leer asistencia', { err: error.message }); break; }
+            out.push(...((data ?? []) as any[]));
+            if (!data || data.length < 1000) break;
+        }
+        return out;
+    },
     async nombresDeEscuelas(ids) {
         const out = new Map<string, string>();
         if (ids.length === 0) return out;
@@ -143,7 +192,9 @@ export async function runCentinelaNegocio(
         d.pagosPorValidar(iso(UMBRAL_POR_VALIDAR_DIAS)),
     ]);
 
-    const ids = [...new Set([...union, ...clasif, ...validar].map((f) => f.school_id))];
+    const uso = esLunesColombia(ahora) ? evaluarUsoEscuelas(await d.asistencia90d(iso(90)), ahora) : [];
+
+    const ids = [...new Set([...union, ...clasif, ...validar].map((f) => f.school_id).concat(uso.map((u) => u.schoolId)))];
     const nombres = ids.length ? await d.nombresDeEscuelas(ids) : new Map<string, string>();
 
     const hallazgos: Hallazgo[] = [];
@@ -157,6 +208,8 @@ export async function runCentinelaNegocio(
     if (union.length) hallazgos.push({ regla: 'union', titulo: `Solicitudes de unión sin atender (más de ${UMBRAL_UNION_DIAS} días)`, detalle: resumirPorEscuela(union, nombres, ahora) });
     if (clasif.length) hallazgos.push({ regla: 'por_clasificar', titulo: `Comprobantes por clasificar (más de ${UMBRAL_POR_CLASIFICAR_DIAS} días)`, detalle: resumirPorEscuela(clasif, nombres, ahora) });
     if (validar.length) hallazgos.push({ regla: 'por_validar', titulo: `Pagos por validar (más de ${UMBRAL_POR_VALIDAR_DIAS} días)`, detalle: resumirPorEscuela(validar, nombres, ahora) });
+
+    if (uso.length) hallazgos.push({ regla: 'uso', titulo: 'Escuelas cuyo uso baja (asistencia)', detalle: uso.map((u) => `${nombres.get(u.schoolId) ?? u.schoolId.slice(0, 8)}: ${u.motivo}`) });
 
     if (hallazgos.length === 0) return { hallazgos: 0, resultado: 'nada' };
     const fecha = fechaColombia(ahora);
