@@ -7,6 +7,8 @@
  *                           precio del catálogo y el comprobante queda «En revisión».
  *   · «Aplicar a un cobro» → a un cobro abierto que ya existe; el comprobante queda «En revisión».
  *   · «Descartar»         → no es nuestro / repetido, con motivo.
+ *   · «Ya lo registré en Pagos» → NO es un descarte: el comprobante se VINCULA al pago ya registrado, para que el
+ *                           pago conserve su soporte y su referencia (Monster, 2026-12-08: 66 quedaron sin soporte).
  * NADA se aprueba aquí: la aprobación sigue siendo la de siempre, en «Cobros por Aprobar».
  *
  * Spec: docs/specs/whatsapp-comprobantes-nunca-en-la-bandeja.md. No pinta nada si no hay comprobantes (o si la
@@ -52,6 +54,13 @@ export interface ServicioDelCatalogo {
     id: string; nombre: string; tipo: string; precio: number; precio_afiliado: number | null;
     permite_abono: boolean; abono_minimo_pct: number | null;
     opciones: { clave: string; etiqueta: string; precio: number }[];
+}
+export interface FilaSinSoporte {
+    id: string; contacto: string | null; contacto_nombre: string | null; monto: number; referencia: string | null;
+    fecha_comprobante: string | null; banco: string | null; archivo_url: string | null;
+}
+interface PagoRegistrado {
+    id: string; concepto: string; monto: number; pagado: number; estado: string; fecha_pago: string | null; tiene_soporte: boolean; dueno: string | null;
 }
 interface Dueno { tipo: 'child' | 'unregistered' | 'lead' | 'user'; id: string; nombre: string; detalle: string }
 interface CobroAbierto { id: string; concepto: string; monto: number; estado: string; vence: string | null; /** Lo que falta por pagar. */ saldo?: number; /** «child:<id>» etc.: de quién es el cobro. */ dueno?: string | null }
@@ -134,6 +143,8 @@ export function PorClasificarCard({ schoolId, onCambio, enPestana = false }: { s
     const [crear, setCrear] = useState<FilaPorClasificar | null>(null);
     const [aplicar, setAplicar] = useState<FilaPorClasificar | null>(null);
     const [descartar, setDescartar] = useState<FilaPorClasificar | null>(null);
+    const [vincular, setVincular] = useState<{ id: string; monto: number; referencia: string | null; archivo_url: string | null } | null>(null);
+    const [sinSoporte, setSinSoporte] = useState<FilaSinSoporte[]>([]);
     const [filtro, setFiltro] = useState<Proceso | 'todos'>('todos');
 
     const cargar = useCallback(async () => {
@@ -144,6 +155,11 @@ export function PorClasificarCard({ schoolId, onCambio, enPestana = false }: { s
         } catch {
             setFilas([]); // sin permiso o sin migración: la tarjeta no aparece
         } finally { setCargando(false); }
+        // Comprobantes que se descartaron como «ya registrado» y cuyo pago no tiene el soporte. Si falla, no estorba.
+        try {
+            const s = await bffClient.get<{ filas: FilaSinSoporte[] }>(`/api/v1/whatsapp/${schoolId}/por-clasificar/sin-soporte`);
+            setSinSoporte(s?.filas ?? []);
+        } catch { setSinSoporte([]); }
     }, [schoolId]);
 
     useEffect(() => { void cargar(); }, [cargar]);
@@ -155,7 +171,7 @@ export function PorClasificarCard({ schoolId, onCambio, enPestana = false }: { s
     };
 
     if (cargando) return null;
-    if (filas.length === 0) {
+    if (filas.length === 0 && sinSoporte.length === 0) {
         if (!enPestana) return null;
         return (
             <Card className="border-dashed" data-testid="por-clasificar-vacio">
@@ -174,6 +190,7 @@ export function PorClasificarCard({ schoolId, onCambio, enPestana = false }: { s
 
     return (
         <>
+            {filas.length > 0 && (
             <Card className={enPestana ? 'border-orange-300 bg-orange-50/10' : 'mb-4 border-orange-300 bg-orange-50/10'} data-testid="por-clasificar">
                 <CardHeader>
                     <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
@@ -238,6 +255,11 @@ export function PorClasificarCard({ schoolId, onCambio, enPestana = false }: { s
                     })}
                 </CardContent>
             </Card>
+            )}
+
+            {sinSoporte.length > 0 && (
+                <SinSoporteCard filas={sinSoporte} enPestana={enPestana} onVincular={(f) => setVincular(f)} />
+            )}
 
             {crear && (
                 <CrearCobroDialog schoolId={schoolId} fila={crear} servicios={servicios}
@@ -252,7 +274,13 @@ export function PorClasificarCard({ schoolId, onCambio, enPestana = false }: { s
             {descartar && (
                 <DescartarDialog fila={descartar}
                     onClose={() => setDescartar(null)}
+                    onYaRegistrado={() => { const d = descartar; setDescartar(null); setVincular(d); }}
                     onListo={async () => { setDescartar(null); await alResolver('Comprobante descartado'); }} />
+            )}
+            {vincular && (
+                <VincularDialog schoolId={schoolId} fila={vincular}
+                    onClose={() => setVincular(null)}
+                    onListo={async () => { setVincular(null); await alResolver('Soporte vinculado al pago: ya queda la imagen y la referencia'); }} />
             )}
         </>
     );
@@ -497,9 +525,10 @@ function AplicarDialog({ schoolId, fila, onClose, onListo }: {
 
 // ── Descartar ───────────────────────────────────────────────────────────────
 
-const MOTIVOS_RAPIDOS = ['No es un pago de la escuela', 'Repetido (ya está aplicado)', 'Ya lo registré en Pagos', 'Pago por fuera de la escuela'];
+// «Ya lo registré en Pagos» ya NO está aquí: descartar pierde el soporte del pago. Se vincula (ver VincularDialog).
+const MOTIVOS_RAPIDOS = ['No es un pago de la escuela', 'Repetido (ya está aplicado)', 'Pago por fuera de la escuela'];
 
-function DescartarDialog({ fila, onClose, onListo }: { fila: FilaPorClasificar; onClose: () => void; onListo: () => void | Promise<void> }) {
+function DescartarDialog({ fila, onClose, onListo, onYaRegistrado }: { fila: FilaPorClasificar; onClose: () => void; onListo: () => void | Promise<void>; onYaRegistrado: () => void }) {
     const [motivo, setMotivo] = useState('');
     const [enviando, setEnviando] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -524,6 +553,10 @@ function DescartarDialog({ fila, onClose, onListo }: { fila: FilaPorClasificar; 
                     <DialogDescription>{cop(Number(fila.monto))}{fila.referencia ? ` · ref. ${fila.referencia}` : ''}. No toca ningún pago; queda el motivo.</DialogDescription>
                 </DialogHeader>
                 <div className="space-y-3">
+                    <div className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900" data-testid="pc-ya-registrado">
+                        <b>¿Ya lo registraste en Pagos?</b> No lo descartes: así el pago se queda sin su comprobante.
+                        <div className="mt-1"><Button type="button" size="sm" onClick={onYaRegistrado}>Vincular el comprobante al pago</Button></div>
+                    </div>
                     <div className="flex flex-wrap gap-2">
                         {MOTIVOS_RAPIDOS.map((m) => <Button key={m} type="button" size="sm" variant="outline" onClick={() => setMotivo(m)}>{m}</Button>)}
                     </div>
@@ -539,5 +572,173 @@ function DescartarDialog({ fila, onClose, onListo }: { fila: FilaPorClasificar; 
                 </DialogFooter>
             </DialogContent>
         </Dialog>
+    );
+}
+
+// ── Vincular el comprobante a pagos YA registrados ──────────────────────────
+
+/** Errores de «Vincular soporte». */
+export function explicarErrorDeVincular(e: { error?: string; suma?: number; monto?: number; diferencia?: number }): string {
+    switch (e.error) {
+        case 'suma_no_cuadra': {
+            const dif = Number(e.diferencia ?? 0);
+            return `Los pagos marcados suman ${cop(Number(e.suma ?? 0))} y el comprobante es de ${cop(Number(e.monto ?? 0))}`
+                + (dif > 0 ? ` (faltan ${cop(dif)}: marca el pago que falta).` : ` (sobran ${cop(-dif)}: quita algún pago).`);
+        }
+        case 'ya_tiene_soporte': return 'Uno de esos pagos ya tiene un soporte. No se reemplaza: elige otro.';
+        case 'varios_duenos': return 'Los pagos tienen que ser de la misma persona.';
+        case 'pago_no_registrado': return 'Solo se vincula a pagos ya registrados. Para un cobro abierto usa «Aplicar a un cobro».';
+        case 'pago_cambio': return 'Un pago cambió mientras se vinculaba. No se guardó nada: reintenta.';
+        case 'ya_cerrada': return 'Este comprobante ya quedó aplicado a un cobro.';
+        case 'sin_archivo': return 'Este comprobante no tiene archivo guardado.';
+        default: return 'No se pudo vincular. Intenta de nuevo.';
+    }
+}
+
+function VincularDialog({ schoolId, fila, onClose, onListo }: {
+    schoolId: string; fila: { id: string; monto: number; referencia: string | null; archivo_url: string | null };
+    onClose: () => void; onListo: () => void | Promise<void>;
+}) {
+    const [q, setQ] = useState('');
+    const [resultados, setResultados] = useState<PagoRegistrado[]>([]);
+    const [elegidos, setElegidos] = useState<PagoRegistrado[]>([]);
+    const [forzar, setForzar] = useState(false);
+    const [enviando, setEnviando] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const temporizador = useRef<ReturnType<typeof setTimeout>>();
+    const monto = Number(fila.monto);
+
+    // Al abrir: los pagos de ESE valor. Después, por nombre o concepto.
+    useEffect(() => {
+        clearTimeout(temporizador.current);
+        const consulta = q.trim().length >= 2 ? `q=${encodeURIComponent(q.trim())}` : `monto=${monto}`;
+        temporizador.current = setTimeout(async () => {
+            try {
+                const r = await bffClient.get<{ resultados: PagoRegistrado[] }>(
+                    `/api/v1/whatsapp/${schoolId}/por-clasificar/pagos-registrados?${consulta}`);
+                setResultados(r?.resultados ?? []);
+            } catch { setResultados([]); }
+        }, 250);
+        return () => clearTimeout(temporizador.current);
+    }, [q, schoolId, monto]);
+
+    const suma = elegidos.reduce((s, c) => s + c.pagado, 0);
+    const diferencia = monto - suma;
+    const cuadra = Math.abs(diferencia) <= 1;
+    const estaElegido = (c: PagoRegistrado) => elegidos.some((e) => e.id === c.id);
+    const alternar = (c: PagoRegistrado) => setElegidos((prev) => (prev.some((e) => e.id === c.id) ? prev.filter((e) => e.id !== c.id) : [...prev, c]));
+    const duenos = new Set(elegidos.map((c) => c.dueno ?? c.id));
+    const mezcla = elegidos.length > 1 && duenos.size > 1;
+    const ocupado = elegidos.some((c) => c.tiene_soporte);
+    const puede = elegidos.length > 0 && !mezcla && !ocupado && (cuadra || forzar);
+
+    const confirmar = async () => {
+        setEnviando(true); setError(null);
+        try {
+            await bffClient.post(`/api/v1/whatsapp/${schoolId}/por-clasificar/${fila.id}/vincular-soporte`,
+                { payment_ids: elegidos.map((c) => c.id), ...(forzar && !cuadra ? { forzar: true } : {}) });
+            await onListo();
+        } catch (e: any) {
+            setError(explicarErrorDeVincular(e?.body ?? e?.data ?? { error: e?.code ?? e?.message }));
+        } finally { setEnviando(false); }
+    };
+
+    return (
+        <Dialog open onOpenChange={(o) => !o && onClose()}>
+            <DialogContent className="max-w-lg">
+                <DialogHeader>
+                    <DialogTitle>Vincular el comprobante al pago</DialogTitle>
+                    <DialogDescription>
+                        Comprobante de {cop(monto)}{fila.referencia ? ` · ref. ${fila.referencia}` : ''}. Marca el pago (o los pagos) que cubre, mirando la imagen:
+                        el pago conserva el soporte y la referencia. No cambia valores ni estados.
+                    </DialogDescription>
+                </DialogHeader>
+                <div className="space-y-3">
+                    {fila.archivo_url && (
+                        <a href={fila.archivo_url} target="_blank" rel="noreferrer" className="block">
+                            <img src={fila.archivo_url} alt="Comprobante" className="max-h-40 rounded border object-contain" />
+                        </a>
+                    )}
+                    <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Por nombre o concepto (si no, se listan los pagos de ${cop(monto)})`} aria-label="Buscar pago" />
+                    {resultados.length > 0 ? (
+                        <div className="max-h-52 space-y-1 overflow-auto rounded border p-1" role="group" aria-label="Pagos registrados">
+                            {resultados.map((c) => (
+                                <label key={c.id} className={`flex items-center gap-2 rounded px-2 py-1 text-sm ${c.tiene_soporte ? 'opacity-50' : 'cursor-pointer hover:bg-muted'}`}>
+                                    <input type="checkbox" disabled={c.tiene_soporte} checked={estaElegido(c)} onChange={() => alternar(c)} aria-label={`${c.concepto} ${cop(c.pagado)}`} />
+                                    <span className="min-w-0 flex-1 truncate">{c.concepto}</span>
+                                    <span className="shrink-0 text-xs text-muted-foreground">{cop(c.pagado)}{c.fecha_pago ? ` · ${c.fecha_pago}` : ''}{c.tiene_soporte ? ' · ya tiene soporte' : ''}</span>
+                                </label>
+                            ))}
+                        </div>
+                    ) : (
+                        <p className="text-xs text-muted-foreground">No hay pagos registrados con ese valor o texto. Busca por el nombre del deportista.</p>
+                    )}
+                    {elegidos.length > 0 && (
+                        <div className="rounded border bg-muted/40 p-2 text-sm" data-testid="pv-marcados">
+                            <p className={`font-medium ${mezcla || !cuadra ? 'text-amber-700' : 'text-green-700'}`}>
+                                {mezcla ? 'Son de personas distintas: marca solo los de una persona.'
+                                    : cuadra ? `Suman ${cop(suma)}: cuadra con el comprobante.`
+                                    : diferencia > 0 ? `Suman ${cop(suma)}; faltan ${cop(diferencia)} para el comprobante.`
+                                    : `Suman ${cop(suma)}; sobran ${cop(-diferencia)}.`}
+                            </p>
+                            {!cuadra && !mezcla && (
+                                <label className="mt-1 flex items-center gap-2 text-xs">
+                                    <input type="checkbox" checked={forzar} onChange={(e) => setForzar(e.target.checked)} />
+                                    Lo revisé: este es el comprobante de ese pago aunque el valor no coincida.
+                                </label>
+                            )}
+                        </div>
+                    )}
+                    {error && <p role="alert" className="rounded border border-red-300 bg-red-50 p-2 text-sm text-red-700">{error}</p>}
+                </div>
+                <DialogFooter>
+                    <Button variant="ghost" onClick={onClose} disabled={enviando}>Cancelar</Button>
+                    <Button onClick={confirmar} disabled={!puede || enviando}>
+                        {enviando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                        {elegidos.length > 1 ? `Vincular a ${elegidos.length} pagos` : 'Vincular al pago'}
+                    </Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
+/** Los descartados como «ya registrado» cuyo pago no tiene el soporte: hay que vincularlos uno por uno. */
+function SinSoporteCard({ filas, enPestana, onVincular }: {
+    filas: FilaSinSoporte[]; enPestana: boolean; onVincular: (f: FilaSinSoporte) => void;
+}) {
+    return (
+        <Card className={enPestana ? 'border-amber-400 bg-amber-50/20' : 'mb-4 border-amber-400 bg-amber-50/20'} data-testid="sin-soporte">
+            <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
+                    <FileText className="h-5 w-5 shrink-0 text-amber-600" />
+                    Pagos registrados sin su comprobante
+                    <Badge variant="secondary">{filas.length}</Badge>
+                </CardTitle>
+                <CardDescription>
+                    Estos comprobantes se descartaron como «ya lo registré en Pagos», pero el pago quedó sin la imagen ni la referencia.
+                    Vincula cada uno al pago que cubre para que el dinero quede respaldado. Mira la imagen antes de elegir.
+                </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2">
+                {filas.map((f) => (
+                    <div key={f.id} className="flex flex-col gap-3 rounded-lg border bg-background p-3 sm:flex-row sm:items-center" data-testid={`ss-${f.id}`}>
+                        {f.archivo_url ? (
+                            <a href={f.archivo_url} target="_blank" rel="noreferrer" aria-label="Ver comprobante" className="shrink-0">
+                                <img src={f.archivo_url} alt="Comprobante" className="h-16 w-16 rounded border object-cover" loading="lazy" />
+                            </a>
+                        ) : (
+                            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded border bg-muted"><FileText className="h-6 w-6 text-muted-foreground" /></div>
+                        )}
+                        <div className="min-w-0 flex-1 text-xs text-muted-foreground">
+                            <div className="text-sm font-semibold text-foreground">{cop(Number(f.monto))}</div>
+                            {(f.contacto_nombre || f.contacto) ? <span className="font-medium text-foreground">{f.contacto_nombre ?? f.contacto}</span> : null}
+                            {f.referencia ? ` · ref. ${f.referencia}` : ''}{f.fecha_comprobante ? ` · ${f.fecha_comprobante}` : ''}{f.banco ? ` · ${f.banco}` : ''}
+                        </div>
+                        <Button size="sm" onClick={() => onVincular(f)}>Vincular al pago</Button>
+                    </div>
+                ))}
+            </CardContent>
+        </Card>
     );
 }

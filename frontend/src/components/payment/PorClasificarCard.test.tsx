@@ -7,7 +7,7 @@ vi.mock('@/lib/api/bffClient', () => ({ bffClient: bff }));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => toastEstable }));
 
 const bffClient = bff;
-import { PorClasificarCard, explicarErrorDeCreacion, explicarErrorDeAplicar, diasEsperando, quienEnvio } from './PorClasificarCard';
+import { PorClasificarCard, explicarErrorDeCreacion, explicarErrorDeAplicar, explicarErrorDeVincular, diasEsperando, quienEnvio } from './PorClasificarCard';
 
 const fila = (o: Record<string, unknown> = {}) => ({
     id: 'f1', contacto: '573001234567', contacto_nombre: 'Isaac Zaidman', monto: 150000, referencia: 'M20540656',
@@ -135,5 +135,64 @@ describe('Aplicar a varios cobros', () => {
     it('explica la suma que no cuadra con los números', () => {
         expect(explicarErrorDeAplicar({ error: 'suma_no_cuadra', suma: 250000, monto: 335000, diferencia: 85000 })).toMatch(/faltan.*85\.000/);
         expect(explicarErrorDeAplicar({ error: 'varios_duenos' })).toMatch(/misma persona/);
+    });
+});
+
+describe('Vincular el soporte a pagos ya registrados', () => {
+    const sin = { id: 's1', contacto: '573001', contacto_nombre: 'Sharaa', monto: 335000, referencia: 'M1', fecha_comprobante: '2026-12-02', banco: 'Nequi', archivo_url: null };
+    const pagos = [
+        { id: 'p1', concepto: 'Mensualidad 12/2026 - Shara', monto: 165000, pagado: 165000, estado: 'paid', fecha_pago: '2026-12-08', tiene_soporte: false, dueno: 'child:a' },
+        { id: 'p2', concepto: 'Copa Navidad - Shara', monto: 85000, pagado: 85000, estado: 'paid', fecha_pago: '2026-12-08', tiene_soporte: false, dueno: 'child:a' },
+        { id: 'p3', concepto: 'Copa Navidad mixto - Shara', monto: 85000, pagado: 85000, estado: 'paid', fecha_pago: '2026-12-08', tiene_soporte: false, dueno: 'child:a' },
+        { id: 'p4', concepto: 'Otro con soporte', monto: 85000, pagado: 85000, estado: 'paid', fecha_pago: '2026-12-08', tiene_soporte: true, dueno: 'child:a' },
+    ];
+    const montar = (filas: any[], sinSoporte: any[]) => {
+        (bffClient.get as any).mockReset(); (bffClient.post as any).mockReset();
+        (bffClient.get as any).mockImplementation(async (url: string) => {
+            if (url.includes('sin-soporte')) return { filas: sinSoporte };
+            if (url.includes('pagos-registrados')) return { resultados: pagos };
+            return { filas, servicios: [] };
+        });
+        (bffClient.post as any).mockResolvedValue({});
+        render(<PorClasificarCard schoolId="s1" />);
+    };
+
+    it('con la cola vacía igual muestra los pagos sin comprobante y deja vincular varios', async () => {
+        montar([], [sin]);
+        expect(await screen.findByTestId('sin-soporte')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'Vincular al pago' }));
+        await screen.findByLabelText(/Mensualidad 12\/2026/);
+        fireEvent.click(screen.getByLabelText(/Mensualidad 12\/2026/));
+        fireEvent.click(screen.getByLabelText(/Copa Navidad - Shara/));
+        expect(screen.getByTestId('pv-marcados').textContent).toMatch(/faltan/);
+        expect((screen.getByRole('button', { name: /Vincular a 2 pagos/ }) as HTMLButtonElement).disabled).toBe(true);
+        fireEvent.click(screen.getByLabelText(/Copa Navidad mixto/));
+        expect(screen.getByTestId('pv-marcados').textContent).toMatch(/cuadra/);
+        fireEvent.click(screen.getByRole('button', { name: /Vincular a 3 pagos/ }));
+        await waitFor(() => expect(bffClient.post).toHaveBeenCalled());
+        const [url, body] = (bffClient.post as any).mock.calls[0];
+        expect(url).toContain('/s1/vincular-soporte');
+        expect(body).toEqual({ payment_ids: ['p1', 'p2', 'p3'] });
+    });
+
+    it('un pago que ya tiene soporte no se puede marcar', async () => {
+        montar([], [sin]);
+        fireEvent.click(await screen.findByRole('button', { name: 'Vincular al pago' }));
+        const caja = (await screen.findByLabelText(/Otro con soporte/)) as HTMLInputElement;
+        expect(caja.disabled).toBe(true);
+    });
+
+    it('Descartar ya no ofrece «Ya lo registré en Pagos» como motivo: ofrece vincular', async () => {
+        montar([fila()], []);
+        fireEvent.click(await screen.findByRole('button', { name: 'Descartar' }));
+        expect(screen.queryByRole('button', { name: 'Ya lo registré en Pagos' })).toBeNull();
+        fireEvent.click(await screen.findByRole('button', { name: 'Vincular el comprobante al pago' }));
+        expect(await screen.findByText('Vincular el comprobante al pago', { selector: '*' })).toBeTruthy();
+        expect(await screen.findByLabelText('Buscar pago')).toBeTruthy();
+    });
+
+    it('explica los errores con los números', () => {
+        expect(explicarErrorDeVincular({ error: 'suma_no_cuadra', suma: 250000, monto: 335000, diferencia: 85000 })).toMatch(/faltan.*85\.000/);
+        expect(explicarErrorDeVincular({ error: 'ya_tiene_soporte' })).toMatch(/ya tiene un soporte/);
     });
 });

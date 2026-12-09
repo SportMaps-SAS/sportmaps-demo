@@ -6,6 +6,9 @@
  *   GET   /api/v1/whatsapp/:schoolId/por-clasificar/cobros-abiertos?q=  → cobros donde aplicarlo
  *   POST  /api/v1/whatsapp/:schoolId/por-clasificar/:id/aplicar         { payment_id } | { payment_ids: [2..8] }
  *   POST  /api/v1/whatsapp/:schoolId/por-clasificar/:id/crear-servicio  { item_id, opcion?, dueno:{tipo,id} }
+ *   GET   /api/v1/whatsapp/:schoolId/por-clasificar/sin-soporte         → descartados «ya lo registré» cuyo archivo no está en ningún pago
+ *   GET   /api/v1/whatsapp/:schoolId/por-clasificar/pagos-registrados?q=&monto= → pagos ya registrados donde poner el soporte
+ *   POST  /api/v1/whatsapp/:schoolId/por-clasificar/:id/vincular-soporte { payment_ids:[1..8], forzar? }
  *
  * Descartar NO pasa por acá: lo hace el frontend con la RPC `wa_comprobante_por_clasificar_descartar`
  * (gate adentro, con la sesión de la persona).
@@ -261,6 +264,152 @@ router.get('/:schoolId/por-clasificar/cobros-abiertos', requireAuth, async (req:
             dueno: p.child_id ? `child:${p.child_id}` : p.unregistered_athlete_id ? `unregistered:${p.unregistered_athlete_id}` : p.user_id ? `user:${p.user_id}` : null,
         })),
     });
+});
+
+// ── Soporte de pagos YA registrados a mano (Monster, 2026-12-08) ───────────────────────────────────
+/**
+ * La administración descartó ~66 comprobantes con «Ya lo registré en Pagos»: el pago quedó registrado pero SIN el
+ * soporte ni la referencia (Shara: $515.000 en 4 cobros). El dinero se controla con el comprobante, así que «Ya lo
+ * registré» ya no es un descarte: el comprobante se VINCULA al pago (o a los pagos) que cubre, con confirmación humana.
+ * Nunca se adivina por monto o nombre: la persona elige el pago viendo la imagen.
+ */
+const MOTIVO_YA_REGISTRADO = 'Ya lo registré en Pagos';
+const DIAS_SIN_SOPORTE = 90;
+
+router.get('/:schoolId/por-clasificar/sin-soporte', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const { schoolId } = req.params as { schoolId: string };
+    if (!(await administraEstaEscuela(req.user.id, schoolId))) return res.status(403).json({ error: 'forbidden' });
+    const desde = new Date(Date.now() - DIAS_SIN_SOPORTE * 86_400_000).toISOString();
+    const { data, error } = await supabase.from('wa_comprobantes_por_clasificar')
+        .select('id, contacto, contacto_nombre, monto, referencia, fecha_comprobante, banco, storage_path, nota, resuelto_at')
+        .eq('school_id', schoolId).eq('estado', 'descartado').ilike('nota', `${MOTIVO_YA_REGISTRADO}%`)
+        .not('storage_path', 'is', null).gte('created_at', desde)
+        .order('resuelto_at', { ascending: false }).limit(200);
+    if (error) {
+        if (esTablaInexistente(error)) return res.json({ filas: [] });
+        return res.status(500).json({ error: error.message });
+    }
+    const filas = (data ?? []) as any[];
+    const rutas = [...new Set(filas.map((f) => f.storage_path as string))];
+    if (!rutas.length) return res.json({ filas: [] });
+
+    // Los que YA tienen su archivo en algún pago no se listan. Una sola lectura por lote.
+    const { data: usados } = await supabase.from('payments').select('receipt_url')
+        .eq('school_id', schoolId).in('receipt_url', rutas);
+    const yaUsadas = new Set(((usados ?? []) as any[]).map((p) => p.receipt_url));
+    const pendientes = filas.filter((f) => !yaUsadas.has(f.storage_path));
+
+    const urlPorRuta = new Map<string, string>();
+    const aFirmar = pendientes.map((f) => f.storage_path as string);
+    if (aFirmar.length) {
+        try {
+            const { data: firmadas } = await supabase.storage.from(BUCKET_COMPROBANTES).createSignedUrls(aFirmar, TTL_MINIATURA_SEG);
+            for (const d of (firmadas ?? []) as any[]) if (d?.path && d?.signedUrl) urlPorRuta.set(d.path, d.signedUrl);
+        } catch (err: any) {
+            req.log?.warn({ schoolId, err: err?.message || err }, '[wa-por-clasificar] no se pudieron firmar las miniaturas');
+        }
+    }
+    return res.json({
+        filas: pendientes.map((f) => ({
+            id: f.id, contacto: f.contacto, contacto_nombre: f.contacto_nombre, monto: Number(f.monto),
+            referencia: f.referencia, fecha_comprobante: f.fecha_comprobante, banco: f.banco, resuelto_at: f.resuelto_at,
+            archivo_url: urlPorRuta.get(f.storage_path) ?? null,
+        })),
+    });
+});
+
+router.get('/:schoolId/por-clasificar/pagos-registrados', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const { schoolId } = req.params as { schoolId: string };
+    if (!(await administraEstaEscuela(req.user.id, schoolId))) return res.status(403).json({ error: 'forbidden' });
+    const q = String(req.query.q ?? '').trim();
+    const monto = Number(req.query.monto);
+    if (q.length < 2 && !(monto > 0)) return res.json({ resultados: [] });
+
+    const desde = new Date(Date.now() - DIAS_SIN_SOPORTE * 86_400_000).toISOString().slice(0, 10);
+    let consulta = supabase.from('payments')
+        .select('id, concept, amount, amount_paid, status, payment_date, receipt_url, child_id, unregistered_athlete_id, user_id')
+        .eq('school_id', schoolId).in('status', ['paid', 'partial']).gte('payment_date', desde)
+        .order('payment_date', { ascending: false }).limit(25);
+    if (q.length >= 2) consulta = consulta.ilike('concept', `%${paraIlike(q)}%`);
+    else consulta = consulta.eq('amount_paid', monto);
+    const { data, error } = await consulta;
+    if (error) return res.status(500).json({ error: error.message });
+    return res.json({
+        resultados: ((data ?? []) as any[]).map((p) => ({
+            id: p.id, concepto: p.concept, monto: Number(p.amount), pagado: Number(p.amount_paid ?? 0), estado: p.status,
+            fecha_pago: p.payment_date, tiene_soporte: !!p.receipt_url,
+            dueno: p.child_id ? `child:${p.child_id}` : p.unregistered_athlete_id ? `unregistered:${p.unregistered_athlete_id}` : p.user_id ? `user:${p.user_id}` : null,
+        })),
+    });
+});
+
+const VincularSchema = z.object({ payment_ids: z.array(UUID).min(1).max(8), forzar: z.boolean().optional() });
+
+router.post('/:schoolId/por-clasificar/:id/vincular-soporte', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const { schoolId, id } = req.params as { schoolId: string; id: string };
+    if (!(await administraEstaEscuela(req.user.id, schoolId))) return res.status(403).json({ error: 'forbidden' });
+    const parsed = VincularSchema.safeParse(req.body);
+    if (!parsed.success || !UUID.safeParse(id).success) return res.status(400).json({ error: 'datos_invalidos' });
+    const ids = [...new Set(parsed.data.payment_ids)];
+
+    const { fila, error: errFila } = await filaPorClasificar(schoolId, id);
+    if (errFila) return res.status(500).json({ error: errFila.message });
+    if (!fila) return res.status(404).json({ error: 'no_encontrada' });
+    if (!fila.storage_path) return res.status(422).json({ error: 'sin_archivo', detalle: 'Este comprobante no tiene archivo guardado.' });
+    if (!['por_clasificar', 'descartado'].includes(fila.estado)) {
+        return res.status(409).json({ error: 'ya_cerrada', estado: fila.estado, detalle: 'Este comprobante ya quedó aplicado a un cobro.' });
+    }
+
+    const { data: pagos, error: errPagos } = await supabase.from('payments')
+        .select('id, status, amount_paid, receipt_url, receipt_number, child_id, unregistered_athlete_id, user_id')
+        .eq('school_id', schoolId).in('id', ids);
+    if (errPagos) return res.status(500).json({ error: errPagos.message });
+    const lista = (pagos ?? []) as any[];
+    if (lista.length !== ids.length) return res.status(404).json({ error: 'pago_no_encontrado' });
+    if (lista.some((p) => !['paid', 'partial'].includes(p.status))) {
+        return res.status(422).json({ error: 'pago_no_registrado', detalle: 'Solo se vincula a pagos ya registrados. Para un cobro abierto usa «Aplicar a un cobro».' });
+    }
+    if (lista.some((p) => p.receipt_url)) {
+        return res.status(409).json({ error: 'ya_tiene_soporte', detalle: 'Uno de los pagos ya tiene un soporte: no se reemplaza.' });
+    }
+    const duenos = new Set(lista.map((p) => p.child_id ?? p.unregistered_athlete_id ?? p.user_id ?? p.id));
+    if (lista.length > 1 && duenos.size > 1) return res.status(422).json({ error: 'varios_duenos' });
+    const suma = lista.reduce((s, p) => s + Number(p.amount_paid ?? 0), 0);
+    const monto = Number(fila.monto ?? 0);
+    if (Math.abs(suma - monto) > TOLERANCIA_SUMA && !parsed.data.forzar) {
+        return res.status(422).json({ error: 'suma_no_cuadra', suma, monto, diferencia: monto - suma });
+    }
+
+    // Solo escribe donde sigue sin soporte: si alguien lo puso mientras tanto, no pisa nada.
+    const { data: puestos, error: errUpd } = await supabase.from('payments')
+        .update({ receipt_url: fila.storage_path })
+        .eq('school_id', schoolId).in('id', ids).is('receipt_url', null).select('id, receipt_number');
+    if (errUpd) {
+        console.error('[wa-por-clasificar] vincular-soporte: no se pudo escribir el soporte', { schoolId, id, code: errUpd.code, message: errUpd.message });
+        return res.status(500).json({ error: 'no_se_pudo_vincular' });
+    }
+    if ((puestos ?? []).length !== ids.length) {
+        // Quita lo que sí alcanzó a escribir: todo o nada.
+        const escritos = ((puestos ?? []) as any[]).map((p) => p.id);
+        if (escritos.length) await supabase.from('payments').update({ receipt_url: null }).eq('school_id', schoolId).in('id', escritos).eq('receipt_url', fila.storage_path);
+        return res.status(409).json({ error: 'pago_cambio', detalle: 'Un pago cambió mientras se vinculaba. No se guardó nada: reintenta.' });
+    }
+    // La referencia del banco, solo donde el pago no tiene una propia.
+    if (fila.referencia) {
+        const sinReferencia = lista.filter((p) => !p.receipt_number).map((p) => p.id);
+        if (sinReferencia.length) await supabase.from('payments').update({ receipt_number: fila.referencia }).eq('school_id', schoolId).in('id', sinReferencia);
+    }
+
+    // Deja la fila como lo que es: el comprobante quedó en el pago. Abierta → se cierra por la RPC de siempre.
+    if (fila.estado === 'por_clasificar') {
+        const cierre = await cerrarPorClasificar({ id, paymentId: ids[0], resolucion: 'soporte_vinculado_a_pago_registrado', por: req.user.id });
+        if (!cierre.ok) return res.status(cierre.http).json(respuestaCierreFallido(cierre, ids[0]));
+    } else {
+        await supabase.from('wa_comprobantes_por_clasificar')
+            .update({ payment_id: ids[0], resolucion: 'soporte_vinculado_a_pago_registrado', updated_at: new Date().toISOString() })
+            .eq('id', id).eq('school_id', schoolId);
+    }
+    return res.json({ ok: true, vinculados: ids.length, suma, monto });
 });
 
 // ── POST /:id/aplicar — a un cobro que ya existe ────────────────────────────
