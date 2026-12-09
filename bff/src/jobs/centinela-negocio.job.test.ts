@@ -6,12 +6,13 @@ vi.mock('../services/avisos-correo.service', () => ({
     escaparHtml: (s: string) => s,
     fechaColombia: () => '2026-12-09',
 }));
-import { clasificarErrorProveedor, agruparErrores, resumirPorEscuela, runCentinelaNegocio, centinelaNegocioActivo } from './centinela-negocio.job';
+import { clasificarErrorProveedor, agruparErrores, resumirPorEscuela, runCentinelaNegocio, centinelaNegocioActivo, evaluarUsoEscuelas, esLunesColombia } from './centinela-negocio.job';
 
 const AHORA = Date.parse('2026-12-09T13:00:00Z');
 const hace = (d: number) => new Date(AHORA - d * 86400_000).toISOString();
 const vacio = async () => [] as any[];
 const base = {
+    asistencia90d: vacio,
     erroresDeProveedor: vacio, solicitudesUnion: vacio, porClasificar: vacio, pagosPorValidar: vacio,
     nombresDeEscuelas: async () => new Map([['s1', 'Monster']]),
 };
@@ -47,5 +48,16 @@ describe('centinela de negocio', () => {
         expect(centinelaNegocioActivo({ NODE_ENV: 'production' } as any)).toBe(true);
         expect(centinelaNegocioActivo({ NODE_ENV: 'development' } as any)).toBe(false);
         expect(centinelaNegocioActivo({ NODE_ENV: 'production', DISABLE_CENTINELA_NEGOCIO: 'true' } as any)).toBe(false);
+    });
+    it('detecta caída y parada de asistencia', () => {
+        const mk = (id: string, dias: number, n: number) => Array.from({ length: n }, () => ({ school_id: id, created_at: hace(dias) }));
+        const filas = [...mk('cae', 10, 40), ...mk('cae', 45, 200), ...mk('para', 50, 150), ...mk('sana', 5, 200), ...mk('sana', 40, 200), ...mk('chica', 50, 10)];
+        const r = evaluarUsoEscuelas(filas, AHORA);
+        expect(r.map((x) => x.schoolId).sort()).toEqual(['cae', 'para']);
+        expect(r.find((x) => x.schoolId === 'para')!.motivo).toMatch(/sin asistencia hace 50/);
+    });
+    it('solo los lunes (hora Colombia) mira el uso', () => {
+        expect(esLunesColombia(Date.parse('2026-12-07T15:00:00Z'))).toBe(true);
+        expect(esLunesColombia(AHORA)).toBe(false);
     });
 });
