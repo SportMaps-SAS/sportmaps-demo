@@ -35,6 +35,7 @@ import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { supabase } from '../config/supabase';
 import { clientIp } from '../utils/clientIp';
 import { extractReceiptWithFallback, listConfiguredProviders, tipoPorFirma } from './ocr.service';
+import { leerComprobantePorPlantilla, type LecturaPlantilla } from './comprobante-plantillas.service';
 import type { Verdict } from './receipt-verdict';
 import type { EvaluateResult } from './receipt-approval.service';
 
@@ -319,7 +320,13 @@ async function sellarArchivo(
 
         // 2. UNA lectura (OpenAI y Claude también leen PDF).
         const lectura = await extractReceiptWithFallback(listConfiguredProviders(), base64, mime);
-        if (!lectura) return await escribirLecturaFallida(p, ruta, sha, 'ocr', log);
+        if (!lectura) {
+            // Ningún lector de IA respondió. Respaldo sin IA (apagado por defecto): si lee el monto,
+            // queda como pista para quien valida; el cobro sigue en amarillo y se vuelve a leer solo.
+            const parcial = await leerComprobantePorPlantilla(base64, mime);
+            if (parcial) return await escribirLecturaParcial(p, ruta, sha, parcial, log);
+            return await escribirLecturaFallida(p, ruta, sha, 'ocr', log);
+        }
 
         // 3. Veredicto con los datos REALES del cobro y escritura con service role.
         const esperado = d.montoEsperadoDelComprobante(p);
@@ -399,6 +406,48 @@ async function escribirLecturaFallida(
         return fallo(500, 'No se pudo sellar el comprobante.');
     }
     (log ?? console).warn?.({ paymentId: p.id, etapa }, '[sellado] lectura fallida → amarillo, revisión manual');
+    const escrito = Array.isArray(data) ? data.length > 0 : true;
+    return { ok: true, verdict: escrito ? 'amarillo' : null, action: 'none', motivo: escrito ? 'lectura_fallida' : 'archivo_cambio' };
+}
+
+/**
+ * Los lectores de IA no respondieron pero el respaldo por plantilla leyó el MONTO. Queda AMARILLO con
+ * el mismo motivo LECTURA_FALLIDA (etapa 'ocr'), así que NO abre glosa, sale del barrido y el job de
+ * relectura lo vuelve a leer con la IA cuando responda (y sobrescribe esto). Solo guarda monto y banco:
+ * sin fecha, destino ni referencia no puede ser verde, y nunca se aprueba solo (no es lectura A/B).
+ */
+async function escribirLecturaParcial(
+    p: CobroParaSellar,
+    receiptUrlLeido: string,
+    sha: string | null,
+    lectura: LecturaPlantilla,
+    log?: Logger,
+): Promise<ResultadoSellado> {
+    const montoTexto = lectura.amount.toLocaleString('es-CO');
+    const motivo = {
+        check: 0,
+        code: MOTIVO_LECTURA_FALLIDA,
+        level: 'amarillo' as const,
+        message: `El lector automático no respondió. El lector de respaldo leyó un monto de $${montoTexto} (${lectura.bank}); falta confirmar fecha y destino con la foto. Se vuelve a leer solo cuando el lector responda.`,
+        detail: { etapa: 'ocr', parcial: 'plantillas', monto_leido: lectura.amount },
+    };
+    const { data, error } = await supabase.from('payments').update({
+        ...LECTURA_VACIA,
+        ocr_amount: lectura.amount,
+        ocr_bank: lectura.bank,
+        ocr_provider: 'plantillas',
+        receipt_image_sha256: sha,
+        receipt_image_sha256_source: sha ? 'server_verified' : null,
+        receipt_verdict: 'amarillo',
+        receipt_verdict_reasons: [motivo],
+        receipt_verdict_at: new Date().toISOString(),
+    }).eq('id', p.id).eq('status', 'awaiting_approval').eq('receipt_url', receiptUrlLeido).select('id');
+    if (error) {
+        if ((error as { code?: string }).code === '23505') return await rechazarPorDuplicado(p, log);
+        (log ?? console).warn?.({ paymentId: p.id, err: error.message }, '[sellado] no se pudo marcar la lectura parcial');
+        return fallo(500, 'No se pudo sellar el comprobante.');
+    }
+    (log ?? console).warn?.({ paymentId: p.id, banco: lectura.bank }, '[sellado] lectura parcial por plantilla → amarillo, revisión manual');
     const escrito = Array.isArray(data) ? data.length > 0 : true;
     return { ok: true, verdict: escrito ? 'amarillo' : null, action: 'none', motivo: escrito ? 'lectura_fallida' : 'archivo_cambio' };
 }
