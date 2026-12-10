@@ -19,6 +19,7 @@ import {
   analyzeVolleyball, isVolleyballAnalyzer,
   type Arm, type PoseSample, type VolleyballAnalysis,
 } from '@/lib/biomech/volleyball';
+import type { BiomechScore } from './BiomechResultCard';
 import { analyzeGymSet, isGymAnalyzer, type GymAnalyzerCode, type GymSetAnalysis } from '@/lib/biomech/gymSet';
 
 // ── Tipos ─────────────────────────────────────────────────────────────────────
@@ -113,6 +114,7 @@ export function BiomechCaptureModal({
   const [finalMetrics, setFinalMetrics] = useState<Record<string, number>>({});
   const [finalFlags,   setFinalFlags]   = useState<BiomechCaptureResult['flags']>([]);
   const [gymSet,       setGymSet]       = useState<GymSetAnalysis | null>(null);
+  const [scoreInfo,    setScoreInfo]    = useState<BiomechScore | null>(null);
   const [errorMsg,     setErrorMsg]     = useState('');
   const [captureSource, setCaptureSource] = useState<'camera' | 'upload'>('camera');
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
@@ -331,7 +333,7 @@ export function BiomechCaptureModal({
       await bffClient.patch(`/api/v1/athlete/biomech/captures/${captureId}/keypoints`, { keypoints: frames, fps, duration_seconds: Math.round(frames.length * SAMPLE_EVERY_N_FRAMES / fps), quality_score: frames.length > 10 ? 0.8 : 0.5 });
       const analyzeRes: any = await bffClient.post(`/api/v1/athlete/biomech/captures/${captureId}/analyze`, { metrics, rep_count: set?.reliable ? set.rep_count : null, reps: set?.reliable ? set.reps : undefined, is_assessment: false });
       const analysis = analyzeRes.data ?? analyzeRes;
-      setFinalMetrics(metrics); setGymSet(set); setFinalFlags(analysis.flags ?? []); setModalState('done');
+      setFinalMetrics(metrics); setGymSet(set); setScoreInfo((analysis.metrics?.score as BiomechScore | undefined) ?? null); setFinalFlags(analysis.flags ?? []); setModalState('done');
       recordedSamples.current = [];
       onComplete({ captureId, analysisId: analysis.id, metrics, flags: analysis.flags ?? [], reps: set?.reliable ? set.reps : [] });
       toast({ title: '¡Captura completada! 📊', description: `${meta.label} analizado correctamente.` });
@@ -342,7 +344,7 @@ export function BiomechCaptureModal({
 
   processRef.current = processAndSend;
 
-  const handleClose = () => { cleanup(); recordedSamples.current = []; setVolleyAnalysis(null); setModalState('loading'); setFinalMetrics({}); setGymSet(null); setFinalFlags([]); setErrorMsg(''); setFacingMode('user'); onClose(); };
+  const handleClose = () => { cleanup(); recordedSamples.current = []; setVolleyAnalysis(null); setModalState('loading'); setFinalMetrics({}); setGymSet(null); setScoreInfo(null); setFinalFlags([]); setErrorMsg(''); setFacingMode('user'); onClose(); };
   const handleSwitchCamera = useCallback(() => {
     cleanup();
     setModalState('loading');
@@ -737,6 +739,20 @@ export function BiomechCaptureModal({
                     Para mejorar: cámara fija, cuerpo completo a la vista y buena luz. Las métricas de abajo siguen siendo válidas.
                   </p>
                 )
+              )}
+              {scoreInfo && Array.isArray(scoreInfo.breakdown) && scoreInfo.breakdown.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Cómo te fue</p>
+                  <div className="space-y-1">
+                    {scoreInfo.breakdown.map(b => (
+                      <div key={b.metric} className="flex items-center gap-2 text-xs">
+                        <span className={b.ok ? 'text-green-500' : 'text-amber-500'}>{b.ok ? '✓' : '✗'}</span>
+                        <span className="font-medium">{b.etiqueta}</span>
+                      </div>
+                    ))}
+                  </div>
+                  {scoreInfo.tip && <p className="text-xs p-3 rounded-xl bg-primary/5 border border-primary/15 leading-snug">💡 {scoreInfo.tip}</p>}
+                </div>
               )}
               {Object.keys(finalMetrics).length > 0 && (
                 <div className="space-y-2">
