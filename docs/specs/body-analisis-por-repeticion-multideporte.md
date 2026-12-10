@@ -94,8 +94,8 @@ repetición.
   `speed_drop_pct` (frente a la repetición 1), `torso_lean_deg`.
 - La captura conserva un **resumen** (media, peor repetición, tendencia) para no romper `BiomechResultCard` ni
   `ClientProgressTab`.
-- **Datos:** si `biomech_analyses.metrics` es `jsonb`, las repeticiones entran como `metrics.reps[]` **sin migración**
-  *(por verificar en BOD-0, que ya debe versionar esa tabla)*. Si no, se necesita una migración mínima.
+- **Datos:** `biomech_analyses.metrics` es `jsonb` (verificado en la base el 2026-12-09), así que las repeticiones
+  entran como `metrics.reps[]` **sin migración**.
 - Los tiempos usan el reloj del video, no el de pared (ya hay un comentario de eso en el modal por la subida a 0,5×).
 
 ### M3. Puntuación 0–100 por repetición
@@ -127,15 +127,17 @@ puntaje = 100 − Σ peso(criterio) × severidad(valor frente a su rango)
 
 | Fase | Entrega | Familias | Piloto | Esfuerzo (estimado) | Depende de |
 |---|---|---|---|---|---|
-| **F0** | Cerrar `BOD-0`: versionar las 8 tablas de Body y corregir sus 5 hallazgos de seguridad | — | Interno | 2–3 días | Aprobación de la migración, una sola sesión aplica |
-| **F1** | Motor común (M1) + métricas por repetición (M2) con **gimnasio**: sentadilla hack, press inclinado, remo, y los nuevos **push press** y **peso muerto** | A | Un entrenador de gimnasio | 1–2 sem | F0 |
+| **F0** | ✅ **HECHA.** `BOD-0` está aplicada (migración `20261124100705`, commit `97b588f6`): 8 tablas versionadas y hallazgos 1, 2, 3 y 5 cerrados. Verificado en la base el 2026-12-09: `anon` sin privilegios, `ban_coach_insert` con alcance, policies `TO authenticated`. Queda el hallazgo 4 (`D-BOD-4`) | — | Interno | — | — |
+| **F1** | 🟡 **En curso (2026-12-09):** motor conectado a sentadilla hack, press inclinado y remo, con métricas por repetición en `metrics.reps[]` (sin migración); **falta** push press y peso muerto (necesitan migración de catálogo: plan aparte). Motor común (M1) + métricas por repetición (M2) con **gimnasio**: sentadilla hack, press inclinado, remo, y los nuevos **push press** y **peso muerto** | A | Un entrenador de gimnasio | 1–2 sem | F0 |
 | **F2** | Puntuación (M3) + consejos (M4) para la familia A, con desglose en pantalla | A | Mismo | 1 sem | F1 |
 | **F3** | Lo mismo para **vóley** (saque y remate por intento) y **salto vertical** | B, C | Carmel (`D-BOD-1`) | 1–2 sem | F2 y ficha `BOD-1` |
 | **F4** | **Velocidad y trayectoria de la barra** aproximadas con la muñeca, con escala por la altura del deportista | A | Mismo | por estimar, opcional | F2. Ver §6 |
 | **F5** | Nuevas familias por demanda: carrera, patada, postura. Una por vez | D, E, F | Quien lo pida | por estimar | Demanda real |
 
-F0 no se salta: `ban_coach_insert` deja a cualquier autenticado insertar anotaciones en una captura ajena, y las tablas
-siguen sin migración.
+F0 ya está cerrada. El hallazgo 4 (aislamiento indirecto por escuela) queda resuelto como decisión `D-BOD-4`
+(2026-12-09): **el historial se queda en la escuela donde se creó**; si el atleta cambia de escuela, solo lo ve la nueva
+escuela con un permiso explícito (`biomech_access_grants`), que ya existe. Es lo más seguro para menores y no requiere
+migración nueva: lo que hay que verificar en F1 es que ninguna política lea capturas de otra escuela sin ese permiso.
 
 ## 6. Velocidad de la barra: fuera de las cuatro, con una advertencia
 
@@ -160,11 +162,11 @@ velocidad como con un encoder. Queda como F4 y se presenta como tendencia, no co
 
 | # | Decisión | Bloquea |
 |---|---|---|
-| **B1** | Orden de familias: ¿gimnasio primero (F1, lo que pidió esta mejora) o vóley primero (el piloto ya aprobado en `D-BOD-1`)? Recomendación: el motor es común, así que **gimnasio primero** y vóley en F3 | F1 |
-| **B2** | ¿Quién calibra la puntuación y firma los consejos? Se junta con `D-BOD-2` (quién valida las fichas) | F2 |
-| **B3** | **El puntaje a menores:** un número por repetición puede desanimar a un niño. Recomendación: lo ve primero el entrenador, y el deportista ve el desglose y el consejo, sin ranking ni comparación con otros | F2 |
-| **B4** | ¿Se acepta la velocidad de barra como «tendencia orientativa» (F4) o se descarta? | F4 |
-| **B5** | Cobro: ¿entra en el addon `biomech` existente? (`D-BOD-7`) | F2 |
+| **B1** | ✅ **Resuelta 2026-12-09 (recomendación aprobada por el usuario): gimnasio primero (F1) y vóley en F3.** El motor es común | F1 |
+| **B2** | ✅ **Resuelta 2026-12-09: no hace falta un validador externo para arrancar.** Los umbrales salen de `exercise_analyzers.thresholds` (ya existen y son editables por ejercicio), con valores conservadores de la técnica estándar; la puntuación muestra su fórmula y cada consejo lleva la etiqueta «orientativo, no reemplaza a tu entrenador». El entrenador del piloto de gimnasio ajusta umbrales desde el mismo panel durante F1/F2; no bloquea la construcción | F2 |
+| **B3** | ✅ **Resuelta 2026-12-09 (recomendación aprobada por el usuario): el puntaje a menores lo ve primero el entrenador;** el deportista ve el desglose y el consejo, sin ranking ni comparación con otros | F2 |
+| **B4** | ✅ **Resuelta 2026-12-09 (recomendación aprobada por el usuario): la velocidad de barra se acepta solo como tendencia orientativa** para comparar repeticiones del mismo set, no como m/s exactos (F4, opcional) | F4 |
+| **B5** | ✅ **Resuelta 2026-12-09: entra en el addon `biomech` existente, sin precio nuevo.** Es mejorar lo que ya se vende; nada se cobra aparte (`D-BOD-7`) | F2 |
 
 ## 9. Qué no se hace sin aprobación explícita
 
@@ -172,3 +174,29 @@ velocidad como con un encoder. Queda como F4 y se presenta como tendencia, no co
 - Guardar video de menores.
 - Anunciar el puntaje como medición exacta.
 - Subir nada a `main`.
+
+## 10. F1-bis — Ejercicios que se pueden grabar sin máquina (plan de catálogo, 2026-12-09)
+
+El motor de repeticiones ya soporta (código en `frontend/src/lib/biomech/gymSet.ts`, probado) estos ejercicios además
+de hack squat, press inclinado y remo. **No se pueden elegir en la app hasta aplicar la migración de catálogo**, porque
+`biomech_captures.analyzer_code` tiene FK a `exercise_analyzers.code`.
+
+| Código | Ejercicio | Cámara | Cuenta por | Métricas por repetición |
+|---|---|---|---|---|
+| `squat` | Sentadilla libre / con barra | Frente | cadera baja | profundidad, valgo de rodilla, simetría de cadera |
+| `pushup` | Flexión de pecho | Lado | hombros bajan | codo mínimo, rango de codo, desviación de la línea del cuerpo, simetría |
+| `lunge` | Zancada | Lado | cadera baja | rodilla mínima, inclinación del torso |
+| `pullup` | Dominada | Frente o lado | cadera sube | rango de codo, balanceo del cuerpo |
+| `deadlift` | Peso muerto | Lado | cadera sube | ángulo mínimo del torso, ángulo de cadera en el cierre |
+| `push_press` | Push press | Lado | muñeca sube | rodilla mínima (el dip), codo en el cierre, inclinación del torso |
+
+Migración propuesta (una sola, **solo datos, sin DDL**: no recarga el esquema de PostgREST):
+1. `INSERT … ON CONFLICT (code) DO NOTHING` de las 6 filas en `exercise_analyzers` (nombre, descripción, landmarks
+   clave, lista de métricas y `thresholds` conservadores, editables luego por el entrenador).
+2. `INSERT` de los patrones de nombre en `exercise_analyzer_mappings` (p. ej. «flexión», «push up», «zancada», «lunge»,
+   «dominada», «pull up», «peso muerto», «deadlift», «push press») para que la rutina detecte sola el analizador.
+3. Sin tablas ni funciones nuevas: no hay `GRANT` ni RLS que cambiar.
+
+Después de aplicarla: ampliar la lista del selector del entrenador (`RoutineFormModal.tsx`), los tipos de
+`SessionExecution.tsx` y el `computeFlags` del BFF para las métricas nuevas (banderas y puntaje van en F2).
+Plantas del plan de seguridad de datos: ninguna cambia (siguen siendo solo coordenadas, sin video).

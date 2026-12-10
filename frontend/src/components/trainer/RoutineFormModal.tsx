@@ -41,6 +41,12 @@ const BIOMECH_ANALYZERS = [
   { code: 'hack_squat',    label: 'Sentadilla Hack'  },
   { code: 'incline_press', label: 'Press Inclinado'  },
   { code: 'row',           label: 'Remo'             },
+  { code: 'squat',         label: 'Sentadilla'       },
+  { code: 'pushup',        label: 'Flexión de pecho' },
+  { code: 'lunge',         label: 'Zancada'          },
+  { code: 'pullup',        label: 'Dominada'         },
+  { code: 'deadlift',      label: 'Peso muerto'      },
+  { code: 'push_press',    label: 'Push press'       },
 ] as const;
 
 // Mapeo local para detección inmediata sin latencia
@@ -67,6 +73,24 @@ const NAME_PATTERNS: Array<{ pattern: string; code: string }> = [
   { pattern: 'seated row',         code: 'row'           },
   { pattern: 'remo con',           code: 'row'           },
   { pattern: 'remo en',            code: 'row'           },
+  // Peso corporal y barra (van DESPUÉS de hack squat: «sentadilla hack» ya salió arriba)
+  { pattern: 'push press',         code: 'push_press'    },
+  { pattern: 'flexion',            code: 'pushup'        },
+  { pattern: 'flexión',            code: 'pushup'        },
+  { pattern: 'push up',            code: 'pushup'        },
+  { pattern: 'push-up',            code: 'pushup'        },
+  { pattern: 'pushup',             code: 'pushup'        },
+  { pattern: 'zancada',            code: 'lunge'         },
+  { pattern: 'lunge',              code: 'lunge'         },
+  { pattern: 'desplante',          code: 'lunge'         },
+  { pattern: 'dominada',           code: 'pullup'        },
+  { pattern: 'pull up',            code: 'pullup'        },
+  { pattern: 'pull-up',            code: 'pullup'        },
+  { pattern: 'chin up',            code: 'pullup'        },
+  { pattern: 'peso muerto',        code: 'deadlift'      },
+  { pattern: 'deadlift',           code: 'deadlift'      },
+  { pattern: 'sentadilla',         code: 'squat'         },
+  { pattern: 'squat',              code: 'squat'         },
 ];
 
 function detectAnalyzerCode(block: any): string | null {

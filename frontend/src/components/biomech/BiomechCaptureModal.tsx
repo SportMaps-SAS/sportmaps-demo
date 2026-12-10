@@ -19,6 +19,7 @@ import {
   analyzeVolleyball, isVolleyballAnalyzer,
   type Arm, type PoseSample, type VolleyballAnalysis,
 } from '@/lib/biomech/volleyball';
+import { analyzeGymSet, isGymAnalyzer, type GymAnalyzerCode, type GymSetAnalysis } from '@/lib/biomech/gymSet';
 
 // ── Tipos ─────────────────────────────────────────────────────────────────────
 interface Landmark { x: number; y: number; z: number; visibility?: number; }
@@ -29,13 +30,15 @@ export interface BiomechCaptureResult {
   analysisId: string;
   metrics:    Record<string, number>;
   flags:      Array<{ metric: string; severity: string }>;
+  /** Repeticiones detectadas (vacío si la señal no fue confiable). */
+  reps?:      GymSetAnalysis['reps'];
 }
 
 export interface BiomechCaptureModalProps {
   open:           boolean;
   onClose:        () => void;
   onComplete:     (result: BiomechCaptureResult) => void;
-  analyzerCode:   'hack_squat' | 'incline_press' | 'row' | 'volleyball_serve' | 'volleyball_spike';
+  analyzerCode:   GymAnalyzerCode | 'volleyball_serve' | 'volleyball_spike';
   sessionPlanId?: string;
   enrollmentId?:  string;
   /** No se usa en los analizadores de voleibol (no persisten). */
@@ -53,6 +56,12 @@ const ANALYZER_META: Record<string, { label: string; tip: string }> = {
   hack_squat:    { label: 'Sentadilla Hack',  tip: 'Posicionarte de frente a la cámara. Cuerpo completo visible — rodillas y pies incluidos.' },
   incline_press: { label: 'Press Inclinado',  tip: 'Posicionarte de lado a la cámara. Hombros, codos y muñecas deben estar visibles.' },
   row:           { label: 'Remo',             tip: 'Posicionarte de lado a la cámara. Hombros, caderas y codos deben estar visibles.' },
+  squat:         { label: 'Sentadilla',       tip: 'Posicionarte de frente a la cámara. Cuerpo completo visible — rodillas y pies incluidos.' },
+  pushup:        { label: 'Flexión de pecho', tip: 'Cámara fija a la altura del suelo, de lado. Cuerpo completo visible, de manos a pies.' },
+  lunge:         { label: 'Zancada',          tip: 'Posicionarte de lado a la cámara. Cuerpo completo visible, con ambas piernas.' },
+  pullup:        { label: 'Dominada',         tip: 'Posicionarte de frente o de lado, con la barra y el cuerpo completo visibles.' },
+  deadlift:      { label: 'Peso muerto',      tip: 'Posicionarte de lado a la cámara. Hombros, cadera, rodillas y pies visibles.' },
+  push_press:    { label: 'Push press',       tip: 'Posicionarte de lado a la cámara. Cuerpo completo visible, con los brazos en todo el recorrido.' },
   volleyball_serve: { label: 'Saque de voleibol', tip: 'Cámara fija, de lado y a 3–5 m, con el cuerpo completo (pies incluidos) durante todo el gesto. Graba a 60 fps o más.' },
   volleyball_spike: { label: 'Remate de voleibol', tip: 'Cámara fija, de lado y a 4–6 m, con el cuerpo completo (pies incluidos) desde la carrera hasta el aterrizaje. Graba a 60 fps o más.' },
 };
@@ -61,6 +70,12 @@ const KEY_LANDMARKS: Record<string, number[]> = {
   hack_squat:    [23, 24, 25, 26, 27, 28],
   incline_press: [11, 12, 13, 14, 15, 16],
   row:           [11, 12, 13, 14, 23, 24],
+  squat:         [23, 24, 25, 26, 27, 28],
+  pushup:        [11, 12, 13, 14, 15, 16, 23, 24],
+  lunge:         [23, 24, 25, 26, 27, 28],
+  pullup:        [11, 12, 13, 14, 15, 16, 23, 24],
+  deadlift:      [11, 12, 23, 24, 25, 26],
+  push_press:    [11, 12, 13, 14, 15, 16, 23, 24],
   volleyball_serve: [11, 12, 13, 14, 15, 16, 27, 28],
   volleyball_spike: [11, 12, 13, 14, 15, 16, 27, 28],
 };
@@ -73,70 +88,6 @@ const SKELETON_CONNECTIONS = [
   [23,25],[24,26],[25,27],[26,28],
   [27,29],[28,30],[29,31],[30,32],
 ];
-
-// ── Helpers geométricos ───────────────────────────────────────────────────────
-function angleBetween(a: Landmark, b: Landmark, c: Landmark): number {
-  const ba = { x: a.x - b.x, y: a.y - b.y };
-  const bc = { x: c.x - b.x, y: c.y - b.y };
-  const dot = ba.x * bc.x + ba.y * bc.y;
-  const mag = Math.sqrt(ba.x**2 + ba.y**2) * Math.sqrt(bc.x**2 + bc.y**2);
-  if (mag === 0) return 0;
-  return Math.acos(Math.max(-1, Math.min(1, dot / mag))) * (180 / Math.PI);
-}
-function valgusAngle2D(hip: Landmark, knee: Landmark, ankle: Landmark): number {
-  const v_ha = { x: ankle.x - hip.x, y: ankle.y - hip.y };
-  const v_hk = { x: knee.x - hip.x, y: knee.y - hip.y };
-  const dot = v_ha.x * v_hk.x + v_ha.y * v_hk.y;
-  const mag = Math.sqrt(v_ha.x**2 + v_ha.y**2) * Math.sqrt(v_hk.x**2 + v_hk.y**2);
-  if (mag === 0) return 0;
-  return Math.acos(Math.max(-1, Math.min(1, dot / mag))) * (180 / Math.PI);
-}
-function midpoint(a: Landmark, b: Landmark): Landmark {
-  return { x: (a.x+b.x)/2, y: (a.y+b.y)/2, z: (a.z+b.z)/2 };
-}
-function round2(n: number): number { return Math.round(n * 100) / 100; }
-
-// ── Métricas ──────────────────────────────────────────────────────────────────
-function computeMetrics(frames: Frame[], code: string): Record<string, number> {
-  if (frames.length < 3) return {};
-  const m: Record<string, number> = {};
-
-  if (code === 'hack_squat') {
-    const lv = frames.map(f => valgusAngle2D(f[23], f[25], f[27]));
-    const rv = frames.map(f => valgusAngle2D(f[24], f[26], f[28]));
-    m.knee_valgus_angle = round2((lv.reduce((s,v)=>s+v,0)/lv.length + rv.reduce((s,v)=>s+v,0)/rv.length)/2);
-    const sHipY = (frames[0][23].y + frames[0][24].y) / 2;
-    const maxHipY = Math.max(...frames.map(f => (f[23].y + f[24].y) / 2));
-    const ankleY  = (frames[0][27].y + frames[0][28].y) / 2;
-    const range = ankleY - sHipY;
-    m.squat_depth = round2(range > 0.01 ? Math.min(1, (maxHipY - sHipY) / range) : 0.5);
-    const diffs = frames.map(f => Math.abs(f[23].y - f[24].y));
-    m.hip_symmetry = round2(diffs.reduce((s,v)=>s+v,0) / diffs.length);
-  }
-
-  if (code === 'incline_press') {
-    const le = frames.map(f => angleBetween(f[11], f[13], f[15]));
-    const re = frames.map(f => angleBetween(f[12], f[14], f[16]));
-    m.elbow_rom = round2(((Math.max(...le)-Math.min(...le)) + (Math.max(...re)-Math.min(...re))) / 2);
-    const baseY = (frames[0][11].y + frames[0][12].y) / 2;
-    const minY  = Math.min(...frames.map(f => (f[11].y + f[12].y) / 2));
-    m.shoulder_compensation = round2(Math.max(0, (baseY - minY) * 90));
-    const sym = frames.map((_,i) => Math.abs(le[i] - re[i]));
-    m.bilateral_symmetry = round2(sym.reduce((s,v)=>s+v,0) / sym.length);
-  }
-
-  if (code === 'row') {
-    const la = frames.map(f => angleBetween(midpoint(f[11],f[12]), midpoint(f[23],f[24]), midpoint(f[25],f[26])));
-    m.lumbar_hyperextension = round2(Math.max(0, Math.max(...la) - 160));
-    const ta = frames.map(f => { const h=midpoint(f[23],f[24]), s=midpoint(f[11],f[12]); return Math.abs(Math.atan2(s.x-h.x, h.y-s.y)*(180/Math.PI)); });
-    m.torso_angle = round2(ta.reduce((s,v)=>s+v,0) / ta.length);
-    const le2 = frames.map(f => angleBetween(f[11],f[13],f[15]));
-    const re2 = frames.map(f => angleBetween(f[12],f[14],f[16]));
-    m.pull_symmetry = round2(Math.abs((Math.max(...le2)-Math.min(...le2)) - (Math.max(...re2)-Math.min(...re2))));
-  }
-
-  return m;
-}
 
 // ── Componente ────────────────────────────────────────────────────────────────
 export function BiomechCaptureModal({
@@ -161,6 +112,7 @@ export function BiomechCaptureModal({
   const [countdown,    setCountdown]    = useState(MAX_RECORDING_SECONDS);
   const [finalMetrics, setFinalMetrics] = useState<Record<string, number>>({});
   const [finalFlags,   setFinalFlags]   = useState<BiomechCaptureResult['flags']>([]);
+  const [gymSet,       setGymSet]       = useState<GymSetAnalysis | null>(null);
   const [errorMsg,     setErrorMsg]     = useState('');
   const [captureSource, setCaptureSource] = useState<'camera' | 'upload'>('camera');
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
@@ -258,6 +210,8 @@ export function BiomechCaptureModal({
                 });
               } else if (frameCountRef.current % SAMPLE_EVERY_N_FRAMES === 0) {
                 recordedFrames.current.push([...landmarks]);
+                // Mismo cuadro con su tiempo: el motor de repeticiones necesita saber cuándo ocurrió.
+                recordedSamples.current.push({ t: upload ? video.currentTime : nowMs / 1000, lms: [...landmarks] });
               }
               // En subida el reloj de pared no sirve (reproducción a 0,5×): se usa el del video.
               const elapsedS = upload ? video.currentTime : (nowMs - recordingStart.current) / 1000;
@@ -369,15 +323,17 @@ export function BiomechCaptureModal({
     if (isVolleyballAnalyzer(analyzerCode)) { processVolleyball(); return; }
     try {
       const frames = recordedFrames.current;
-      const metrics = computeMetrics(frames, analyzerCode);
+      const set = isGymAnalyzer(analyzerCode) ? analyzeGymSet(recordedSamples.current, analyzerCode) : null;
+      const metrics = set?.metrics ?? {};
       const fps = frames.length > 0 ? Math.round((frames.length / MAX_RECORDING_SECONDS) * SAMPLE_EVERY_N_FRAMES * 10) / 10 : 10;
       const captureRes: any = await bffClient.post('/api/v1/athlete/biomech/captures', { school_id: schoolId, session_plan_id: sessionPlanId??null, enrollment_id: enrollmentId??null, analyzer_code: analyzerCode, block_index: blockIndex??null, source: sessionPlanId ? 'session' : 'voluntary' });
       const captureId: string = captureRes.data?.id ?? captureRes.id;
       await bffClient.patch(`/api/v1/athlete/biomech/captures/${captureId}/keypoints`, { keypoints: frames, fps, duration_seconds: Math.round(frames.length * SAMPLE_EVERY_N_FRAMES / fps), quality_score: frames.length > 10 ? 0.8 : 0.5 });
-      const analyzeRes: any = await bffClient.post(`/api/v1/athlete/biomech/captures/${captureId}/analyze`, { metrics, rep_count: Math.max(1, Math.round(frames.length / (fps / SAMPLE_EVERY_N_FRAMES * 2))), is_assessment: false });
+      const analyzeRes: any = await bffClient.post(`/api/v1/athlete/biomech/captures/${captureId}/analyze`, { metrics, rep_count: set?.reliable ? set.rep_count : null, reps: set?.reliable ? set.reps : undefined, is_assessment: false });
       const analysis = analyzeRes.data ?? analyzeRes;
-      setFinalMetrics(metrics); setFinalFlags(analysis.flags ?? []); setModalState('done');
-      onComplete({ captureId, analysisId: analysis.id, metrics, flags: analysis.flags ?? [] });
+      setFinalMetrics(metrics); setGymSet(set); setFinalFlags(analysis.flags ?? []); setModalState('done');
+      recordedSamples.current = [];
+      onComplete({ captureId, analysisId: analysis.id, metrics, flags: analysis.flags ?? [], reps: set?.reliable ? set.reps : [] });
       toast({ title: '¡Captura completada! 📊', description: `${meta.label} analizado correctamente.` });
     } catch (err: any) {
       setErrorMsg(err?.message ?? 'Error al procesar la captura.'); setModalState('error');
@@ -386,7 +342,7 @@ export function BiomechCaptureModal({
 
   processRef.current = processAndSend;
 
-  const handleClose = () => { cleanup(); recordedSamples.current = []; setVolleyAnalysis(null); setModalState('loading'); setFinalMetrics({}); setFinalFlags([]); setErrorMsg(''); setFacingMode('user'); onClose(); };
+  const handleClose = () => { cleanup(); recordedSamples.current = []; setVolleyAnalysis(null); setModalState('loading'); setFinalMetrics({}); setGymSet(null); setFinalFlags([]); setErrorMsg(''); setFacingMode('user'); onClose(); };
   const handleSwitchCamera = useCallback(() => {
     cleanup();
     setModalState('loading');
@@ -741,6 +697,46 @@ export function BiomechCaptureModal({
                     </div>
                   ))}
                 </div>
+              )}
+              {gymSet && (
+                gymSet.reliable ? (
+                  <div className="space-y-2">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+                      {gymSet.rep_count} {gymSet.rep_count === 1 ? 'repetición detectada' : 'repeticiones detectadas'}
+                    </p>
+                    <div className="rounded-xl border border-border/30 overflow-hidden">
+                      <table className="w-full text-xs">
+                        <thead className="bg-muted/40 text-[9px] uppercase tracking-widest text-muted-foreground">
+                          <tr>
+                            <th className="py-1.5 px-2 text-left">#</th>
+                            <th className="py-1.5 px-2 text-right">Ida (s)</th>
+                            <th className="py-1.5 px-2 text-right">Pausa (s)</th>
+                            <th className="py-1.5 px-2 text-right">Vuelta (s)</th>
+                            <th className="py-1.5 px-2 text-right">Velocidad</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {gymSet.reps.map(r => (
+                            <tr key={r.index} className="border-t border-border/20">
+                              <td className="py-1.5 px-2 font-bold">{r.index}</td>
+                              <td className="py-1.5 px-2 text-right tabular-nums">{r.to_peak_s}</td>
+                              <td className="py-1.5 px-2 text-right tabular-nums">{r.hold_s}</td>
+                              <td className="py-1.5 px-2 text-right tabular-nums">{r.from_peak_s}</td>
+                              <td className="py-1.5 px-2 text-right tabular-nums">{r.speed_drop_pct > 0 ? `−${r.speed_drop_pct}%` : r.index === 1 ? 'base' : '='}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    {gymSet.incompleteAtEnd && <p className="text-[10px] text-muted-foreground">La última repetición quedó a medias y no se cuenta.</p>}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground p-3 bg-muted/30 rounded-xl border border-border/30">
+                    No pudimos separar las repeticiones con seguridad
+                    {gymSet.reason === 'senal_plana' ? ' (casi no hubo movimiento)' : gymSet.reason === 'baja_confianza' ? ' (el movimiento no fue lo bastante claro)' : ''}.
+                    Para mejorar: cámara fija, cuerpo completo a la vista y buena luz. Las métricas de abajo siguen siendo válidas.
+                  </p>
+                )
               )}
               {Object.keys(finalMetrics).length > 0 && (
                 <div className="space-y-2">

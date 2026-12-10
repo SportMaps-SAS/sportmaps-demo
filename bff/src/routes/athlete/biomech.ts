@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { supabase } from '../../config/supabase';
 import { validarCapturaBiomecanica, validarGrantBiomecanico } from './biomechAlcance';
+import { sanearReps } from '../../services/biomech-reps';
 
 const router = Router();
 
@@ -165,7 +166,7 @@ router.post('/biomech/captures/:captureId/analyze', async (req: Request, res: Re
     try {
         const { captureId } = req.params;
         const { id: athleteId } = req.user;
-        const { metrics, rep_count, is_assessment } = req.body;
+        const { metrics, rep_count, reps, is_assessment } = req.body;
 
         if (!metrics || typeof metrics !== 'object') return res.status(400).json({ error: 'metrics es requerido (objeto con valores numéricos).' });
 
@@ -181,6 +182,8 @@ router.post('/biomech/captures/:captureId/analyze', async (req: Request, res: Re
 
         const thresholds: Record<string, number> = (analyzer as any)?.thresholds ?? {};
         const flags = computeFlags(metrics, thresholds);
+        // Las repeticiones viajan aparte de `metrics` (que solo trae números para banderas y línea base).
+        const repsGuardadas = sanearReps(reps);
 
         const criticalFlags = flags.filter(f => f.severity === 'critical').length;
         const quality_rating = criticalFlags >= 2 ? 'poor' : criticalFlags === 1 ? 'acceptable' : 'good';
@@ -192,7 +195,7 @@ router.post('/biomech/captures/:captureId/analyze', async (req: Request, res: Re
 
         const { data: analysis, error: analysisError } = await supabase
             .from('biomech_analyses')
-            .insert({ capture_id: captureId, analyzer_code: (capture as any).analyzer_code, rep_count: rep_count ?? null, metrics, flags, summary, quality_rating, processed_at: new Date().toISOString() })
+            .insert({ capture_id: captureId, analyzer_code: (capture as any).analyzer_code, rep_count: rep_count ?? null, metrics: repsGuardadas.length > 0 ? { ...metrics, reps: repsGuardadas } : metrics, flags, summary, quality_rating, processed_at: new Date().toISOString() })
             .select().single();
 
         if (analysisError) throw analysisError;
