@@ -26,8 +26,14 @@ describe('bloquePendientes', () => {
         expect(b).toContain('p2: Excusar a Mariana López');
         expect(b).not.toContain('b-1');
     });
-    it('sin pendientes no agrega nada', () => {
-        expect(bloquePendientes([])).toBe('');
+    it('sin pendientes (lista leída y vacía) dice «Ninguna» dentro del bloque', () => {
+        const b = bloquePendientes([]);
+        expect(b).toContain('<propuestas_pendientes>');
+        expect(b).toContain('Ninguna.');
+        expect(b).toContain('</propuestas_pendientes>');
+    });
+    it('si no se pudo leer (null) no agrega nada: callar antes que afirmar «Ninguna»', () => {
+        expect(bloquePendientes(null)).toBe('');
     });
 });
 
