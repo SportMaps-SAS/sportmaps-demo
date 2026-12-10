@@ -8,7 +8,8 @@
  * Convención de la señal guía `s(t)`: el valor SUBE hacia el punto extremo de la repetición.
  *   - sentadilla / hack squat: s = altura de cadera hacia abajo  → 'hip_down'
  *   - press / push press:      s = muñeca hacia arriba (lockout)  → 'wrist_up'
- *   - peso muerto:             s = cadera hacia arriba (cierre)   → 'hip_up'
+ *   - peso muerto, dominada:   s = cadera hacia arriba (cierre)   → 'hip_up'
+ *   - flexión de pecho:        s = hombros hacia abajo (fondo)    → 'shoulder_down'
  * El «pico» de cada repetición es ese extremo; las fases se miden hacia y desde el pico.
  *
  * Honestidad: si la señal es plana, ruidosa o está cortada, el resultado trae `reliable: false`
@@ -80,7 +81,7 @@ const DEFAULTS: Required<SegmentOptions> = {
 };
 
 // ── Señales guía desde la pose ────────────────────────────────────────────────
-export type GuideKind = 'hip_down' | 'wrist_up' | 'hip_up';
+export type GuideKind = 'hip_down' | 'wrist_up' | 'hip_up' | 'shoulder_down';
 
 const MIN_VIS = 0.5;
 
@@ -97,11 +98,11 @@ function meanY(lms: PoseSample['lms'], a: number, b: number): number | null {
 /** Construye la señal guía (el valor sube hacia el extremo) a partir de cuadros de pose. */
 export function guideSignal(samples: PoseSample[], kind: GuideKind): SignalPoint[] {
   return samples.map(s => {
-    const idx: [number, number] = kind === 'wrist_up' ? [15, 16] : [23, 24];
+    const idx: [number, number] = kind === 'wrist_up' ? [15, 16] : kind === 'shoulder_down' ? [11, 12] : [23, 24];
     const y = meanY(s.lms, idx[0], idx[1]);
     if (y === null) return { t: s.t, v: null };
     // y crece hacia abajo en la imagen: bajar cadera = y sube; subir muñeca/cadera = −y sube.
-    return { t: s.t, v: kind === 'hip_down' ? y : -y };
+    return { t: s.t, v: kind === 'hip_down' || kind === 'shoulder_down' ? y : -y };
   });
 }
 
