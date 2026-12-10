@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { Baremo, Evaluado, Posicion, Prueba } from '@/lib/bateria/types';
 import {
   agruparPruebas, ajustarContador, alternarChip, aplicabilidad, capturasDesde, claveSujeto, conOtra,
-  datosAspiranteValidos, datosDe, filaLote, filtrarEvaluados, GRUPO_CONVOCATORIA, grupoInicial, gruposDe, leerNumero, otraDe, progresoPrueba,
+  datosAspiranteValidos, datosDe, filaLote, filtrarEvaluados, GRUPO_CONVOCATORIA, GRUPO_MIOS, grupoInicial, gruposDe, leerNumero, otraDe, progresoPrueba,
   puedeSumar, quienLaHace, superponerCola, textoContador, textoPorPosicion, textoProgreso, tieneDato,
   valoresParaEnviar, vistaPrueba, type CapturaFila, type DatosPersona,
 } from './canchaModel';
@@ -264,6 +264,23 @@ describe('lista: filtro, grupos y armado desde lo guardado', () => {
     expect(grupoInicial('convocatoria', lista)).toBe(GRUPO_CONVOCATORIA);
     expect(grupoInicial('convocatoria', lista.slice(0, 2))).toBeNull();
     expect(grupoInicial('trimestre', lista)).toBeNull();
+  });
+  it('el entrenador abre en sus grupos: uno → ese grupo; varios → «Mis grupos»', () => {
+    const club = [ev('a', 'Ana', 't1'), ev('b', 'Beto', 't2'), ev('c', 'Caro', 't3'), ev('d', 'Dani', 't2')];
+    // Sin grupos propios (metodólogo, administración): «Todos».
+    expect(grupoInicial('trimestre', club, [])).toBeNull();
+    // Un grupo: ese grupo, sin chip extra.
+    expect(grupoInicial('trimestre', club, ['t2'])).toBe('t2');
+    expect(gruposDe(club, ['t2']).map((g) => g.id)).toEqual(['t1', 't2', 't3']);
+    // Varios: «Mis grupos» con cuántos deportistas, y filtra solo esos.
+    expect(grupoInicial('libre', club, ['t2', 't3', 'otro'])).toBe(GRUPO_MIOS);
+    expect(gruposDe(club, ['t2', 't3'])[0]).toEqual({ id: GRUPO_MIOS, nombre: 'Mis grupos (3)' });
+    expect(filtrarEvaluados(club, GRUPO_MIOS, '', ['t2', 't3']).map((e) => e.subject_id)).toEqual(['b', 'c', 'd']);
+    // Un grupo suyo que no está en la jornada no cuenta.
+    expect(grupoInicial('trimestre', club, ['otro'])).toBeNull();
+    // La convocatoria con aspirantes sigue mandando.
+    expect(grupoInicial('convocatoria', lista, ['t1'])).toBe(GRUPO_CONVOCATORIA);
+    expect(gruposDe(lista, ['t1', 't2']).map((g) => g.id)).toEqual([GRUPO_CONVOCATORIA, GRUPO_MIOS, 't1', 't2']);
   });
   it('capturas desde resultados + mediciones, y la cola manda', () => {
     const caps = capturasDesde(

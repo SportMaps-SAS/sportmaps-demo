@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Aspirante, Evaluado, Medicion, Posicion, Prueba, Resultado } from '@/lib/bateria/types';
-import { GRUPO_CONVOCATORIA } from '../cancha/canchaModel';
+import { GRUPO_CONVOCATORIA, GRUPO_MIOS } from '../cancha/canchaModel';
 import {
   FILTROS_VACIOS, admitibles, armarFilas, cerrables, columnasResumen, conteo, esCerrable, filasAspirantes,
   filtrarFilas, hojaExcel, opcionesDeFiltro, ordenarFilas, pruebasFaltantes, textoCelda,
@@ -135,6 +135,11 @@ describe('Resumen: filas', () => {
     expect(o.grupos).toEqual([{ id: GRUPO_CONVOCATORIA, nombre: 'Convocatoria (1)' }, { id: 't1', nombre: 'Sub-15 femenino' }]);
     expect(filtrarFilas(filas, { ...FILTROS_VACIOS, teamId: GRUPO_CONVOCATORIA }).every((f) => f.subjectType === 'aspirante')).toBe(true);
     expect(o.categorias).toEqual(['U15', 'U17']);
+    // Entrenador con un solo grupo en la jornada: sin chip «Mis grupos»; el filtro deja solo su grupo.
+    expect(opcionesDeFiltro(filas, ['t1']).grupos.map((g) => g.id)).toEqual([GRUPO_CONVOCATORIA, 't1']);
+    const mios = filtrarFilas(filas, { ...FILTROS_VACIOS, teamId: GRUPO_MIOS }, ['t1']);
+    expect(mios.length).toBeGreaterThan(0);
+    expect(mios.every((f) => f.teamId === 't1' && f.subjectType !== 'aspirante')).toBe(true);
     expect(conteo(filas)).toEqual({ total: 5, cerrados: 1, borradores: 3, sinEmpezar: 1, conFaltantes: 4 });
   });
 

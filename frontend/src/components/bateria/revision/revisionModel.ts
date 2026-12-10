@@ -11,7 +11,7 @@ import type {
 } from '@/lib/bateria/types';
 import { ETIQUETA_NIVEL, pct } from '@/lib/bateria/calculo';
 import { aplicaAPosicion, esSalto, type PruebaInfo } from '../informe/informeModel';
-import { GRUPO_CONVOCATORIA } from '../cancha/canchaModel';
+import { enGrupoFiltro, opcionesDeGrupo } from '../cancha/canchaModel';
 
 export type EstadoFila = EstadoResultado | 'sin_empezar';
 
@@ -207,10 +207,10 @@ export const FILTROS_VACIOS: FiltrosResumen = { teamId: null, categoria: null, s
 
 const normalizar = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 
-export function filtrarFilas(filas: FilaResumen[], f: FiltrosResumen): FilaResumen[] {
+export function filtrarFilas(filas: FilaResumen[], f: FiltrosResumen, misGrupos: readonly string[] = []): FilaResumen[] {
   const q = normalizar(f.texto ?? '');
   return filas.filter((r) => {
-    if (f.teamId === GRUPO_CONVOCATORIA ? r.subjectType !== 'aspirante' : (f.teamId && r.teamId !== f.teamId)) return false;
+    if (!enGrupoFiltro({ team_id: r.teamId, subject_type: r.subjectType }, f.teamId, misGrupos)) return false;
     if (f.categoria && (r.categoria ?? '') !== f.categoria) return false;
     if (f.soloFaltan && r.faltan.length === 0) return false;
     if (f.soloSinCerrar && r.estado === 'cerrado') return false;
@@ -219,18 +219,23 @@ export function filtrarFilas(filas: FilaResumen[], f: FiltrosResumen): FilaResum
   });
 }
 
-export function opcionesDeFiltro(filas: FilaResumen[]): { grupos: { id: string; nombre: string }[]; categorias: string[] } {
+export function opcionesDeFiltro(
+  filas: FilaResumen[], misGrupos: readonly string[] = [],
+): { grupos: { id: string; nombre: string }[]; categorias: string[] } {
   const grupos = new Map<string, string>();
   const categorias = new Set<string>();
   let aspirantes = 0;
+  let enMios = 0;
   for (const r of filas) {
     if (r.subjectType === 'aspirante') aspirantes += 1;
-    else if (r.teamId) grupos.set(r.teamId, r.teamName ?? 'Grupo');
+    else if (r.teamId) {
+      grupos.set(r.teamId, r.teamName ?? 'Grupo');
+      if (misGrupos.includes(r.teamId)) enMios += 1;
+    }
     if (r.categoria) categorias.add(r.categoria);
   }
-  const equipos = [...grupos.entries()].map(([id, nombre]) => ({ id, nombre })).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
   return {
-    grupos: aspirantes > 0 ? [{ id: GRUPO_CONVOCATORIA, nombre: `Convocatoria (${aspirantes})` }, ...equipos] : equipos,
+    grupos: opcionesDeGrupo(grupos, aspirantes, misGrupos, enMios),
     categorias: [...categorias].sort((a, b) => compararCategoria(a, b)),
   };
 }
