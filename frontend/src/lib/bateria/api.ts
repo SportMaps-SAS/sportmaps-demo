@@ -105,6 +105,39 @@ export async function listarPosiciones(schoolId: string, sportKey = 'voleibol'):
 }
 
 /**
+ * Grupos que dirige quien está conectado en esta escuela (principal o asistente:
+ * teams.coach_id y team_coaches, los dos con school_staff.id), para abrir la
+ * jornada en ellos. Vacío para el metodólogo (revisa todo el club), para quien no
+ * es staff y si la consulta falla: entonces abre en «Todos», como antes.
+ */
+export async function misGruposEnEscuela(schoolId: string): Promise<string[]> {
+  try {
+    const { data: ses } = await supabase.auth.getSession();
+    const uid = ses.session?.user?.id;
+    if (!uid) return [];
+    const { data: staff, error } = await db
+      .from('school_staff')
+      .select('id, es_metodologo')
+      .eq('school_id', schoolId)
+      .eq('coach_auth_id', uid);
+    if (error || !staff?.length) return [];
+    const filas = staff as Array<{ id: string; es_metodologo: boolean | null }>;
+    if (filas.some((s) => s.es_metodologo)) return [];
+    const ids = filas.map((s) => s.id);
+    const [{ data: principal }, { data: asistente }] = await Promise.all([
+      db.from('teams').select('id').eq('school_id', schoolId).in('coach_id', ids),
+      db.from('team_coaches').select('team_id').in('coach_id', ids),
+    ]);
+    return [...new Set([
+      ...((principal ?? []) as Array<{ id: string }>).map((t) => t.id),
+      ...((asistente ?? []) as Array<{ team_id: string }>).map((t) => t.team_id),
+    ])];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Deportistas que se pueden evaluar en la jornada: los del club (vista
  * school_athletes, con la RLS de quien consulta: el entrenador ve sus grupos) y
  * los aspirantes de la jornada. Filtra por grupos si la jornada los define o si

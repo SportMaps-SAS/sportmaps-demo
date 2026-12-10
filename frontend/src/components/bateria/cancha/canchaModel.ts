@@ -254,31 +254,82 @@ export function vistaPrueba(a: {
  */
 export const GRUPO_CONVOCATORIA = '__convocatoria__';
 
-export function filtrarEvaluados<T extends Pick<Evaluado, 'nombre' | 'team_id' | 'subject_type'>>(lista: T[], teamId: string | null, busqueda: string): T[] {
-  const q = normalizeText(busqueda).trim();
-  const enGrupo = (e: T) => !teamId
-    || (teamId === GRUPO_CONVOCATORIA ? e.subject_type === 'aspirante' : e.team_id === teamId);
-  return lista.filter((e) => enGrupo(e) && (!q || normalizeText(e.nombre).includes(q)));
+/**
+ * «Grupo» de los grupos del entrenador que entró, cuando tiene más de uno. La RLS
+ * le deja ver a todo el club; sin esto la jornada abre con 145 deportistas.
+ */
+export const GRUPO_MIOS = '__mis_grupos__';
+
+type ConGrupo = Pick<Evaluado, 'team_id' | 'subject_type'>;
+
+/** Grupos del entrenador que están en la lista (sin repetir, en el orden recibido). */
+export function misGruposPresentes(lista: ConGrupo[], misGrupos: readonly string[]): string[] {
+  if (misGrupos.length === 0) return [];
+  const presentes = new Set(lista.filter((e) => e.subject_type !== 'aspirante' && e.team_id).map((e) => e.team_id as string));
+  return [...new Set(misGrupos)].filter((id) => presentes.has(id));
 }
 
-/** Grupos presentes en la lista (para el filtro); «Convocatoria» primero si hay aspirantes. */
-export function gruposDe(lista: Pick<Evaluado, 'team_id' | 'team_name' | 'subject_type'>[]): { id: string; nombre: string }[] {
-  const m = new Map<string, string>();
-  let aspirantes = 0;
-  for (const e of lista) {
-    if (e.subject_type === 'aspirante') aspirantes += 1;
-    else if (e.team_id) m.set(e.team_id, e.team_name ?? 'Grupo');
-  }
-  const equipos = [...m.entries()].map(([id, nombre]) => ({ id, nombre })).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
-  return aspirantes > 0 ? [{ id: GRUPO_CONVOCATORIA, nombre: `Convocatoria (${aspirantes})` }, ...equipos] : equipos;
+/** ¿El evaluado pasa el filtro de grupo? (null = todos; también lo usa el Resumen). */
+export function enGrupoFiltro(
+  e: { team_id: string | null; subject_type: string }, teamId: string | null, misGrupos: readonly string[] = [],
+): boolean {
+  if (!teamId) return true;
+  if (teamId === GRUPO_CONVOCATORIA) return e.subject_type === 'aspirante';
+  if (teamId === GRUPO_MIOS) return e.subject_type !== 'aspirante' && !!e.team_id && misGrupos.includes(e.team_id);
+  return e.team_id === teamId;
+}
+
+export function filtrarEvaluados<T extends Pick<Evaluado, 'nombre' | 'team_id' | 'subject_type'>>(
+  lista: T[], teamId: string | null, busqueda: string, misGrupos: readonly string[] = [],
+): T[] {
+  const q = normalizeText(busqueda).trim();
+  return lista.filter((e) => enGrupoFiltro(e, teamId, misGrupos) && (!q || normalizeText(e.nombre).includes(q)));
 }
 
 /**
- * Filtro con el que abre una jornada: en una convocatoria con aspirantes, solo ellos
- * (si no tiene grupos asignados trae a todo el club y la lista no se acaba).
+ * Opciones del filtro de grupo: «Convocatoria» primero si hay aspirantes, luego
+ * «Mis grupos» si el entrenador tiene dos o más en la lista, luego cada grupo.
  */
-export function grupoInicial(tipo: string, lista: Pick<Evaluado, 'subject_type'>[]): string | null {
-  return tipo === 'convocatoria' && lista.some((e) => e.subject_type === 'aspirante') ? GRUPO_CONVOCATORIA : null;
+export function opcionesDeGrupo(
+  equipos: Map<string, string>, aspirantes: number, misGrupos: readonly string[] = [], enMisGrupos = 0,
+): { id: string; nombre: string }[] {
+  const lista = [...equipos.entries()].map(([id, nombre]) => ({ id, nombre })).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  const presentes = misGrupos.filter((id) => equipos.has(id));
+  return [
+    ...(aspirantes > 0 ? [{ id: GRUPO_CONVOCATORIA, nombre: `Convocatoria (${aspirantes})` }] : []),
+    ...(presentes.length > 1 ? [{ id: GRUPO_MIOS, nombre: `Mis grupos (${enMisGrupos})` }] : []),
+    ...lista,
+  ];
+}
+
+/** Grupos presentes en la lista (para el filtro). */
+export function gruposDe(
+  lista: Pick<Evaluado, 'team_id' | 'team_name' | 'subject_type'>[], misGrupos: readonly string[] = [],
+): { id: string; nombre: string }[] {
+  const m = new Map<string, string>();
+  let aspirantes = 0;
+  let enMios = 0;
+  for (const e of lista) {
+    if (e.subject_type === 'aspirante') aspirantes += 1;
+    else if (e.team_id) {
+      m.set(e.team_id, e.team_name ?? 'Grupo');
+      if (misGrupos.includes(e.team_id)) enMios += 1;
+    }
+  }
+  return opcionesDeGrupo(m, aspirantes, misGrupos, enMios);
+}
+
+/**
+ * Filtro con el que abre una jornada:
+ *  · convocatoria con aspirantes → solo ellos (sin grupos asignados trae a todo el club);
+ *  · si no, el entrenador abre en SUS grupos: uno → ese grupo; varios → «Mis grupos».
+ *    El metodólogo y la administración llegan con misGrupos vacío: abren en «Todos».
+ */
+export function grupoInicial(tipo: string, lista: ConGrupo[], misGrupos: readonly string[] = []): string | null {
+  if (tipo === 'convocatoria' && lista.some((e) => e.subject_type === 'aspirante')) return GRUPO_CONVOCATORIA;
+  const presentes = misGruposPresentes(lista, misGrupos);
+  if (presentes.length === 1) return presentes[0];
+  return presentes.length > 1 ? GRUPO_MIOS : null;
 }
 
 export function nombrePosicion(posiciones: Posicion[], key: string | null | undefined): string | null {

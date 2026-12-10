@@ -421,13 +421,13 @@ function ListaPrueba({ userId, d, prueba, captura, cola, barraCola, botonAspiran
 }) {
   useWakeLock(true);
   const hoy = hoyBogota();
-  const [teamId, setTeamId] = useState<string | null>(() => grupoInicial(d.jornada.tipo, d.evaluados));
+  const [teamId, setTeamId] = useState<string | null>(() => grupoInicial(d.jornada.tipo, d.evaluados, d.misGrupos));
   const [busqueda, setBusqueda] = useState('');
   const [instructivo, setInstructivo] = useState(false);
 
   const datos = useMemo(() => datosPorPersona(d, captura, hoy), [d, captura, hoy]);
-  const grupos = useMemo(() => gruposDe(d.evaluados), [d.evaluados]);
-  const lista = useMemo(() => filtrarEvaluados(d.evaluados, teamId, busqueda), [d.evaluados, teamId, busqueda]);
+  const grupos = useMemo(() => gruposDe(d.evaluados, d.misGrupos), [d.evaluados, d.misGrupos]);
+  const lista = useMemo(() => filtrarEvaluados(d.evaluados, teamId, busqueda, d.misGrupos), [d.evaluados, teamId, busqueda, d.misGrupos]);
   const prog = progresoPrueba(prueba, d.evaluados, datos, captura.capturas);
   const jornadaCerrada = d.jornada.estado !== 'abierta';
 

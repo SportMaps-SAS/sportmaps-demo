@@ -43,7 +43,7 @@ import {
   ETIQUETA_ESTADO, FILTROS_VACIOS, armarFilas, cerrables, columnasResumen, conteo, filasAspirantes, filtrarFilas,
   hojaExcel, opcionesDeFiltro, textoCelda, type FilaResumen, type FiltrosResumen,
 } from './revisionModel';
-import { GRUPO_CONVOCATORIA } from '../cancha/canchaModel';
+import { GRUPO_CONVOCATORIA, GRUPO_MIOS, grupoInicial } from '../cancha/canchaModel';
 import { useRevisionData } from './useRevisionData';
 
 const TODOS = '__todos__';
@@ -95,17 +95,22 @@ export default function RevisionJornadaPage() {
     posiciones: d.posiciones.data ?? [],
     equipos,
   }), [d.resultados.data, d.mediciones.data, pruebas, d.evaluados.data, d.aspirantes.data, d.posiciones.data, equipos]);
-  // Convocatoria: abre mostrando solo a los aspirantes (una vez, cuando ya cargaron).
+  // Filtro inicial (una vez, cuando ya cargó todo): convocatoria → sus aspirantes;
+  // entrenador → sus grupos; metodólogo y administración → «Todos».
+  const misGrupos = useMemo(() => d.misGrupos.data ?? [], [d.misGrupos.data]);
   const filtroInicialPuesto = useRef(false);
   useEffect(() => {
-    if (filtroInicialPuesto.current || !d.jornada || d.aspirantes.data === undefined) return;
+    if (filtroInicialPuesto.current || !d.jornada || d.evaluados.data === undefined || d.misGrupos.data === undefined) return;
+    if (d.jornada.tipo === 'convocatoria' && d.aspirantes.data === undefined) return;
     filtroInicialPuesto.current = true;
-    if (d.jornada.tipo === 'convocatoria' && filas.some((f) => f.subjectType === 'aspirante')) {
-      setFiltros((f) => ({ ...f, teamId: GRUPO_CONVOCATORIA }));
-    }
-  }, [d.jornada, d.aspirantes.data, filas]);
-  const visibles = useMemo(() => filtrarFilas(filas, filtros), [filas, filtros]);
-  const opciones = useMemo(() => opcionesDeFiltro(filas), [filas]);
+    const inicial = grupoInicial(
+      d.jornada.tipo, filas.map((f) => ({ team_id: f.teamId, subject_type: f.subjectType })), misGrupos);
+    if (inicial) setFiltros((f) => ({ ...f, teamId: inicial }));
+  }, [d.jornada, d.evaluados.data, d.aspirantes.data, d.misGrupos.data, filas, misGrupos]);
+  const visibles = useMemo(() => filtrarFilas(filas, filtros, misGrupos), [filas, filtros, misGrupos]);
+  const opciones = useMemo(() => opcionesDeFiltro(filas, misGrupos), [filas, misGrupos]);
+  // Los filtros especiales no son un grupo: la IA recibe un grupo real o ninguno.
+  const grupoReal = filtros.teamId && filtros.teamId !== GRUPO_CONVOCATORIA && filtros.teamId !== GRUPO_MIOS ? filtros.teamId : null;
   const cuenta = useMemo(() => conteo(filas), [filas]);
   const listosParaCerrar = useMemo(() => cerrables(visibles), [visibles]);
   const listaAspirantes = useMemo(() => filasAspirantes(d.aspirantes.data ?? [], filas), [d.aspirantes.data, filas]);
@@ -219,8 +224,8 @@ export default function RevisionJornadaPage() {
       {jornadaId && (
         <AnalizarJornadaConIA
           jornadaId={jornadaId}
-          teamId={filtros.teamId && filtros.teamId !== GRUPO_CONVOCATORIA ? filtros.teamId : null}
-          nombreGrupo={filtros.teamId && filtros.teamId !== GRUPO_CONVOCATORIA ? equipos[filtros.teamId] ?? null : null}
+          teamId={grupoReal}
+          nombreGrupo={grupoReal ? equipos[grupoReal] ?? null : null}
           nombres={Object.fromEntries(filas.map((f) => [f.subjectId, f.nombre]))}
           nombresPruebas={Object.fromEntries(pruebas.map((p) => [p.clave, p.nombre]))}
         />

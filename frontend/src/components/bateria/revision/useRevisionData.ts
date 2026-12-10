@@ -99,8 +99,15 @@ export function useRevisionData(jornadaId: string | undefined) {
   const cargando = jornada.isLoading || resultados.isLoading || pruebas.isLoading || mediciones.isLoading;
   const error = jornada.error ?? resultados.error ?? pruebas.error ?? mediciones.error ?? null;
 
+  // Grupos del entrenador conectado: el Resumen abre en ellos (vacío = «Todos»).
+  const misGrupos = useQuery({
+    queryKey: ['bateria', 'mis-grupos', schoolId],
+    queryFn: () => api.misGruposEnEscuela(schoolId as string),
+    enabled: !!schoolId,
+    staleTime: 5 * 60_000,
+  });
   return {
     jornada: j, jornadaQuery: jornada, schoolId, resultados, mediciones, pruebas, posiciones, evaluados,
-    aspirantes, categorias, rol: rol.data ?? 'ninguno', cargando, error, recargar,
+    aspirantes, categorias, misGrupos, rol: rol.data ?? 'ninguno', cargando, error, recargar,
   };
 }
