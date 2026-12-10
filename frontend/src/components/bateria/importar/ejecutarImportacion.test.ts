@@ -74,6 +74,33 @@ describe('ejecutarImportacion', () => {
     expect(e.avisos.some((a) => a.includes('Cerrada'))).toBe(true);
   });
 
+  it('un solo Excel mezclado: deportistas a la jornada y aspirantes a su convocatoria', async () => {
+    const d = deps({
+      registrarAspirante: vi.fn(async () => ({ id: 'asp-nuevo' })),
+      listarResultados: vi.fn(async () => []),
+    });
+    const e = await ejecutarImportacion(entrada({
+      jornada: { id: 'dic', tipo: 'trimestre' },
+      filas: [fila(6, 'Laura'), fila(7, 'Aspirante Suba'), fila(8, 'Nueva Norte')],
+      decisiones: {
+        6: { tipo: 'existente', subject_type: 'child', subject_id: 'c1', team_id: 't1', nombre: 'Laura' },
+        7: { tipo: 'existente', subject_type: 'aspirante', subject_id: 'a-suba', team_id: null, nombre: 'Aspirante Suba', jornada_id: 'suba' },
+        8: { tipo: 'crear_aspirante', jornada_id: 'norte' },
+      },
+    }), d);
+    expect(e.terminado).toBe(true);
+    expect(d.registrarAspirante).toHaveBeenCalledWith('norte', expect.objectContaining({ nombre: 'Nueva Norte' }));
+    const porJornada = vi.mocked(d.guardarLote).mock.calls.map((c) => [c[0], c[1], c[2].map((x) => x.subject_id)]);
+    expect(porJornada).toEqual([
+      ['dic', 'saque', ['c1']], ['dic', 'armado', ['c1']],
+      ['suba', 'saque', ['a-suba']], ['suba', 'armado', ['a-suba']],
+      ['norte', 'saque', ['asp-nuevo']], ['norte', 'armado', ['asp-nuevo']],
+    ]);
+    expect(d.listarResultados).toHaveBeenCalledWith('suba');
+    expect(d.listarResultados).toHaveBeenCalledWith('norte');
+    expect(e.avisos).toEqual([]);
+  });
+
   it('fuera de una convocatoria no crea aspirantes: los omite con aviso', async () => {
     const d = deps();
     const e = await ejecutarImportacion(entrada({ jornada: { id: 'j1', tipo: 'trimestre' } }), d);

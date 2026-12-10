@@ -16,7 +16,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import {
   completarDatos, guardarLote, guardarObservacion, listarAspirantes, listarBaremos, listarEvaluados,
-  listarPruebas, listarResultados, mensajeDeError, obtenerBateriaActiva, obtenerJornada, registrarAspirante,
+  listarJornadas, listarPruebas, listarResultados, mensajeDeError, obtenerBateriaActiva, obtenerJornada, registrarAspirante,
 } from '@/lib/bateria/api';
 import type { Aspirante, Baremo, Bateria, Evaluado, Jornada, Prueba, Resultado } from '@/lib/bateria/types';
 import {
@@ -36,6 +36,11 @@ interface Contexto {
   evaluados: Evaluado[];
   aspirantes: Aspirante[];
   resultados: Resultado[];
+  /** Convocatorias abiertas de la escuela (misma batería), cuando esta jornada no lo es: un solo
+   *  Excel puede traer deportistas y aspirantes, y cada aspirante se guarda en su convocatoria. */
+  convocatorias: Jornada[];
+  /** id del aspirante → convocatoria donde está (solo los de las otras jornadas). */
+  convocatoriaDe: Map<string, Jornada>;
 }
 
 const DEPS: DepsImportacion = {
@@ -51,8 +56,16 @@ const MOTIVO_OMITIDA: Record<string, string> = {
 
 const claveSujeto = (e: Pick<Evaluado, 'subject_type' | 'subject_id'>) => `${e.subject_type}:${e.subject_id}`;
 const etiqueta = (e: Evaluado) => `${e.nombre}${e.team_name ? ` (${e.team_name})` : ''}`;
-const decisionDe = (e: Evaluado): Decision => ({
-  tipo: 'existente', subject_type: e.subject_type, subject_id: e.subject_id, team_id: e.team_id, nombre: e.nombre,
+const decisionDe = (e: Evaluado, convocatoriaDe?: Map<string, Jornada>): Decision => {
+  const conv = e.subject_type === 'aspirante' ? convocatoriaDe?.get(e.subject_id) : undefined;
+  return {
+    tipo: 'existente', subject_type: e.subject_type, subject_id: e.subject_id, team_id: e.team_id, nombre: e.nombre,
+    ...(conv ? { jornada_id: conv.id } : {}),
+  };
+};
+const aspiranteEnConvocatoria = (a: Aspirante, conv: Jornada): Evaluado => ({
+  subject_type: 'aspirante', subject_id: a.id, nombre: a.nombre, avatar_url: null,
+  team_id: null, team_name: `Aspirante · ${conv.nombre}`, fecha_nacimiento: a.fecha_nacimiento,
 });
 
 function numero(v: number | null, esPct: boolean): string {
@@ -88,11 +101,26 @@ export default function ImportarExcelPage() {
       if (!jornada) throw new Error('La jornada no existe o no tienes acceso.');
       const bateria = await obtenerBateriaActiva(jornada.school_id);
       if (!bateria) throw new Error('La batería de pruebas no está activa en esta escuela.');
-      const [pruebas, baremos, evaluados, aspirantes, resultados] = await Promise.all([
+      const [pruebas, baremos, evaluados, aspirantes, resultados, convocatorias] = await Promise.all([
         listarPruebas(jornada.bateria_id), listarBaremos(jornada.bateria_id), listarEvaluados(jornada),
         listarAspirantes(jornada.id), listarResultados(jornada.id),
+        jornada.tipo === 'convocatoria'
+          ? Promise.resolve([] as Jornada[])
+          : listarJornadas(jornada.school_id).then((js) => js.filter((j) =>
+            j.id !== jornada.id && j.tipo === 'convocatoria' && j.estado === 'abierta' && j.bateria_id === jornada.bateria_id)),
       ]);
-      setCtx({ jornada, bateria, pruebas, baremos, evaluados, aspirantes, resultados });
+      const convocatoriaDe = new Map<string, Jornada>();
+      const deOtras = await Promise.all(convocatorias.map((c) => listarAspirantes(c.id)));
+      deOtras.forEach((lista, i) => {
+        for (const a of lista) if (!a.convertido_a) convocatoriaDe.set(a.id, convocatorias[i]);
+      });
+      const otrosAspirantes = deOtras.flat().filter((a) => convocatoriaDe.has(a.id));
+      // Los aspirantes de las convocatorias entran como evaluados con el nombre de su convocatoria.
+      const evaluadosConAspirantes = [
+        ...evaluados,
+        ...otrosAspirantes.map((a) => aspiranteEnConvocatoria(a, convocatoriaDe.get(a.id)!)),
+      ];
+      setCtx({ jornada, bateria, pruebas, baremos, evaluados: evaluadosConAspirantes, aspirantes, resultados, convocatorias, convocatoriaDe });
     } catch (e) {
       // Los mensajes propios empiezan en mayúscula; las claves de las RPC, en minúscula.
       setErrorCarga(e instanceof Error && /^[A-ZÁÉÍÓÚ]/.test(e.message) && !/fetch/i.test(e.message) ? e.message : mensajeDeError(e));
@@ -126,7 +154,7 @@ export default function ImportarExcelPage() {
     const props = emparejar(l, ctx.evaluados, ctx.aspirantes);
     const iniciales: Record<number, Decision | null> = {};
     for (const p of props) {
-      iniciales[p.fila.fila] = p.estado === 'coincide' && p.confianza === 'exacta' ? decisionDe(p.candidatos[0]) : null;
+      iniciales[p.fila.fila] = p.estado === 'coincide' && p.confianza === 'exacta' ? decisionDe(p.candidatos[0], ctx.convocatoriaDe) : null;
     }
     setLecturaDeIa(deIa);
     setLectura(l);
@@ -156,7 +184,7 @@ export default function ImportarExcelPage() {
   }, [propuestas, decisiones]);
   const aImportar = propuestas.filter((p) => {
     const d = decisiones[p.fila.fila];
-    return d?.tipo === 'existente' || (d?.tipo === 'crear_aspirante' && esConvocatoria);
+    return d?.tipo === 'existente' || (d?.tipo === 'crear_aspirante' && (esConvocatoria || !!d.jornada_id));
   }).length;
 
   const jornadaCerrada = ctx?.jornada.estado === 'cerrada';
@@ -364,7 +392,13 @@ export default function ImportarExcelPage() {
               <CardTitle className="text-base">¿Quién es quién? ({propuestas.length})</CardTitle>
             </CardHeader>
             <CardContent className="space-y-2">
-              {!esConvocatoria && propuestas.some((p) => p.estado === 'sin_coincidencia') && (
+              {!esConvocatoria && ctx.convocatorias.length > 0 && (
+                <p className="text-sm text-muted-foreground">
+                  Puedes mezclar deportistas y aspirantes en el mismo Excel: los deportistas quedan en esta jornada y cada
+                  aspirante en su convocatoria. Quien no aparezca se puede crear como aspirante en la convocatoria que elijas.
+                </p>
+              )}
+              {!esConvocatoria && ctx.convocatorias.length === 0 && propuestas.some((p) => p.estado === 'sin_coincidencia') && (
                 <p className="text-sm text-muted-foreground">
                   Esta jornada no es una convocatoria: quien no está en la escuela no se puede crear como aspirante y se omite.
                 </p>
@@ -377,6 +411,8 @@ export default function ImportarExcelPage() {
                     decision={decisiones[p.fila.fila] ?? null}
                     evaluados={ctx.evaluados}
                     esConvocatoria={esConvocatoria}
+                    convocatorias={ctx.convocatorias}
+                    convocatoriaDe={ctx.convocatoriaDe}
                     onDecidir={(d) => setDecisiones((prev) => ({ ...prev, [p.fila.fila]: d }))}
                   />
                 ))}
@@ -473,12 +509,14 @@ export default function ImportarExcelPage() {
 // ------------------------------------------------------------ una fila del emparejamiento
 
 function FilaPropuesta({
-  propuesta, decision, evaluados, esConvocatoria, onDecidir,
+  propuesta, decision, evaluados, esConvocatoria, convocatorias, convocatoriaDe, onDecidir,
 }: {
   propuesta: Propuesta;
   decision: Decision | null;
   evaluados: Evaluado[];
   esConvocatoria: boolean;
+  convocatorias: Jornada[];
+  convocatoriaDe: Map<string, Jornada>;
   onDecidir: (d: Decision | null) => void;
 }) {
   const { fila, estado, confianza, candidatos } = propuesta;
@@ -499,7 +537,8 @@ function FilaPropuesta({
   if (decision?.tipo === 'existente') {
     resumen = <span>→ {elegido ? etiqueta(elegido) : decision.nombre} <CheckCircle2 className="inline h-4 w-4 text-emerald-600" /></span>;
   } else if (decision?.tipo === 'crear_aspirante') {
-    resumen = <span>→ Crear aspirante <CheckCircle2 className="inline h-4 w-4 text-emerald-600" /></span>;
+    const conv = decision.jornada_id ? convocatorias.find((c) => c.id === decision.jornada_id) : null;
+    resumen = <span>→ Crear aspirante{conv ? ` en ${conv.nombre}` : ''} <CheckCircle2 className="inline h-4 w-4 text-emerald-600" /></span>;
   } else if (decision?.tipo === 'omitir') {
     resumen = <span className="text-muted-foreground">No se importa</span>;
   } else if (estado === 'coincide' && confianza === 'parecida') {
@@ -508,7 +547,7 @@ function FilaPropuesta({
     resumen = <span className="text-amber-700 dark:text-amber-400">Dos posibles → elegir</span>;
   } else {
     resumen = <span className="text-amber-700 dark:text-amber-400">
-      Sin coincidencia{esConvocatoria ? ' → crear aspirante' : ''}
+      Sin coincidencia{esConvocatoria || convocatorias.length > 0 ? ' → crear aspirante' : ''}
     </span>;
   }
 
@@ -528,10 +567,10 @@ function FilaPropuesta({
       {!decision && !eligiendo && (
         <div className="flex flex-wrap gap-2">
           {estado === 'coincide' && confianza === 'parecida' && (
-            <Button size="sm" onClick={() => onDecidir(decisionDe(candidatos[0]))}>Sí, es</Button>
+            <Button size="sm" onClick={() => onDecidir(decisionDe(candidatos[0], convocatoriaDe))}>Sí, es</Button>
           )}
           {estado === 'dos_posibles' && candidatos.map((c) => (
-            <Button key={claveSujeto(c)} size="sm" variant="secondary" onClick={() => onDecidir(decisionDe(c))}>
+            <Button key={claveSujeto(c)} size="sm" variant="secondary" onClick={() => onDecidir(decisionDe(c, convocatoriaDe))}>
               {etiqueta(c)}{c.fecha_nacimiento ? ` · ${c.fecha_nacimiento}` : ''}
             </Button>
           ))}
@@ -540,6 +579,16 @@ function FilaPropuesta({
               Crear aspirante
             </Button>
           )}
+          {!esConvocatoria && estado !== 'coincide' && convocatorias.map((c) => (
+            <Button
+              key={c.id}
+              size="sm"
+              variant={estado === 'sin_coincidencia' ? 'default' : 'outline'}
+              onClick={() => onDecidir({ tipo: 'crear_aspirante', jornada_id: c.id })}
+            >
+              Crear aspirante en {c.nombre}
+            </Button>
+          ))}
           <Button size="sm" variant="outline" onClick={() => setEligiendo(true)}>Elegir otro</Button>
           <Button size="sm" variant="ghost" onClick={() => onDecidir({ tipo: 'omitir' })}>No importar</Button>
         </div>
@@ -552,7 +601,7 @@ function FilaPropuesta({
           aria-label={`Elegir a quién corresponde ${fila.nombre}`}
           onChange={(e) => {
             const sel = opciones.find((o) => claveSujeto(o) === e.target.value);
-            if (sel) onDecidir(decisionDe(sel));
+            if (sel) onDecidir(decisionDe(sel, convocatoriaDe));
             setEligiendo(false);
           }}
         >
