@@ -8,6 +8,10 @@
  *
  * Orden: 1) aspirantes nuevos (solo en convocatorias) · 2) sexo/posición donde falten
  * 3) un lote por prueba · 4) observación general del deportista.
+ *
+ * Un mismo Excel puede mezclar deportistas y aspirantes de convocatoria: la decisión de cada
+ * fila puede traer `jornada_id` (la convocatoria del aspirante). Los pasos corren por jornada
+ * destino; sin `jornada_id`, la fila va a la jornada donde se importa.
  */
 import type { FilaLote, Jornada, Prueba, Resultado, Sexo, SubjectType } from '@/lib/bateria/types';
 import {
@@ -16,8 +20,9 @@ import {
 
 /** Lo que el usuario decidió para cada fila del Excel. */
 export type Decision =
-  | { tipo: 'existente'; subject_type: SubjectType; subject_id: string; team_id: string | null; nombre: string }
-  | { tipo: 'crear_aspirante' }
+  | { tipo: 'existente'; subject_type: SubjectType; subject_id: string; team_id: string | null; nombre: string; jornada_id?: string }
+  /** jornada_id: la convocatoria donde se crea (cuando se importa en una jornada que no lo es). */
+  | { tipo: 'crear_aspirante'; jornada_id?: string }
   | { tipo: 'omitir' };
 
 export interface DepsImportacion {
@@ -75,7 +80,7 @@ export async function ejecutarImportacion(
   previo: EstadoImportacion = ESTADO_INICIAL,
   alAvanzar?: (texto: string) => void,
 ): Promise<EstadoImportacion> {
-  const { jornada, filas, decisiones, resultados } = entrada;
+  const { jornada, filas, decisiones } = entrada;
   const estado: EstadoImportacion = {
     ...previo,
     aspirantesCreados: { ...previo.aspirantesCreados },
@@ -83,9 +88,52 @@ export async function ejecutarImportacion(
     lotesHechos: [...previo.lotesHechos],
     obsHechas: [...previo.obsHechas],
     fallas: [],
+    omitidas: [],
     avisos: [],
     terminado: false,
   };
+
+  // Jornada destino de cada fila: la propia salvo que la decisión diga otra (convocatoria).
+  const destino = (f: FilaExcel): string => {
+    const d = decisiones[f.fila];
+    return (d && d.tipo !== 'omitir' && d.jornada_id) || jornada.id;
+  };
+  const ids = [jornada.id, ...new Set(filas.map(destino).filter((id) => id !== jornada.id))];
+  for (const id of ids) {
+    const propias = filas.filter((f) => destino(f) === id);
+    if (!propias.length) continue;
+    let resultados = entrada.resultados;
+    if (id !== jornada.id) {
+      try {
+        resultados = await deps.listarResultados(id);
+      } catch (e) {
+        estado.fallas.push({ paso: 'lote', clave: 'convocatoria', detalle: deps.mensajeDeError(e) });
+        continue;
+      }
+    }
+    await importarEnJornada(
+      // Solo se manda a otra jornada lo que es de convocatoria (aspirantes).
+      { id, tipo: id === jornada.id ? jornada.tipo : 'convocatoria', prefijo: id === jornada.id ? '' : `${id}|` },
+      propias, decisiones, resultados, entrada.pruebas, deps, estado, alAvanzar,
+    );
+  }
+
+  estado.terminado = estado.fallas.length === 0;
+  return estado;
+}
+
+/** Pasos 1–4 sobre una sola jornada. `prefijo` separa las claves de reanudación entre jornadas. */
+async function importarEnJornada(
+  jornada: { id: string; tipo: Jornada['tipo']; prefijo: string },
+  filas: FilaExcel[],
+  decisiones: Record<number, Decision>,
+  resultados: Resultado[],
+  pruebas: Prueba[],
+  deps: DepsImportacion,
+  estado: EstadoImportacion,
+  alAvanzar?: (texto: string) => void,
+): Promise<void> {
+  const pre = jornada.prefijo;
   const resPorSujeto = new Map(resultados.map((r) => [claveSujeto(r.subject_type, r.subject_id), r]));
   const bloqueados = new Set<string>();
   const asignaciones: Asignacion[] = [];
@@ -127,11 +175,11 @@ export async function ejecutarImportacion(
     }
     const sexo = f.sexo && !r?.sexo ? f.sexo : undefined;
     const posicionKey = f.posicionKey && r?.posicion_key !== f.posicionKey ? f.posicionKey : undefined;
-    if ((sexo || posicionKey) && !estado.datosHechos.includes(k)) {
+    if ((sexo || posicionKey) && !estado.datosHechos.includes(pre + k)) {
       alAvanzar?.(`Completando datos de ${d.nombre}…`);
       try {
         await deps.completarDatos({ jornadaId: jornada.id, subjectType: d.subject_type, subjectId: d.subject_id, sexo, posicionKey, teamId: d.team_id });
-        estado.datosHechos.push(k);
+        estado.datosHechos.push(pre + k);
       } catch (e) {
         estado.fallas.push({ paso: 'datos', clave: d.nombre, detalle: deps.mensajeDeError(e) });
         // Sin sus datos, sus filas podrían tumbar el lote entero de una prueba: se dejan fuera.
@@ -147,10 +195,10 @@ export async function ejecutarImportacion(
 
   // 3) Un lote por prueba (cada uno, una transacción).
   const listos = asignaciones.filter((a) => !bloqueados.has(claveSujeto(a.subject_type, a.subject_id)));
-  const { lotes, omitidas } = armarLotes(listos, entrada.pruebas);
-  estado.omitidas = omitidas;
+  const { lotes, omitidas } = armarLotes(listos, pruebas);
+  estado.omitidas.push(...omitidas);
   for (const lote of lotes) {
-    const k = `${lote.prueba_clave}#${lote.parte}`;
+    const k = `${pre}${lote.prueba_clave}#${lote.parte}`;
     if (estado.lotesHechos.includes(k)) continue;
     alAvanzar?.(`Guardando ${lote.prueba_clave} (${lote.filas.length})…`);
     try {
@@ -163,7 +211,7 @@ export async function ejecutarImportacion(
   }
 
   // 4) Observación general (Deportistas!H y las de Físicas/Saltos).
-  const conObs = listos.filter((a) => observacionGeneral(a.fila) && !estado.obsHechas.includes(claveSujeto(a.subject_type, a.subject_id)));
+  const conObs = listos.filter((a) => observacionGeneral(a.fila) && !estado.obsHechas.includes(pre + claveSujeto(a.subject_type, a.subject_id)));
   if (conObs.length) {
     try {
       const actuales = await deps.listarResultados(jornada.id);
@@ -175,7 +223,7 @@ export async function ejecutarImportacion(
         if (!r || r.estado === 'cerrado') continue;
         try {
           await deps.guardarObservacion(r.id, observacionGeneral(a.fila));
-          estado.obsHechas.push(k);
+          estado.obsHechas.push(pre + k);
         } catch (e) {
           estado.fallas.push({ paso: 'observacion', clave: a.fila.nombre, detalle: deps.mensajeDeError(e) });
         }
@@ -184,7 +232,4 @@ export async function ejecutarImportacion(
       estado.fallas.push({ paso: 'observacion', clave: 'todas', detalle: deps.mensajeDeError(e) });
     }
   }
-
-  estado.terminado = estado.fallas.length === 0;
-  return estado;
 }
