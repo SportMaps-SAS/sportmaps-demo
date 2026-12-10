@@ -20,10 +20,17 @@ import { useState } from 'react';
 
 // ── Tipos ─────────────────────────────────────────────────────────────────────
 
+export interface BiomechScore {
+  value: number;
+  breakdown: Array<{ metric: string; etiqueta: string; ok: boolean; resta: number; valor: number; objetivo: number }>;
+  tip: string | null;
+}
+
 export interface BiomechAnalysis {
   id:                  string;
   rep_count?:          number | null;
-  metrics?:            Record<string, number>;
+  /** Números de siempre + `reps` (por repetición, con su puntaje) y `score` (puntaje, desglose y consejo). */
+  metrics?:            Record<string, unknown>;
   flags?:              Array<{ metric: string; value?: number; threshold?: number; severity: 'warning' | 'critical' }>;
   summary?:            string | null;
   quality_rating?:     'good' | 'acceptable' | 'poor' | null;
@@ -266,6 +273,28 @@ export function BiomechResultCard({
               </div>
             )}
 
+            {/* Puntaje, desglose y consejo (F2). El número solo lo ve el entrenador. */}
+            {(() => {
+              const sc = analysis.metrics?.score as BiomechScore | undefined;
+              if (!sc || !Array.isArray(sc.breakdown)) return null;
+              return (
+                <div className="space-y-1.5">
+                  <p className="text-[9px] uppercase font-black tracking-widest text-muted-foreground">
+                    {showAnnotate ? `Puntaje ${sc.value}/100` : 'Cómo te fue'}
+                  </p>
+                  {sc.breakdown.map(b => (
+                    <div key={b.metric} className="flex items-center gap-2 text-[11px]">
+                      <span className={b.ok ? 'text-green-500' : 'text-amber-500'}>{b.ok ? '✓' : '✗'}</span>
+                      <span className="font-medium">{b.etiqueta}</span>
+                      {showAnnotate && !b.ok && <span className="ml-auto text-muted-foreground tabular-nums">−{b.resta}</span>}
+                    </div>
+                  ))}
+                  {sc.tip && <p className="text-[11px] p-2 rounded-lg bg-primary/5 border border-primary/15 leading-snug">💡 {sc.tip}</p>}
+                  <p className="text-[9px] text-muted-foreground">Orientativo: no reemplaza a tu entrenador.</p>
+                </div>
+              );
+            })()}
+
             {/* Métricas */}
             {analysis.metrics && Object.keys(analysis.metrics).length > 0 && (
               <div className="space-y-1.5">
@@ -273,7 +302,7 @@ export function BiomechResultCard({
                   Métricas
                 </p>
                 <div className="grid grid-cols-2 gap-1.5">
-                  {Object.entries(analysis.metrics).map(([key, value]) => (
+                  {Object.entries(analysis.metrics).filter(([, value]) => typeof value === 'number').map(([key, value]) => (
                     <div
                       key={key}
                       className="p-2 bg-muted/30 rounded-lg border border-border/30"
