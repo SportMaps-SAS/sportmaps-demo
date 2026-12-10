@@ -39,6 +39,7 @@ import {
   ETIQUETA, capitalizar, construirRegistros, estadoDesdeRegistros, estadoInicial, faltanMucho, fechaHumana, fechaMinimaCorregible,
   horaHumana, iniciales, opcionDeFecha, opcionesDeDia, porcentajeAsistencia, resumir, sePuedeCorregir, siguienteEstado, sumarDias,
   textoAyuda, textoListaGuardada, textoVentanaCorreccion,
+  marcasDeDeportista, nivelAsistencia, resumenPorDeportista, type NivelAsistencia, type ResumenDeportista,
   MOTIVOS_EXCUSA, etiquetaMotivo, motivosDesdeRegistros, motivosIniciales,
   type EstadoLista, type MotivoExcusa, type OpcionDia,
 } from './asistenciaModel';
@@ -822,6 +823,13 @@ function Historial({ onCorregir }: { onCorregir: (ctx: ContextoLista, fecha: str
   const pct = porcentajeAsistencia(delMes);
   const faltan = useMemo(() => faltanMucho(delMes, histQ.data?.nombres ?? new Map()), [delMes, histQ.data]);
   const ayer = sumarDias(hoy, -1);
+  // Vista del historial: por entreno (lo de siempre) o por deportista; y a quién se le abrió el detalle.
+  const [vista, setVista] = useState<'entrenos' | 'deportistas'>('entrenos');
+  const [abierto, setAbierto] = useState<string | null>(null);
+  const porDeportista = useMemo(
+    () => resumenPorDeportista(histQ.data?.sesiones ?? [], histQ.data?.nombres ?? new Map()),
+    [histQ.data],
+  );
 
   return (
     <div className="space-y-4">
@@ -884,6 +892,41 @@ function Historial({ onCorregir }: { onCorregir: (ctx: ContextoLista, fecha: str
             ))}
           </div>
 
+          <Segmentado<'entrenos' | 'deportistas'>
+            etiqueta="Ver historial por" valor={vista} onCambio={setVista}
+            opciones={[{ v: 'entrenos', l: 'Entrenos' }, { v: 'deportistas', l: 'Deportistas' }]}
+          />
+
+          {vista === 'deportistas' && (
+            <section className="space-y-1.5" data-testid="historial-deportistas">
+              <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-muted-foreground">Asistencia por deportista</h2>
+              <ul className="divide-y overflow-hidden rounded-2xl border bg-card">
+                {porDeportista.map((d) => {
+                  const nivel = nivelAsistencia(d);
+                  return (
+                    <li key={d.id}>
+                      <button
+                        type="button" onClick={() => setAbierto(d.id)} data-testid="fila-historial-deportista"
+                        aria-label={`${d.nombre}: vino a ${d.vino} de ${d.de} entrenos. Ver su historial.`}
+                        className="flex min-h-touch w-full items-center gap-3 px-4 py-2 text-left active:bg-accent"
+                      >
+                        <span className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold', ESTILO_NIVEL[nivel])} aria-hidden="true">{iniciales(d.nombre)}</span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium">{d.nombre}</span>
+                          <span className="text-xs text-muted-foreground">Vino a {d.vino} de {d.de}{nivel === 'pocos' ? ' · pocos entrenos aún' : ''}</span>
+                        </span>
+                        <span className="shrink-0 text-sm font-semibold tabular-nums">{d.pct} %</span>
+                        <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="px-1 text-xs text-muted-foreground">Últimos tres meses, solo de los entrenos con lista tomada.</p>
+            </section>
+          )}
+
+          {vista === 'entrenos' && (<>
           <section className="space-y-1.5">
             <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-muted-foreground">Entrenos</h2>
             <ul className="divide-y overflow-hidden rounded-2xl border bg-card">
@@ -917,19 +960,94 @@ function Historial({ onCorregir }: { onCorregir: (ctx: ContextoLista, fecha: str
               <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-muted-foreground">Faltan mucho este mes</h2>
               <ul className="divide-y overflow-hidden rounded-2xl border bg-card">
                 {faltan.map((f) => (
-                  <li key={f.id} className="flex min-h-touch items-center gap-3 px-4 py-2">
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-100 text-xs font-bold text-red-800 dark:bg-red-950/60 dark:text-red-300" aria-hidden="true">{iniciales(f.nombre)}</span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium">{f.nombre}</span>
-                      <span className="text-xs text-muted-foreground">Vino a {f.vino} de {f.de}</span>
-                    </span>
+                  <li key={f.id}>
+                    <button
+                      type="button" onClick={() => setAbierto(f.id)} data-testid="fila-falta-mucho"
+                      aria-label={`${f.nombre}: vino a ${f.vino} de ${f.de}. Ver su historial.`}
+                      className="flex min-h-touch w-full items-center gap-3 px-4 py-2 text-left active:bg-accent"
+                    >
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-100 text-xs font-bold text-red-800 dark:bg-red-950/60 dark:text-red-300" aria-hidden="true">{iniciales(f.nombre)}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium">{f.nombre}</span>
+                        <span className="text-xs text-muted-foreground">Vino a {f.vino} de {f.de}</span>
+                      </span>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                    </button>
                   </li>
                 ))}
               </ul>
             </section>
           )}
+          </>)}
         </>
       )}
+
+      <DetalleDeportista
+        resumen={porDeportista.find((d) => d.id === abierto) ?? null}
+        sesiones={histQ.data?.sesiones ?? []}
+        onCerrar={() => setAbierto(null)}
+      />
     </div>
+  );
+}
+
+const ESTILO_NIVEL: Record<NivelAsistencia, string> = {
+  bien: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
+  regular: 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300',
+  falta: 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300',
+  pocos: 'bg-muted text-muted-foreground',
+};
+
+/** Hoja con las marcas de un deportista en los últimos tres meses (solo lectura). */
+function DetalleDeportista({ resumen, sesiones, onCerrar }: {
+  resumen: ResumenDeportista | null;
+  sesiones: { id: string; session_date: string; nombre?: string; records: { child_id?: string | null; user_id?: string | null; unregistered_athlete_id?: string | null; status: string }[] }[];
+  onCerrar: () => void;
+}) {
+  const marcas = useMemo(() => (resumen ? marcasDeDeportista(sesiones, resumen.id) : []), [resumen, sesiones]);
+  const hoy = todayColombia();
+  return (
+    <Dialog open={!!resumen} onOpenChange={(o) => { if (!o) onCerrar(); }}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto" data-testid="detalle-deportista">
+        {resumen && (
+          <>
+            <DialogHeader>
+              <DialogTitle>{resumen.nombre}</DialogTitle>
+              <DialogDescription>
+                Vino a {resumen.vino} de {resumen.de} entrenos ({resumen.pct} %) en los últimos tres meses.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="grid grid-cols-3 gap-2 text-center text-xs">
+              {[
+                { v: resumen.vino - resumen.tarde, t: 'Vino' },
+                { v: resumen.tarde, t: 'Tarde' },
+                { v: resumen.faltas, t: 'Faltó' },
+              ].map((k) => (
+                <div key={k.t} className="rounded-xl border bg-card p-2">
+                  <p className="text-lg font-bold tabular-nums">{k.v}</p>
+                  <p className="text-muted-foreground">{k.t}</p>
+                </div>
+              ))}
+            </div>
+            {resumen.excusas > 0 && (
+              <p className="text-xs text-muted-foreground">{resumen.excusas === 1 ? '1 excusa' : `${resumen.excusas} excusas`} (no cuentan como asistencia).</p>
+            )}
+            <ul className="divide-y overflow-hidden rounded-2xl border bg-card" aria-label={`Marcas de ${resumen.nombre}`}>
+              {marcas.map((m) => (
+                <li key={m.sesionId} className="flex items-center gap-3 px-3 py-2" data-testid="marca-deportista">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">{capitalizar(m.fecha === hoy ? 'hoy' : fechaHumana(m.fecha))}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{m.nombre}</span>
+                  </span>
+                  {m.estado && (
+                    <span className={cn('shrink-0 rounded-full px-3 py-1 text-xs font-semibold', ESTILO[m.estado].pill)}>{ETIQUETA[m.estado]}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }

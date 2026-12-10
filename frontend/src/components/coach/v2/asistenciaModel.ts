@@ -345,3 +345,82 @@ export function porcentajeAsistencia(sesiones: SesionHistorial[]): number | null
   }
   return total === 0 ? null : Math.round((vino / total) * 100);
 }
+
+// ── Historial por deportista ─────────────────────────────────────────────────
+
+export interface ResumenDeportista {
+  id: string;
+  nombre: string;
+  /** Vino o llegó tarde. */
+  vino: number;
+  /** Entrenos con marca para este deportista. */
+  de: number;
+  /** 0–100, redondeado. */
+  pct: number;
+  faltas: number;
+  excusas: number;
+  tarde: number;
+}
+
+/** Cuántos entrenos hacen falta para opinar sobre un deportista (mismo mínimo que «faltan mucho»). */
+export const MIN_ENTRENOS_NIVEL = 3;
+export const UMBRAL_FALTA_MUCHO = 0.7;
+
+export type NivelAsistencia = 'bien' | 'regular' | 'falta' | 'pocos';
+
+/** Semáforo: pocos datos → neutro; <70 % rojo (igual que «faltan mucho»); <85 % ámbar. */
+export function nivelAsistencia(r: Pick<ResumenDeportista, 'vino' | 'de'>): NivelAsistencia {
+  if (r.de < MIN_ENTRENOS_NIVEL) return 'pocos';
+  const f = r.vino / r.de;
+  if (f < UMBRAL_FALTA_MUCHO) return 'falta';
+  if (f < 0.85) return 'regular';
+  return 'bien';
+}
+
+/**
+ * Un renglón por deportista con sus marcas en las sesiones dadas. Los que más faltan
+ * van primero (para el entrenador son los que importan); a igualdad, por nombre.
+ */
+export function resumenPorDeportista(
+  sesiones: Pick<SesionHistorial, 'records'>[],
+  nombres: Map<string, string>,
+): ResumenDeportista[] {
+  const acc = new Map<string, ResumenDeportista>();
+  for (const s of sesiones) {
+    for (const r of s.records) {
+      const k = claveDeRegistro(r);
+      if (!k) continue;
+      const c = acc.get(k) ?? { id: k, nombre: nombres.get(k) ?? 'Deportista', vino: 0, de: 0, pct: 0, faltas: 0, excusas: 0, tarde: 0 };
+      c.de++;
+      if (r.status === 'present' || r.status === 'late') c.vino++;
+      if (r.status === 'absent') c.faltas++;
+      else if (r.status === 'excused') c.excusas++;
+      else if (r.status === 'late') c.tarde++;
+      acc.set(k, c);
+    }
+  }
+  return [...acc.values()]
+    .map((c) => ({ ...c, pct: Math.round((c.vino / c.de) * 100) }))
+    .sort((a, b) => a.pct - b.pct || a.nombre.localeCompare(b.nombre));
+}
+
+export interface MarcaDeportista {
+  sesionId: string;
+  fecha: string;
+  nombre: string;
+  estado: EstadoLista | null;
+}
+
+/** Marcas de UN deportista, de la más reciente a la más antigua. */
+export function marcasDeDeportista(
+  sesiones: (Pick<SesionHistorial, 'id' | 'session_date' | 'records'> & { nombre?: string })[],
+  id: string,
+): MarcaDeportista[] {
+  const out: MarcaDeportista[] = [];
+  for (const s of sesiones) {
+    const r = s.records.find((x) => claveDeRegistro(x) === id);
+    if (!r) continue;
+    out.push({ sesionId: s.id, fecha: s.session_date, nombre: s.nombre ?? 'Entreno', estado: esEstadoValido(r.status) ? r.status : null });
+  }
+  return out.sort((a, b) => b.fecha.localeCompare(a.fecha));
+}
