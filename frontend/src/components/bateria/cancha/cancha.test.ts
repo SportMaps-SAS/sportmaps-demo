@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Baremo, Evaluado, Posicion, Prueba } from '@/lib/bateria/types';
+import { evaluadosPropios, puedeAnotar } from './canchaModel';
 import {
   agruparPruebas, ajustarContador, alternarChip, aplicabilidad, capturasDesde, claveSujeto, conOtra,
   datosAspiranteValidos, datosDe, filaLote, filtrarEvaluados, GRUPO_CONVOCATORIA, GRUPO_MIOS, grupoInicial, gruposDe, leerNumero, otraDe, progresoPrueba,
@@ -306,5 +307,22 @@ describe('alta de aspirante', () => {
     expect(datosAspiranteValidos({ nombre: 'Ana', fechaNacimiento: '' }, '2026-12-04')).toBeNull();
     expect(datosAspiranteValidos({ nombre: 'Ana', fechaNacimiento: '2030-01-01' }, '2026-12-04')).toMatch(/futuro/);
     expect(datosAspiranteValidos({ nombre: 'Ana', fechaNacimiento: '2013-05-02' }, '2026-12-04')).toBeNull();
+  });
+});
+
+describe('quién puede anotar a quién', () => {
+  const lista = [
+    { subject_type: 'child', team_id: 'mio' },
+    { subject_type: 'child', team_id: 'otro' },
+    { subject_type: 'child', team_id: null },
+    { subject_type: 'aspirante', team_id: null },
+  ];
+  it('el entrenador anota sus grupos y a los aspirantes; a los de otro grupo no', () => {
+    expect(lista.map((e) => puedeAnotar(e, ['mio']))).toEqual([true, false, false, true]);
+    expect(evaluadosPropios(lista, ['mio'])).toHaveLength(2);
+  });
+  it('admin y metodólogo (null) anotan a todos y el avance cuenta a todo el club', () => {
+    expect(lista.every((e) => puedeAnotar(e, null))).toBe(true);
+    expect(evaluadosPropios(lista, null)).toHaveLength(4);
   });
 });

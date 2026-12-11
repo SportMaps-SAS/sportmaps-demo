@@ -27,7 +27,8 @@ import { useEnLinea, useWakeLock } from '@/components/coach/v2/useCoachV2Senal';
 import { mensajeDeError } from '@/lib/bateria/api';
 import type { Evaluado, GrupoPrueba, Jornada, Prueba, Sexo } from '@/lib/bateria/types';
 import {
-  agruparPruebas, claveDe, datosDe, filtrarEvaluados, grupoInicial, gruposDe, hoyBogota, progresoPrueba, quienLaHace,
+  agruparPruebas, claveDe, datosDe, evaluadosPropios, filtrarEvaluados, grupoInicial, gruposDe, hoyBogota, progresoPrueba,
+  puedeAnotar, quienLaHace,
   textoProgreso, textoSinEnviar, type CapturaFila, type DatosPersona,
 } from './canchaModel';
 import {
@@ -315,8 +316,10 @@ function ElegirPrueba({ d, captura, base, userId }: { d: DatosJornada; captura: 
   // null = todavía no tocó nada: manda el grupo abierto por defecto.
   const [abiertosUsuario, setAbiertosUsuario] = useState<Set<GrupoPrueba> | null>(null);
 
+  // El avance cuenta a los que puede anotar quien entra (el entrenador, sus grupos), no a todo el club.
+  const propios = useMemo(() => evaluadosPropios(d.evaluados, d.anotables), [d.evaluados, d.anotables]);
   const grupos = agruparPruebas(d.pruebas).map((g) => {
-    const filas = g.pruebas.map((p) => ({ p, prog: progresoPrueba(p, d.evaluados, datos, captura.capturas) }));
+    const filas = g.pruebas.map((p) => ({ p, prog: progresoPrueba(p, propios, datos, captura.capturas) }));
     const avance = avanceGrupo(filas.map((f) => f.prog));
     return { ...g, filas, avance, pendiente: avance.listas < avance.total };
   });
@@ -428,7 +431,8 @@ function ListaPrueba({ userId, d, prueba, captura, cola, barraCola, botonAspiran
   const datos = useMemo(() => datosPorPersona(d, captura, hoy), [d, captura, hoy]);
   const grupos = useMemo(() => gruposDe(d.evaluados, d.misGrupos), [d.evaluados, d.misGrupos]);
   const lista = useMemo(() => filtrarEvaluados(d.evaluados, teamId, busqueda, d.misGrupos), [d.evaluados, teamId, busqueda, d.misGrupos]);
-  const prog = progresoPrueba(prueba, d.evaluados, datos, captura.capturas);
+  const propios = useMemo(() => evaluadosPropios(d.evaluados, d.anotables), [d.evaluados, d.anotables]);
+  const prog = progresoPrueba(prueba, propios, datos, captura.capturas);
   const jornadaCerrada = d.jornada.estado !== 'abierta';
 
   // Errores de regla que devolvió la cola al sincronizar (p. ej. resultado cerrado).
@@ -479,7 +483,12 @@ function ListaPrueba({ userId, d, prueba, captura, cola, barraCola, botonAspiran
     setRetenidos((prev) => (prev.has(k) ? prev : new Set(prev).add(k)));
   }, []);
 
-  const falta = (k: string) => faltaEnPrueba(prueba, datos[k], captura.capturas[k]?.[prueba.clave]);
+  const ajenos = useMemo(
+    () => new Set(d.evaluados.filter((e) => !puedeAnotar(e, d.anotables)).map(claveDe)),
+    [d.evaluados, d.anotables],
+  );
+  // Los de otro grupo no «faltan»: no los puede anotar quien entra.
+  const falta = (k: string) => !ajenos.has(k) && faltaEnPrueba(prueba, datos[k], captura.capturas[k]?.[prueba.clave]);
   const faltanEnLista = lista.filter((e) => falta(claveDe(e))).length;
   const visibles = soloFaltan
     ? filtrarFaltantes(lista, falta, expandida ? new Set([...retenidos, expandida]) : retenidos)
@@ -601,6 +610,7 @@ function ListaPrueba({ userId, d, prueba, captura, cola, barraCola, botonAspiran
                 capturasPersona={captura.capturas[k] ?? {}}
                 estado={estadoDe(k)}
                 cerrado={jornadaCerrada || captura.resultados[k]?.estado === 'cerrado'}
+                ajeno={ajenos.has(k)}
                 onEditar={(c) => onEditar(e, c)}
                 onCompletar={(x) => onCompletar(e, x)}
                 compacta={compacta}
