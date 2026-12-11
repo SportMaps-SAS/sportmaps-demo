@@ -263,6 +263,24 @@ export const GRUPO_MIOS = '__mis_grupos__';
 type ConGrupo = Pick<Evaluado, 'team_id' | 'subject_type'>;
 
 /** Grupos del entrenador que están en la lista (sin repetir, en el orden recibido). */
+/**
+ * ¿Lo puede anotar quien está conectado? anotables = null → sin restricción (admin o
+ * metodólogo). Los aspirantes los anota cualquier entrenador de la escuela.
+ */
+export function puedeAnotar(
+  e: { team_id: string | null; subject_type: string }, anotables: readonly string[] | null,
+): boolean {
+  if (anotables === null || e.subject_type === 'aspirante') return true;
+  return !!e.team_id && anotables.includes(e.team_id);
+}
+
+/** Los que cuentan para el avance de quien está conectado: los que puede anotar. */
+export function evaluadosPropios<T extends { team_id: string | null; subject_type: string }>(
+  lista: T[], anotables: readonly string[] | null,
+): T[] {
+  return anotables === null ? lista : lista.filter((e) => puedeAnotar(e, anotables));
+}
+
 export function misGruposPresentes(lista: ConGrupo[], misGrupos: readonly string[]): string[] {
   if (misGrupos.length === 0) return [];
   const presentes = new Set(lista.filter((e) => e.subject_type !== 'aspirante' && e.team_id).map((e) => e.team_id as string));

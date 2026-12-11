@@ -105,6 +105,26 @@ export async function listarPosiciones(schoolId: string, sportKey = 'voleibol'):
 }
 
 /**
+ * Grupos cuyos deportistas puede ANOTAR quien está conectado (la misma regla que
+ * _bateria_alcance: el entrenador guarda solo a los de sus grupos; ver, ve a todo el club).
+ * null = sin restricción (admin o metodólogo de la escuela) o si no se pudo saber:
+ * entonces no se bloquea nada en pantalla y manda la base.
+ */
+export async function gruposQuePuedoAnotar(schoolId: string): Promise<string[] | null> {
+  try {
+    const [admin, metodologo, equipos] = await Promise.all([
+      db.rpc('user_admin_school_ids'), db.rpc('user_metodologo_school_ids'), db.rpc('coach_team_ids'),
+    ]);
+    if (admin.error || metodologo.error || equipos.error) return null;
+    const tiene = (r: { data: unknown }) => Array.isArray(r.data) && (r.data as string[]).includes(schoolId);
+    if (tiene(admin) || tiene(metodologo)) return null;
+    return Array.isArray(equipos.data) ? (equipos.data as string[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Grupos que dirige quien está conectado en esta escuela (principal o asistente:
  * teams.coach_id y team_coaches, los dos con school_staff.id), para abrir la
  * jornada en ellos. Vacío para el metodólogo (revisa todo el club), para quien no

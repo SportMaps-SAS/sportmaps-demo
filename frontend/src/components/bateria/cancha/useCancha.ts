@@ -46,7 +46,7 @@ export function useJornadaCancha(schoolId: string | null, jornadaId: string | nu
     queryFn: async () => {
       const jornada = await api.obtenerJornada(jornadaId!);
       if (!jornada) return null;
-      const [bateria, pruebas, baremos, posiciones, evaluados, aspirantes, resultados, misGrupos] = await Promise.all([
+      const [bateria, pruebas, baremos, posiciones, evaluados, aspirantes, resultados, misGrupos, anotables] = await Promise.all([
         obtenerBateria(jornada.bateria_id),
         api.listarPruebas(jornada.bateria_id),
         api.listarBaremos(jornada.bateria_id),
@@ -55,12 +55,13 @@ export function useJornadaCancha(schoolId: string | null, jornadaId: string | nu
         api.listarAspirantes(jornada.id),
         api.listarResultados(jornada.id),
         api.misGruposEnEscuela(jornada.school_id),
+        api.gruposQuePuedoAnotar(jornada.school_id),
       ]);
       const [mediciones, personas] = await Promise.all([
         api.listarMediciones(resultados.map((r) => r.id)),
         cargarPersonas(jornada.school_id, evaluados, aspirantes),
       ]);
-      return { jornada, bateria, pruebas, baremos, posiciones, evaluados, resultados, mediciones, personas, misGrupos };
+      return { jornada, bateria, pruebas, baremos, posiciones, evaluados, resultados, mediciones, personas, misGrupos, anotables };
     },
   });
 }

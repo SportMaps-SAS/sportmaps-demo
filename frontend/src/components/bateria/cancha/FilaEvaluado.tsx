@@ -35,6 +35,8 @@ export interface FilaEvaluadoProps {
   capturasPersona: Record<string, CapturaFila>;
   estado: EstadoFila | null;
   cerrado: boolean;
+  /** De un grupo que no es de quien entra: se ve, pero no se anota (la base lo rechazaría). */
+  ajeno?: boolean;
   onEditar: (c: CapturaFila) => void;
   onCompletar: (d: { sexo?: Sexo; posicionKey?: string }) => Promise<{ ok: boolean; mensaje: string | null }>;
   /** Vista compacta: una línea que se despliega al tocarla. */
@@ -55,7 +57,10 @@ function preferirMenosMovimiento(): boolean {
 }
 
 function FilaEvaluadoBase(p: FilaEvaluadoProps) {
-  const { evaluado: e, prueba, datos, cerrado } = p;
+  const { evaluado: e, prueba, datos } = p;
+  // De otro grupo = de solo lectura, como un resultado cerrado, pero con su propio letrero.
+  const cerrado = p.cerrado || !!p.ajeno;
+  const ajeno = !!p.ajeno && !p.cerrado;
   const captura: CapturaFila = p.capturasPersona[prueba.clave] ?? { valores: {}, observacion: null };
   const aplica = aplicabilidad(prueba, datos.posicionKey);
   const [eligiendo, setEligiendo] = useState<'posicion' | 'sexo' | null>(null);
@@ -117,6 +122,7 @@ function FilaEvaluadoBase(p: FilaEvaluadoProps) {
             <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
               {sigla && <span className="shrink-0 font-medium">{sigla}</span>}
               {e.subject_type === 'aspirante' && <span className="shrink-0">· Aspirante</span>}
+              {ajeno && <span className="shrink-0">· Otro grupo</span>}
               {aviso && (
                 <span
                   className={cn(
@@ -133,7 +139,7 @@ function FilaEvaluadoBase(p: FilaEvaluadoProps) {
           <span className="flex shrink-0 items-center gap-1.5 text-right">
             {enCurso && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground motion-reduce:animate-none" aria-label="Guardando" />}
             {p.estado?.estado === 'en_cola' && <CloudOff className="h-3.5 w-3.5" aria-label="En el teléfono, sin enviar" />}
-            {cerrado && <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-label="Cerrado" />}
+            {cerrado && <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-label={ajeno ? 'De otro grupo' : 'Cerrado'} />}
             {noAplica ? (
               <span className="text-xs">No la hace</span>
             ) : vista.texto ? (
@@ -204,10 +210,15 @@ function FilaEvaluadoBase(p: FilaEvaluadoProps) {
             )}
             {cerrado && (
               <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 font-medium">
-                <Lock className="h-3 w-3" aria-hidden="true" /> Cerrado
+                <Lock className="h-3 w-3" aria-hidden="true" /> {ajeno ? 'De otro grupo' : 'Cerrado'}
               </span>
             )}
           </div>
+          {ajeno && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              No es de tus grupos: lo anota su profe o el metodólogo.
+            </p>
+          )}
           {porPos && !noAplica && <p className="mt-1 text-xs text-muted-foreground">{porPos}</p>}
         </div>
         {!noAplica && (
