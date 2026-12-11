@@ -21,6 +21,27 @@ vi.mock('@/lib/api/pagoExistentes', () => {
     };
 });
 
+// El FileUpload real sube a Storage y llama al BFF: aquí se reemplaza por un botón que entrega un soporte con su lectura (OCR).
+vi.mock('@/components/common/FileUpload', () => ({
+    FileUpload: (props: any) => (
+        <div data-testid="mock-fileupload" data-expected={String(props.expectedAmount ?? '')} data-date-mode={props.dateMode} data-bucket={props.bucket}>
+            <button
+                type="button"
+                onClick={() => {
+                    props.onValidationResult?.({
+                        valid: true, extractedAmount: 230_000, extractedDate: '2026-11-09', extractedReference: '1915',
+                        extractedBank: 'Bancolombia', extractedCurrency: 'COP', rejectionReason: null,
+                        verdict: 'amarillo', verdictReasons: [{ message: 'El destino no coincide con las cuentas de la escuela' }],
+                    });
+                    props.onUploadComplete?.('https://x/soporte.png');
+                }}
+            >
+                Subir soporte
+            </button>
+        </div>
+    ),
+}));
+
 const m = vi.mocked(api);
 const NOV = { year: 2026, month: 11 };
 
@@ -158,6 +179,8 @@ describe('<PagarExistentesPanel /> pago de hermanas con un comprobante', () => {
         expect(ok).toMatch(/Pago registrado/);
         expect(ok).not.toMatch(/recibido|aprobad|validaci/i);
         expect(screen.getByTestId('cyp-pe-sin-comprobante')).toBeTruthy(); // transferencia sin comprobante adjunto
+        expect(onDone).not.toHaveBeenCalled(); // la confirmación se queda a la vista; se avisa al cerrarla
+        fireEvent.click(screen.getByTestId('cyp-pe-listo'));
         expect(onDone).toHaveBeenCalledTimes(1);
     });
 
@@ -219,6 +242,8 @@ describe('<PagarExistentesPanel /> pago de hermanas con un comprobante', () => {
         await screen.findByTestId('cyp-pagar-existentes-ok');
         expect(m.aplicarDescuentos).toHaveBeenCalledTimes(1);
         expect(m.registrarPagoFamilia).toHaveBeenCalledTimes(2);
+        expect(onDone).not.toHaveBeenCalled(); // la confirmación se queda a la vista; se avisa al cerrarla
+        fireEvent.click(screen.getByTestId('cyp-pe-listo'));
         expect(onDone).toHaveBeenCalledTimes(1);
     });
 
@@ -481,5 +506,209 @@ describe('<PagarExistentesPanel /> menores', () => {
         await screen.findByTestId('cyp-pagar-existentes-ok');
         expect(m.aplicarDescuentos).toHaveBeenCalledTimes(1);
         expect(m.registrarPagoFamilia).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('<PagarExistentesPanel /> soporte de la transferencia', () => {
+    const cobrosYNetos = () => m.cargarCobrosAbiertos
+        .mockResolvedValueOnce([cobro('p1', 'c1', 'Manuela Alfonso'), cobro('p2', 'c2', 'Valeria Alfonso')] as any)
+        .mockResolvedValue(NETOS());
+    const aTransferencia = () => fireEvent.click(screen.getByRole('radio', { name: /Transferencia/ }));
+    const aEfectivo = () => fireEvent.click(screen.getByRole('radio', { name: /Efectivo/ }));
+    const subirSoporte = () => fireEvent.click(screen.getByRole('button', { name: 'Subir soporte' }));
+
+    it('el bloque «Soporte de la transferencia (opcional)» aparece solo con Transferencia', async () => {
+        cobrosYNetos();
+        montar();
+        await abrir();
+        expect(screen.queryByTestId('cyp-pe-soporte')).toBeNull(); // efectivo por defecto
+        aTransferencia();
+        expect(screen.getByTestId('cyp-pe-soporte').textContent).toMatch(/Soporte de la transferencia/);
+        expect(screen.getByTestId('cyp-pe-soporte').textContent).toMatch(/opcional/);
+        const up = screen.getByTestId('mock-fileupload');
+        expect(up.getAttribute('data-bucket')).toBe('payment-receipts');
+        expect(up.getAttribute('data-date-mode')).toBe('any'); // el soporte llegó por WhatsApp días antes
+        expect(up.getAttribute('data-expected')).toBe('226625'); // la suma neta a pagar
+        aEfectivo();
+        expect(screen.queryByTestId('cyp-pe-soporte')).toBeNull();
+    });
+
+    it('con soporte adjunto «¿Quién lo recibió?» deja de ser obligatorio; sin soporte sigue siéndolo', async () => {
+        cobrosYNetos();
+        montar();
+        await abrir();
+        aTransferencia();
+        expect((screen.getByTestId('cyp-pe-registrar') as HTMLButtonElement).disabled).toBe(true);
+        expect(screen.getByTestId('cyp-pe-problema').textContent).toMatch(/recib/i);
+        subirSoporte();
+        await screen.findByTestId('cyp-pe-soporte-adjunto');
+        await waitFor(() => expect((screen.getByTestId('cyp-pe-registrar') as HTMLButtonElement).disabled).toBe(false));
+        expect(screen.queryByTestId('cyp-pe-problema')).toBeNull();
+        expect(screen.getByLabelText(/¿Quién lo recibió\?/).closest('div')?.textContent).toMatch(/opcional con soporte/);
+        // Quitar el soporte vuelve a exigirlo.
+        fireEvent.click(screen.getByTestId('cyp-pe-soporte-quitar'));
+        await waitFor(() => expect((screen.getByTestId('cyp-pe-registrar') as HTMLButtonElement).disabled).toBe(true));
+        expect(screen.getByTestId('cyp-pe-problema')).toBeTruthy();
+    });
+
+    it('receiptUrl y receiptFields llegan a registrarPagoFamilia; el éxito dice «Pago registrado con soporte»', async () => {
+        cobrosYNetos();
+        const { onDone } = montar();
+        await abrir();
+        aTransferencia();
+        subirSoporte();
+        await screen.findByTestId('cyp-pe-soporte-adjunto');
+        registrar();
+        await screen.findByTestId('cyp-pagar-existentes-ok');
+        expect(m.registrarPagoFamilia).toHaveBeenCalledTimes(1);
+        const args = m.registrarPagoFamilia.mock.calls[0][0] as any;
+        expect(args.method).toBe('transfer');
+        expect(args.receiptUrl).toBe('https://x/soporte.png');
+        expect(args.receiptFields).toEqual(expect.objectContaining({
+            ocr_amount: 230_000, ocr_reference: '1915', ocr_bank: 'Bancolombia', receipt_verdict: 'amarillo',
+        }));
+        expect(args.recibido).toBe(226_625); // «Usar monto» no se tocó: se paga la suma, no lo que leyó el OCR
+        expect(args.recibidoPor).toBe('');
+        const ok = screen.getByTestId('cyp-pagar-existentes-ok').textContent ?? '';
+        expect(ok).toMatch(/Pago registrado con soporte/);
+        expect(screen.queryByTestId('cyp-pe-sin-comprobante')).toBeNull();
+        expect(onDone).not.toHaveBeenCalled(); // la confirmación se queda a la vista; se avisa al cerrarla
+        fireEvent.click(screen.getByTestId('cyp-pe-listo'));
+        expect(onDone).toHaveBeenCalledTimes(1);
+    });
+
+    it('muestra los avisos del veredicto y las sugerencias del OCR (monto y fecha) sin bloquear', async () => {
+        cobrosYNetos();
+        montar();
+        await abrir();
+        aTransferencia();
+        subirSoporte();
+        await screen.findByTestId('cyp-pe-soporte-adjunto');
+        expect(screen.getByTestId('cyp-pe-veredicto').textContent).toMatch(/El destino no coincide/);
+        expect((screen.getByTestId('cyp-pe-registrar') as HTMLButtonElement).disabled).toBe(false); // informativo
+        fireEvent.click(screen.getByTestId('cyp-pe-usar-monto'));
+        expect((screen.getByTestId('cyp-pe-recibido') as HTMLInputElement).value).toBe('230000');
+        fireEvent.click(screen.getByTestId('cyp-pe-usar-fecha'));
+        expect((screen.getByLabelText('Fecha del pago') as HTMLInputElement).value).toBe('2026-11-09');
+        expect(screen.queryByTestId('cyp-pe-usar-fecha')).toBeNull(); // ya coincide
+    });
+
+    it('cambiar a Efectivo descarta el soporte: no viaja y, al volver a Transferencia, se pide de nuevo', async () => {
+        cobrosYNetos();
+        montar();
+        await abrir();
+        aTransferencia();
+        subirSoporte();
+        await screen.findByTestId('cyp-pe-soporte-adjunto');
+        aEfectivo();
+        aTransferencia();
+        expect(screen.queryByTestId('cyp-pe-soporte-adjunto')).toBeNull();
+        expect(screen.getByTestId('mock-fileupload')).toBeTruthy();
+        // Y en efectivo el pago sale sin soporte aunque se haya subido uno antes.
+        subirSoporte();
+        await screen.findByTestId('cyp-pe-soporte-adjunto');
+        aEfectivo();
+        llenarQuien();
+        registrar();
+        await screen.findByTestId('cyp-pagar-existentes-ok');
+        const args = m.registrarPagoFamilia.mock.calls[0][0] as any;
+        expect(args.method).toBe('cash');
+        expect(args.receiptUrl).toBeUndefined();
+        expect(args.receiptFields).toBeUndefined();
+        expect(screen.getByTestId('cyp-pagar-existentes-ok').textContent).not.toMatch(/con soporte/);
+    });
+
+    it('soporte duplicado (23505): lo dice, NO vuelve a aplicar el descuento al reintentar y el reintento sin ese soporte funciona', async () => {
+        cobrosYNetos();
+        m.registrarPagoFamilia
+            .mockRejectedValueOnce({ code: '23505', message: 'duplicate key value violates unique constraint "payments_ocr_reference_uidx"' })
+            .mockResolvedValueOnce(undefined as any);
+        const { onDone } = montar();
+        await abrir();
+        aTransferencia();
+        subirSoporte();
+        await screen.findByTestId('cyp-pe-soporte-adjunto');
+        registrar();
+        const err = await screen.findByTestId('cyp-pe-error');
+        expect(err.textContent).toMatch(/Este soporte ya está vinculado a otro pago de la escuela/);
+        expect(err.textContent).toMatch(/Validación de Cobros/);
+        expect(err.textContent).toMatch(/descuento YA quedó aplicado/i);
+        expect(onDone).not.toHaveBeenCalled();
+        expect(m.aplicarDescuentos).toHaveBeenCalledTimes(1);
+
+        // La admin quita ese soporte, anota quién recibió y reintenta solo el pago.
+        fireEvent.click(screen.getByTestId('cyp-pe-soporte-quitar'));
+        llenarQuien('Ana');
+        await waitFor(() => expect((screen.getByTestId('cyp-pe-registrar') as HTMLButtonElement).disabled).toBe(false));
+        registrar();
+        await screen.findByTestId('cyp-pagar-existentes-ok');
+        expect(m.aplicarDescuentos).toHaveBeenCalledTimes(1); // el descuento no se repite
+        expect(m.registrarPagoFamilia).toHaveBeenCalledTimes(2);
+        expect((m.registrarPagoFamilia.mock.calls[1][0] as any).receiptUrl).toBeUndefined();
+    });
+});
+
+describe('<PagarExistentesPanel /> la confirmación «Pago registrado» no se cierra sola', () => {
+    it('tras registrar, onDone NO se ha llamado y la pantalla de éxito está visible; «Listo» lo llama exactamente una vez', async () => {
+        m.cargarCobrosAbiertos
+            .mockResolvedValueOnce([cobro('p1', 'c1', 'Manuela Alfonso'), cobro('p2', 'c2', 'Valeria Alfonso')] as any)
+            .mockResolvedValue(NETOS());
+        const { onDone } = montar();
+        await abrir();
+        llenarQuien();
+        registrar();
+        await screen.findByTestId('cyp-pagar-existentes-ok');
+        // Aunque pase el tiempo, sigue visible y el padre (que cerraría todo el modal) no ha sido avisado.
+        await new Promise((r) => setTimeout(r, 50));
+        expect(screen.getByTestId('cyp-pagar-existentes-ok')).toBeTruthy();
+        expect(onDone).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByTestId('cyp-pe-listo'));
+        expect(onDone).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(screen.queryByTestId('cyp-pagar-existentes-ok')).toBeNull());
+        expect(onDone).toHaveBeenCalledTimes(1); // el desmontaje no lo repite
+    });
+
+    it('si el diálogo se cierra con la X / Esc estando el éxito a la vista, también avisa una sola vez', async () => {
+        m.cargarCobrosAbiertos
+            .mockResolvedValueOnce([cobro('p1', 'c1', 'Manuela Alfonso'), cobro('p2', 'c2', 'Valeria Alfonso')] as any)
+            .mockResolvedValue(NETOS());
+        const { onDone } = montar();
+        await abrir();
+        llenarQuien();
+        registrar();
+        await screen.findByTestId('cyp-pagar-existentes-ok');
+        expect(onDone).not.toHaveBeenCalled();
+        fireEvent.keyDown(screen.getByTestId('cyp-pagar-existentes-dialog'), { key: 'Escape', code: 'Escape' });
+        await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    });
+
+    it('si el padre desmonta el diálogo con el éxito a la vista, igual avisa una sola vez', async () => {
+        m.cargarCobrosAbiertos
+            .mockResolvedValueOnce([cobro('p1', 'c1', 'Manuela Alfonso'), cobro('p2', 'c2', 'Valeria Alfonso')] as any)
+            .mockResolvedValue(NETOS());
+        const onDone = vi.fn();
+        const { unmount } = render(<PagarExistentesPanel schoolId="s1" skipped={OMITIDAS as any} period={NOV} onDone={onDone} />);
+        await abrir();
+        llenarQuien();
+        registrar();
+        await screen.findByTestId('cyp-pagar-existentes-ok');
+        expect(onDone).not.toHaveBeenCalled();
+        unmount();
+        expect(onDone).toHaveBeenCalledTimes(1);
+    });
+
+    it('si el pago NO se registró, cerrar el diálogo no avisa nada', async () => {
+        m.cargarCobrosAbiertos
+            .mockResolvedValueOnce([cobro('p1', 'c1', 'Manuela Alfonso'), cobro('p2', 'c2', 'Valeria Alfonso')] as any)
+            .mockResolvedValue(NETOS());
+        m.registrarPagoFamilia.mockRejectedValue(new Error('falló la red'));
+        const { onDone } = montar();
+        await abrir();
+        llenarQuien();
+        registrar();
+        await screen.findByTestId('cyp-pe-error');
+        fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+        await waitFor(() => expect(screen.queryByTestId('cyp-pe-error')).toBeNull());
+        expect(onDone).not.toHaveBeenCalled();
     });
 });

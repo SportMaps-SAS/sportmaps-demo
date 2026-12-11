@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Banknote, Building2, CheckCircle2, Loader2 } from 'lucide-react';
+import { AlertTriangle, Banknote, Building2, CheckCircle2, Loader2, Paperclip } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { FileUpload } from '@/components/common/FileUpload';
+import type { ReceiptValidationResult } from '@/hooks/useReceiptValidator';
+import { buildReceiptOcrFields, isDuplicateReceiptError } from '@/lib/receiptOcrFields';
 import { cn } from '@/lib/utils';
 import { formatPesos } from '@/lib/cobrosYPagos';
 import { todayColombia } from '@/lib/dateUtils';
@@ -101,13 +104,28 @@ function PagarDialog({ open, onOpenChange, schoolId, period, childIds, noMenores
     const [referencia, setReferencia] = useState('');
     const [recibidoPor, setRecibidoPor] = useState('');
     const [recibidoTxt, setRecibidoTxt] = useState('');
+    // Soporte de la transferencia (comprobante que la familia envió por WhatsApp): opcional, solo con transferencia.
+    const [receiptUrl, setReceiptUrl] = useState<string | null>(null);
+    const [ocrResult, setOcrResult] = useState<ReceiptValidationResult | null>(null);
+    const [uploadKey, setUploadKey] = useState(0); // remonta el FileUpload al quitar el soporte
     const recibidoTocado = useRef(false);
     const enVuelo = useRef(false); // doble clic: el estado `submitting` llega tarde, el ref no
+    const exitoRef = useRef(false);      // hubo un pago registrado
+    const notificado = useRef(false);    // onDone ya se llamó
+    const onDoneRef = useRef(onDone);
+    onDoneRef.current = onDone;
+    const avisarExito = () => {
+        if (!exitoRef.current || notificado.current) return;
+        notificado.current = true;
+        onDoneRef.current();
+    };
+    // Si el padre desmonta el diálogo con el éxito a la vista, igual se refresca la cartera (una sola vez).
+    useEffect(() => () => avisarExito(), []); // eslint-disable-line react-hooks/exhaustive-deps
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [aviso, setAviso] = useState<string | null>(null);
     const [descuentoAplicado, setDescuentoAplicado] = useState(false);
-    const [hecho, setHecho] = useState<{ total: number; n: number; constanciaFallo: boolean; transferencia: boolean } | null>(null);
+    const [hecho, setHecho] = useState<{ total: number; n: number; constanciaFallo: boolean; transferencia: boolean; soporte: boolean } | null>(null);
 
     const { pagables, excluidos } = useMemo(() => clasificarCobros(charges), [charges]);
 
@@ -156,11 +174,22 @@ function PagarDialog({ open, onOpenChange, schoolId, period, childIds, noMenores
     }, [suma]);
     const recibido = Number(recibidoTxt) || 0;
 
+    const conSoporte = metodo === 'transfer' && !!receiptUrl;
+    const clearReceipt = () => { setReceiptUrl(null); setOcrResult(null); setUploadKey((k) => k + 1); };
+    // Razones del veredicto que ameritan avisar a la admin (duplicado, destino que no coincide, fecha...). NO bloquean.
+    const verdictWarnings: string[] = (() => {
+        if (!ocrResult?.verdict || ocrResult.verdict === 'verde') return [];
+        const reasons = Array.isArray(ocrResult.verdictReasons) ? ocrResult.verdictReasons : [];
+        return reasons
+            .map((r) => (r as { message?: string })?.message)
+            .filter((m): m is string => typeof m === 'string' && m.length > 0);
+    })();
+
     const problema = lineasTodas.length === 0
         ? null
         : lineas.length === 0
             ? 'Marca al menos una atleta para registrar su pago.'
-            : validarPago({ lineas, recibido, metodo, recibidoPor, fecha, familia });
+            : validarPago({ lineas, recibido, metodo, recibidoPor, fecha, familia, conComprobante: conSoporte });
     const sinCobro = childIds.filter((id) => !charges.some((c) => c.child_id === id));
     const nombreDe = (id: string) => charges.find((c) => c.child_id === id)?.athlete_name || nombres[id] || 'una atleta';
 
@@ -231,13 +260,20 @@ function PagarDialog({ open, onOpenChange, schoolId, period, childIds, noMenores
                     recibido: recibidoEnvio,
                     anclaChild: listos[0].child_id,
                     recibidoPor: recibidoPor.trim(),
+                    ...(conSoporte ? { receiptUrl, receiptFields: buildReceiptOcrFields(ocrResult) } : {}),
                 });
             } catch (e) {
-                setError(`${descuentoOk ? 'El descuento YA quedó aplicado, pero el pago no se registró. Vuelve a confirmar para reintentar solo el pago. ' : ''}${e instanceof Error ? e.message : ''}`.trim());
+                const err = e as { code?: string; message?: string } | null;
+                const detalle = isDuplicateReceiptError(err)
+                    ? 'Este soporte ya está vinculado a otro pago de la escuela. Revísalo en Validación de Cobros antes de volver a registrarlo.'
+                    : (typeof err?.message === 'string' ? err.message : '');
+                setError(`${descuentoOk ? 'El descuento YA quedó aplicado, pero el pago no se registró. Vuelve a confirmar para reintentar solo el pago. ' : ''}${detalle}`.trim());
                 return;
             }
-            setHecho({ total: resultado?.total ?? recibidoEnvio, n: listos.length, constanciaFallo: !!resultado?.constanciaFallo, transferencia: metodo === 'transfer' });
-            onDone();
+            exitoRef.current = true;
+            setHecho({ total: resultado?.total ?? recibidoEnvio, n: listos.length, constanciaFallo: !!resultado?.constanciaFallo, transferencia: metodo === 'transfer', soporte: conSoporte });
+            // OJO: aquí NO se llama onDone(). onDone refresca la cartera y el modal padre se cierra/desmonta, y la
+            // confirmación «Pago registrado» no llegaría a verse. Se avisa UNA vez al cerrar esta pantalla (cerrar()).
         } catch (e) {
             setError(e instanceof Error && e.message ? e.message : 'No se pudo completar el pago. Revisa los cobros y vuelve a intentar.');
         } finally {
@@ -247,8 +283,15 @@ function PagarDialog({ open, onOpenChange, schoolId, period, childIds, noMenores
     };
 
     const mes = mesDe(period);
+    // Un pago registrado se avisa al padre (refrescar cartera) UNA sola vez, cuando la admin cierra la pantalla de éxito
+    // (botón «Listo», la X, Esc) o si el diálogo se desmonta con el éxito a la vista.
+    const cerrar = (o: boolean) => {
+        if (submitting) return;
+        if (!o) avisarExito();
+        onOpenChange(o);
+    };
     return (
-        <Dialog open={open} onOpenChange={(o) => { if (!submitting) onOpenChange(o); }}>
+        <Dialog open={open} onOpenChange={cerrar}>
             <DialogContent className="max-w-none sm:max-w-xl w-full max-h-[100dvh] sm:max-h-[90vh] overflow-y-auto" data-testid="cyp-pagar-existentes-dialog">
                 <DialogHeader className="text-left">
                     <DialogTitle>Pagar {mes} · un solo comprobante</DialogTitle>
@@ -261,9 +304,9 @@ function PagarDialog({ open, onOpenChange, schoolId, period, childIds, noMenores
                     <div className="space-y-3" data-testid="cyp-pagar-existentes-ok">
                         <p className="flex items-start gap-2 text-sm">
                             <CheckCircle2 className="h-5 w-5 text-green-600 shrink-0" />
-                            <span>Pago registrado: {hecho.n} {hecho.n === 1 ? 'cobro' : 'cobros'} por <b>{formatPesos(hecho.total)}</b>.</span>
+                            <span>Pago registrado{hecho.soporte ? ' con soporte' : ''}: {hecho.n} {hecho.n === 1 ? 'cobro' : 'cobros'} por <b>{formatPesos(hecho.total)}</b>.</span>
                         </p>
-                        {hecho.transferencia && (
+                        {hecho.transferencia && !hecho.soporte && (
                             <p className="text-xs text-muted-foreground" data-testid="cyp-pe-sin-comprobante">
                                 Queda sin comprobante adjunto: si tienes la imagen de la transferencia, guárdala aparte.
                             </p>
@@ -273,7 +316,7 @@ function PagarDialog({ open, onOpenChange, schoolId, period, childIds, noMenores
                                 <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" /> El pago quedó registrado, pero no se pudo anotar quién lo recibió: anótalo a mano en las notas del pago.
                             </p>
                         )}
-                        <Button className="w-full sm:w-auto" onClick={() => onOpenChange(false)}>Listo</Button>
+                        <Button className="w-full sm:w-auto" onClick={() => cerrar(false)} data-testid="cyp-pe-listo">Listo</Button>
                     </div>
                 ) : loading ? (
                     <p className="text-sm text-muted-foreground flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Buscando los cobros…</p>
@@ -371,7 +414,7 @@ function PagarDialog({ open, onOpenChange, schoolId, period, childIds, noMenores
                                     {([['cash', 'Efectivo', Banknote], ['transfer', 'Transferencia', Building2]] as const).map(([m, label, Icon]) => (
                                         <button
                                             key={m} type="button" role="radio" aria-checked={metodo === m}
-                                            onClick={() => setMetodo(m)}
+                                            onClick={() => { setMetodo(m); if (m === 'cash') clearReceipt(); }}
                                             className={cn(
                                                 'flex items-center justify-center gap-2 rounded-lg border-2 h-9 text-sm font-semibold transition-colors',
                                                 metodo === m ? 'border-primary bg-primary/10 text-primary' : 'border-border hover:border-foreground/30',
@@ -399,10 +442,77 @@ function PagarDialog({ open, onOpenChange, schoolId, period, childIds, noMenores
                                         />
                                     </div>
                                     <div className="space-y-1">
-                                        <Label htmlFor="pe-quien" className="text-xs">¿Quién lo recibió?</Label>
+                                        <Label htmlFor="pe-quien" className="text-xs">¿Quién lo recibió?{conSoporte ? ' (opcional con soporte)' : ''}</Label>
                                         <Input id="pe-quien" value={recibidoPor} onChange={(e) => setRecibidoPor(e.target.value)} placeholder="Nombre de quien lo recibió" className="h-9 text-sm" maxLength={80} data-testid="cyp-pe-quien" />
                                     </div>
                                 </div>
+                                {metodo === 'transfer' && (
+                                    <div className="space-y-2" data-testid="cyp-pe-soporte">
+                                        <Label className="text-xs flex items-center gap-1.5">
+                                            <Paperclip className="h-3.5 w-3.5" /> Soporte de la transferencia
+                                            <span className="font-normal text-muted-foreground">(opcional)</span>
+                                        </Label>
+                                        {receiptUrl ? (
+                                            <div className="rounded-lg border border-blue-500/30 bg-blue-500/5 p-2.5 space-y-2" data-testid="cyp-pe-soporte-adjunto">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="flex items-center gap-1.5 text-xs font-bold text-blue-500">
+                                                        <CheckCircle2 className="h-4 w-4 shrink-0" /> Soporte adjunto
+                                                    </span>
+                                                    <Button type="button" variant="ghost" size="sm" className="h-7 text-xs" onClick={clearReceipt} data-testid="cyp-pe-soporte-quitar">
+                                                        Quitar
+                                                    </Button>
+                                                </div>
+                                                {/* Sugerencias del OCR: la admin decide si las aplica. */}
+                                                {((ocrResult?.extractedAmount != null && redondo(ocrResult.extractedAmount) !== redondo(Number(recibidoTxt) || 0)) || (ocrResult?.extractedDate && ocrResult.extractedDate !== fecha)) && (
+                                                    <div className="flex flex-wrap gap-2">
+                                                        {ocrResult?.extractedAmount != null && redondo(ocrResult.extractedAmount) !== redondo(Number(recibidoTxt) || 0) && (
+                                                            <Button
+                                                                type="button" variant="outline" size="sm" className="h-7 text-xs"
+                                                                onClick={() => { recibidoTocado.current = true; setRecibidoTxt(String(redondo(ocrResult.extractedAmount as number))); }}
+                                                                data-testid="cyp-pe-usar-monto"
+                                                            >
+                                                                Usar monto {formatPesos(ocrResult.extractedAmount)}
+                                                            </Button>
+                                                        )}
+                                                        {ocrResult?.extractedDate && ocrResult.extractedDate !== fecha && (
+                                                            <Button
+                                                                type="button" variant="outline" size="sm" className="h-7 text-xs"
+                                                                onClick={() => setFecha(ocrResult.extractedDate as string)}
+                                                                data-testid="cyp-pe-usar-fecha"
+                                                            >
+                                                                Usar fecha {ocrResult.extractedDate}
+                                                            </Button>
+                                                        )}
+                                                    </div>
+                                                )}
+                                                {verdictWarnings.length > 0 && (
+                                                    <div className="flex items-start gap-2 rounded-md border border-amber-400/40 bg-amber-500/10 p-2" data-testid="cyp-pe-veredicto">
+                                                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-500" />
+                                                        <div className="space-y-0.5 text-[11px] text-amber-600 dark:text-amber-400">
+                                                            <p className="font-bold">Revisa antes de confirmar:</p>
+                                                            {verdictWarnings.map((msg, i) => <p key={i}>{msg}</p>)}
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        ) : (
+                                            <FileUpload
+                                                key={uploadKey}
+                                                bucket="payment-receipts"
+                                                accept="image/*,application/pdf"
+                                                validateReceipt
+                                                // El soporte ya le llegó a la escuela (por WhatsApp, días antes): no se valida la fecha.
+                                                dateMode="any"
+                                                // La admin ya vio la plata: un rojo se le muestra pero no le bloquea el registro.
+                                                blockOnRedVerdict={false}
+                                                schoolId={schoolId || undefined}
+                                                expectedAmount={suma > 0 ? redondo(suma) : undefined}
+                                                onUploadComplete={(url) => setReceiptUrl(url)}
+                                                onValidationResult={(r) => setOcrResult(r)}
+                                            />
+                                        )}
+                                    </div>
+                                )}
                                 {problema && (
                                     <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 flex items-start gap-1.5" role="alert" data-testid="cyp-pe-problema">
                                         <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" /> {problema}
