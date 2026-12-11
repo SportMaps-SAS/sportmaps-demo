@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { REASON_LABEL, SKIP_REASON_LABEL, WARNING_LABEL, formatPesos } from '@/lib/cobrosYPagos';
 import type { ChargeBatchPreview, ChargeOverride, PreviewSkipped } from '@/lib/api/chargeBatches';
+import { PagarExistentesPanel } from './PagarExistentesPanel';
 
 export interface LocalTotals {
     toCreate: { n: number; total: number };
@@ -32,6 +33,16 @@ interface PreviewSummaryProps {
     withoutPayer?: number;
     omitWithoutPayer?: boolean;
     onOmitWithoutPayer?: (v: boolean) => void;
+    /**
+     * «Varios atletas»: lo omitido por «ya tiene la mensualidad de ese mes» se puede PAGAR
+     * (un comprobante para las hermanas). Sin esta prop el resumen se ve igual que siempre.
+     */
+    payExisting?: {
+        schoolId: string;
+        /** Periodo de la línea de mensualidad (por índice de línea). */
+        periodOfLine: (lineIdx: number) => { year: number; month: number } | null;
+        onDone: () => void;
+    };
 }
 
 const skippedAthleteId = (s: PreviewSkipped) => (typeof s.athlete === 'string' ? s.athlete : s.athlete.id);
@@ -45,7 +56,7 @@ const skippedAthleteName = (s: PreviewSkipped) => (typeof s.athlete === 'string'
  */
 export function PreviewSummary({
     mode, local, preview, fresh, loading, error, onRefresh, overrides, onToggleOverride,
-    withoutPayer, omitWithoutPayer, onOmitWithoutPayer,
+    withoutPayer, omitWithoutPayer, onOmitWithoutPayer, payExisting,
 }: PreviewSummaryProps) {
     const [open, setOpen] = useState(false);
     const p = fresh ? preview : null;
@@ -57,6 +68,17 @@ export function PreviewSummary({
     const skipped = p?.skipped ?? [];
     const warnings = p?.warnings_count ?? {};
     const byReason = p?.discounts?.by_reason ?? {};
+    // Omitidas por «ya tiene la mensualidad de ese mes», agrupadas por mes: cada grupo ofrece «Pagar <mes> de estas N».
+    const gruposPagables: { key: string; period: { year: number; month: number } | null; skipped: PreviewSkipped[] }[] = [];
+    if (mode === 'multi' && payExisting) {
+        for (const s of skipped) {
+            if (s.reason !== 'mensualidad_ya_existe') continue;
+            const period = payExisting.periodOfLine(s.line_idx);
+            const key = period ? `${period.year}-${period.month}` : 'sin-mes';
+            const g = gruposPagables.find((x) => x.key === key);
+            if (g) g.skipped.push(s); else gruposPagables.push({ key, period, skipped: [s] });
+        }
+    }
 
     return (
         <div className="rounded-xl border bg-muted/30 p-3 space-y-2 text-sm" data-testid="cyp-preview" aria-live="polite">
@@ -120,6 +142,9 @@ export function PreviewSummary({
                         );
                     })}
                     {skipped.length > 12 && <p className="text-xs text-muted-foreground">…y {skipped.length - 12} más.</p>}
+                    {mode === 'multi' && payExisting && gruposPagables.map((g) => (
+                        <PagarExistentesPanel key={g.key} schoolId={payExisting.schoolId} skipped={g.skipped} period={g.period} onDone={payExisting.onDone} />
+                    ))}
                 </div>
             )}
 

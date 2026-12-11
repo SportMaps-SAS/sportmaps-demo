@@ -795,6 +795,11 @@ export function CobrosYPagosDialog({
                                         withoutPayer={mode === 'multi' ? multiResolved.withoutPayer : undefined}
                                         omitWithoutPayer={omitWithoutPayer}
                                         onOmitWithoutPayer={setOmitWithoutPayer}
+                                        payExisting={mode === 'multi' && schoolId ? {
+                                            schoolId,
+                                            periodOfLine: (idx) => lines[idx]?.period ?? null,
+                                            onDone: () => { onSuccess(); refreshPreview(); },
+                                        } : undefined}
                                     />
                                     </>);
     const notaNode = (<><details className="text-[11px] text-muted-foreground">
