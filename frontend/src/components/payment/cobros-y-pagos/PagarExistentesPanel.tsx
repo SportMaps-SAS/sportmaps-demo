@@ -56,7 +56,7 @@ export function PagarExistentesPanel({ schoolId, skipped, period, onDone }: Paga
     return (
         <div className="space-y-1.5" data-testid="cyp-pagar-existentes">
             <Button
-                type="button" size="sm" variant="outline" className="h-8 text-xs w-full sm:w-auto"
+                type="button" size="sm" className="h-9 text-sm font-semibold w-full"
                 onClick={() => setOpen(true)} data-testid="cyp-pagar-existentes-abrir"
             >
                 <Banknote className="h-3.5 w-3.5 mr-1.5" /> Pagar {mesDe(period)} de {unicos.length === 1 ? 'esta' : 'estas'} {unicos.length}
