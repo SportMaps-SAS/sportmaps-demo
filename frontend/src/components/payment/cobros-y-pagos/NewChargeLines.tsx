@@ -124,9 +124,9 @@ export function NewChargeLines({
                 const tallasDelElegido = elegido ? tallasDe(elegido.item) : [];
                 return (
                     <div key={l.key} className="rounded-xl border p-2.5 space-y-1.5 bg-background" data-testid={`cyp-line-${idx}`}>
-                        <div className="grid gap-1.5 grid-cols-2 sm:grid-cols-[11rem_minmax(0,1fr)_7rem_8.5rem_auto] [&>*]:min-w-0">
+                        <div className="grid gap-1.5 grid-cols-2 md:grid-cols-[11rem_minmax(0,1fr)_7rem_8.5rem_auto] [&>*]:min-w-0">
                             <Select value={l.category} onValueChange={(v) => changeCategory(idx, v as PaymentChargeCategory)}>
-                                <SelectTrigger className={compact ? 'h-9 min-w-0 text-sm order-1 sm:order-none' : 'h-9 text-sm'} aria-label="Tipo de cobro"><SelectValue /></SelectTrigger>
+                                <SelectTrigger className={compact ? 'h-9 min-w-0 text-sm order-1 md:order-none' : 'h-9 text-sm'} aria-label="Tipo de cobro"><SelectValue /></SelectTrigger>
                                 <SelectContent>
                                     {categories.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                                 </SelectContent>
@@ -139,7 +139,7 @@ export function NewChargeLines({
                                         if (p) update(idx, { period: p, concept: `Mensualidad ${formatPeriodLabel(p.year, p.month)}` });
                                     }}
                                 >
-                                    <SelectTrigger className={compact ? 'h-9 min-w-0 text-sm order-3 col-span-2 sm:order-none sm:col-span-1' : 'h-9 text-sm'} aria-label="Mes de la mensualidad"><SelectValue placeholder="Mes" /></SelectTrigger>
+                                    <SelectTrigger className={compact ? 'h-9 min-w-0 text-sm order-3 col-span-2 md:order-none md:col-span-1' : 'h-9 text-sm'} aria-label="Mes de la mensualidad"><SelectValue placeholder="Mes" /></SelectTrigger>
                                     <SelectContent className="max-h-72">
                                         {months.map((p) => <SelectItem key={periodKey(p)} value={periodKey(p)}>{formatPeriodLabel(p.year, p.month)}</SelectItem>)}
                                     </SelectContent>
@@ -147,7 +147,7 @@ export function NewChargeLines({
                             ) : (
                                 <Input
                                     aria-label="Detalle del cobro"
-                                    className={compact ? 'h-9 min-w-0 text-sm order-3 col-span-2 sm:order-none sm:col-span-1' : 'h-9 text-sm'}
+                                    className={compact ? 'h-9 min-w-0 text-sm order-3 col-span-2 md:order-none md:col-span-1' : 'h-9 text-sm'}
                                     value={compact && l.concept === CHARGE_CATEGORY_LABEL[l.category] ? '' : l.concept}
                                     placeholder={compact ? 'Detalle opcional (ej. Copa Pony 2026)' : 'Ej. Copa Pony 2026 — Sub-12'}
                                     maxLength={120}
@@ -156,14 +156,14 @@ export function NewChargeLines({
                                 />
                             )}
                             {mode === 'multi' && isMonthly && l.amount == null ? (
-                                <div className="h-9 flex items-center text-xs text-muted-foreground px-2 rounded-md border border-dashed">El de cada atleta</div>
+                                <div className="h-9 flex items-center text-xs text-muted-foreground px-2 rounded-md border border-dashed truncate" title="Cada atleta paga el valor de su plan">El de su plan</div>
                             ) : (
                                 <Input
                                     aria-label="Valor"
                                     type="number"
                                     inputMode="numeric"
                                     min={0}
-                                    className={compact ? 'h-9 min-w-0 text-sm tabular-nums order-4 sm:order-none' : 'h-9 text-sm tabular-nums'}
+                                    className={compact ? 'h-9 min-w-0 text-sm tabular-nums order-4 md:order-none' : 'h-9 text-sm tabular-nums'}
                                     placeholder="Valor"
                                     value={l.amount ?? ''}
                                     onChange={(e) => update(idx, { amount: e.target.value === '' ? null : Number(e.target.value) })}
@@ -172,13 +172,13 @@ export function NewChargeLines({
                             <Input
                                 aria-label="Vence"
                                 type="date"
-                                className={compact ? 'h-9 w-full min-w-0 max-w-full appearance-none text-sm py-0 leading-none [&::-webkit-date-and-time-value]:min-h-0 [&::-webkit-date-and-time-value]:text-left order-5 sm:order-none' : 'h-9 text-sm'}
+                                className={compact ? 'h-9 w-full min-w-0 max-w-full appearance-none text-sm py-0 leading-none [&::-webkit-date-and-time-value]:min-h-0 [&::-webkit-date-and-time-value]:text-left order-5 md:order-none' : 'h-9 text-sm'}
                                 min={minDue}
                                 value={l.due_date}
                                 onChange={(e) => update(idx, { due_date: e.target.value })}
                             />
                             <Button
-                                type="button" variant="ghost" size="icon" className={compact ? 'h-9 w-9 justify-self-end order-2 sm:order-none' : 'h-9 w-9 justify-self-end'}
+                                type="button" variant="ghost" size="icon" className={compact ? 'h-9 w-9 justify-self-end order-2 md:order-none' : 'h-9 w-9 justify-self-end'}
                                 aria-label="Quitar línea" onClick={() => onChange(lines.filter((_, i) => i !== idx))}
                             >
                                 <Trash2 className="h-4 w-4" />
