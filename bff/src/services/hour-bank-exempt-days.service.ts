@@ -183,3 +183,45 @@ export async function devolverHorasDeVisita(schoolId: string, actorId: string, v
     overage_confirmed: r.overage_confirmed === true,
   };
 }
+
+export interface ResultadoDescuentoManual {
+  visit_id: string | null;
+  minutes: number;
+  available_minutes: number | null;
+}
+
+/** Minutos que se pueden descontar de una vez: de 15 min a 12 h (el mismo rango que valida la RPC). */
+export function validarMinutosADescontar(valor: unknown): number {
+  const n = typeof valor === 'number' ? valor : Number(valor);
+  if (!Number.isInteger(n) || n < 15 || n > 720) {
+    throw new HourBankExemptError(400, 'Las horas a descontar van de 15 minutos a 12 horas');
+  }
+  return n;
+}
+
+/** «Descontar horas» a mano: el admin le resta horas al banco de una inscripción, con motivo. */
+export async function descontarHorasManual(
+  schoolId: string, actorId: string, enrollmentId: string, minutos: unknown, motivo: unknown,
+): Promise<ResultadoDescuentoManual> {
+  const reason = validarMotivo(motivo);
+  const minutes = validarMinutosADescontar(minutos);
+  const { data: inscripcion, error: errInscripcion } = await supabase
+    .from('enrollments')
+    .select('id')
+    .eq('id', enrollmentId)
+    .eq('school_id', schoolId)
+    .maybeSingle();
+  if (errInscripcion) throw errorDeRpc(errInscripcion);
+  if (!inscripcion) throw new HourBankExemptError(404, 'Inscripción no encontrada');
+
+  const { data, error } = await supabase.rpc('descontar_horas_manual', {
+    p_enrollment_id: enrollmentId, p_minutes: minutes, p_actor: actorId, p_reason: reason,
+  });
+  if (error) throw errorDeRpc(error);
+  const r = (data ?? {}) as Record<string, unknown>;
+  return {
+    visit_id: typeof r.visit_id === 'string' ? r.visit_id : null,
+    minutes: Number(r.minutes ?? minutes),
+    available_minutes: typeof r.available_minutes === 'number' ? r.available_minutes : null,
+  };
+}

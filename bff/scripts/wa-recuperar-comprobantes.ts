@@ -8,6 +8,7 @@
  *   npx tsx scripts/wa-recuperar-comprobantes.ts --escuela <school_id> --aplicar          # escribe
  *   opcionales: --concurrencia 2 (OCR en paralelo) · --reintentos 3 (vueltas extra para el OCR saturado)
  *               --reprocesar (vuelve a tomar lo que quedó en el buzón y las reglas nuevas resuelven)
+ *               --incluir-fallidos-ocr (también las 'failed' por OCR caído: 'OCR no disponible…')
  *
  * QUÉ TOMA
  *
@@ -61,6 +62,9 @@ const DESDE = arg('--desde');
 const APLICAR = process.argv.includes('--aplicar');
 const REPROCESAR = process.argv.includes('--reprocesar');
 const INCLUIR_NO_ATENDIDOS = process.argv.includes('--incluir-no-atendidos');
+// --incluir-fallidos-ocr (2026-12-10): filas que el worker dejó 'failed' tras agotar reintentos SOLO porque
+// el OCR estaba caído (error 'OCR no disponible…'). Monster 7-10 dic: 23 comprobantes por la caída de los 3 proveedores.
+const INCLUIR_FALLIDOS_OCR = process.argv.includes('--incluir-fallidos-ocr');
 
 const cop = (n: number | null | undefined) =>
     n === null || n === undefined ? '—'
@@ -85,7 +89,7 @@ async function main() {
             + 'media_mime_type, media_caption, storage_path, retries, status, error_message, created_at')
         .eq('school_id', ESCUELA)
         .not('media_id', 'is', null)
-        .in('status', ['pending', 'ignored'])
+        .in('status', INCLUIR_FALLIDOS_OCR ? ['pending', 'ignored', 'failed'] : ['pending', 'ignored'])
         .order('created_at', { ascending: true });
     if (DESDE) q = q.gte('created_at', `${DESDE}T00:00:00-05:00`);
     const { data: filas, error } = await q.limit(2000);
@@ -95,6 +99,7 @@ async function main() {
     // 'contacto_no_atendido' (Dynasty: 117 archivos de 45 teléfonos sin leer).
     const lista = ((filas ?? []) as unknown as FilaParaRecuperar[]).filter((f) =>
         esRecuperable(f, REPROCESAR)
+        || (INCLUIR_FALLIDOS_OCR && f.status === 'failed' && (f.error_message ?? '').startsWith('OCR no disponible'))
         || (INCLUIR_NO_ATENDIDOS && f.status === 'ignored' && Boolean(f.media_id)
             && (f.error_message ?? '').startsWith('contacto_no_atendido')));
     const antes = new Map(lista.map((f) => [f.id, decisionPrevia(f)]));

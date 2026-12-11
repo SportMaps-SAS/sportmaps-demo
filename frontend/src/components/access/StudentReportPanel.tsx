@@ -66,6 +66,10 @@ export function StudentReportPanel({ enrollmentId }: { enrollmentId: string }) {
   const [devolviendo, setDevolviendo] = useState<string | null>(null);
   const [motivo, setMotivo] = useState('');
   const [guardando, setGuardando] = useState(false);
+  // «Descontar horas»: el owner le resta horas al banco con un motivo (visita manual).
+  const [descontando, setDescontando] = useState(false);
+  const [horasADescontar, setHorasADescontar] = useState('2');
+  const [motivoDescuento, setMotivoDescuento] = useState('');
 
   const devolver = async (visitId: string) => {
     setGuardando(true);
@@ -90,7 +94,37 @@ export function StudentReportPanel({ enrollmentId }: { enrollmentId: string }) {
     }
   };
 
+  const descontar = async () => {
+    const minutes = Math.round(Number(horasADescontar.replace(',', '.')) * 60);
+    if (!Number.isFinite(minutes) || minutes < 15 || minutes > 720) {
+      toast({ title: 'Revisa las horas', description: 'Pueden ir de 0,25 h (15 min) a 12 h.', variant: 'destructive' });
+      return;
+    }
+    setGuardando(true);
+    try {
+      const r = await bffClient.post<{ minutes: number; available_minutes: number | null }>(
+        `/api/v1/access/hour-bank/enrollments/${enrollmentId}/deduct`, { minutes, reason: motivoDescuento.trim() });
+      toast({
+        title: 'Horas descontadas',
+        description: `Se descontaron ${formatHourBankMinutes(r.minutes)}.`
+          + (r.available_minutes != null ? ` Le quedan ${formatHourBankMinutes(r.available_minutes)} este mes.` : ''),
+      });
+      setDescontando(false);
+      setMotivoDescuento('');
+      setHorasADescontar('2');
+      queryClient.invalidateQueries({ queryKey: ['student-report', enrollmentId] });
+      queryClient.invalidateQueries({ queryKey: ['hour-bank-balances'] });
+      queryClient.invalidateQueries({ queryKey: ['hour-bank-balance'] });
+      queryClient.invalidateQueries({ queryKey: ['hour-bank-overage-charges'] });
+    } catch (err) {
+      toast({ title: 'No se pudo descontar', description: err instanceof BFFError ? err.message : 'Intenta de nuevo', variant: 'destructive' });
+    } finally {
+      setGuardando(false);
+    }
+  };
+
   const { data, isLoading } = useQuery({
+
     queryKey: ['student-report', enrollmentId],
     queryFn: () => bffClient.get<StudentReport>(`/api/v1/access/student-report/${enrollmentId}`),
     staleTime: 30_000,
@@ -133,11 +167,37 @@ export function StudentReportPanel({ enrollmentId }: { enrollmentId: string }) {
         </div>
       )}
 
-      {data.hour_bank.has_hours_plan && (data.hour_bank.visits?.length ?? 0) > 0 && (
+      {data.hour_bank.has_hours_plan && ((data.hour_bank.visits?.length ?? 0) > 0 || !!data.hour_bank.can_waive) && (
         <div className="pt-2 border-t border-border/20">
           <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
             Visitas del banco de horas
           </p>
+          {data.hour_bank.can_waive && (
+            descontando ? (
+              <div className="flex flex-wrap items-center gap-2 pb-2">
+                <Input
+                  value={horasADescontar} inputMode="decimal" className="h-8 w-20 text-xs"
+                  aria-label="Horas a descontar" onChange={(e) => setHorasADescontar(e.target.value)}
+                />
+                <span className="text-xs text-muted-foreground">h</span>
+                <Input
+                  autoFocus value={motivoDescuento} maxLength={120} className="h-8 flex-1 min-w-40 text-xs"
+                  aria-label="Motivo del descuento" placeholder="Motivo (ej.: clase que el torniquete no marcó)"
+                  onChange={(e) => setMotivoDescuento(e.target.value)}
+                />
+                <Button size="sm" className="h-8" disabled={guardando || motivoDescuento.trim().length < 3} onClick={descontar}>
+                  Descontar
+                </Button>
+                <Button size="sm" variant="ghost" className="h-8" disabled={guardando} onClick={() => setDescontando(false)}>
+                  Cancelar
+                </Button>
+              </div>
+            ) : (
+              <Button size="sm" variant="outline" className="h-7 mb-2 text-[11px]" onClick={() => setDescontando(true)}>
+                Descontar horas
+              </Button>
+            )
+          )}
           <div className="space-y-1 max-h-40 overflow-y-auto">
             {data.hour_bank.visits!.map((v) => {
               const devuelta = (v.waived_minutes ?? 0) > 0;

@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
-  "count": 1019,
-  "head": "20261210144846",
+  "count": 1020,
+  "head": "20261211095228",
   "migrations": [
     {"v":"20260217000001","file":"20260217000001_schema_refactored.sql","sha256":"efc763aeafd8e73e55d3800e7211e9a89f32c7bfc29ffaa4eae56e2147e1455c","added":"","by":""},
     {"v":"20260218000002","file":"20260218000002_rls_policies_and_indexes.sql","sha256":"592345d79c471f8282e501f07c92b9eb378974ccf50fd2bbd8c3ed7bd1449981","added":"","by":""},
@@ -1022,6 +1022,7 @@
     {"v":"20261205071517","file":"20261205071517_job_locks_lease.sql","sha256":"dc255100ceb42b46474a53435dfee3ee9d77effcc5afb6c84593c257fdf572a5","added":"2026-12-05","by":"Brayan Steven Lopez"},
     {"v":"20261205094432","file":"20261205094432_crear_menor_confirmando_duplicado.sql","sha256":"9f9b8f3fcc7cab7552df127f664213fd04455110ae19acedfdb1fb5e742be004","added":"2026-12-05","by":"Brayan Steven Lopez"},
     {"v":"20261209215048","file":"20261209215048_body_catalogo_ejercicios_peso_corporal.sql","sha256":"35761f464452a51c57920cdda83e4e0dc890f4003d9313d747f3530eb99bc934","added":"2026-12-10","by":"Brayan Steven Lopez"},
-    {"v":"20261210144846","file":"20261210144846_mediciones_f0_consentimiento_y_rls.sql","sha256":"acd142a913e269827d9bebc885e7173277f1a1e7070d08fa82437468ea3382d9","added":"2026-12-10","by":"Brayan Steven Lopez"}
+    {"v":"20261210144846","file":"20261210144846_mediciones_f0_consentimiento_y_rls.sql","sha256":"acd142a913e269827d9bebc885e7173277f1a1e7070d08fa82437468ea3382d9","added":"2026-12-10","by":"Brayan Steven Lopez"},
+    {"v":"20261211095228","file":"20261211095228_descontar_horas_manual.sql","sha256":"039ad6b9d477c321b76358f7e58b8866e876d897994ae9d227afe3462e389886","added":"2026-12-11","by":"Brayan Steven Lopez"}
   ]
 }
