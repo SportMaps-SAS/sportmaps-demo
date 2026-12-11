@@ -255,6 +255,8 @@ const getTeamKey = (student: any): string | null =>
 const getPlanKey = (student: any): string | null =>
   student.plan_name ? (student.offering_plan_id || student.plan_name) : null;
 
+const NOMBRE_COLLATOR = new Intl.Collator('es', { sensitivity: 'base', numeric: true });
+
 export default function SchoolStudentsManagementPage() {
   const { user, profile } = useAuth();
   const { toast } = useToast();
@@ -1444,7 +1446,10 @@ export default function SchoolStudentsManagementPage() {
     }
 
     return true;
-  });
+  })
+    // Orden alfabético por nombre (es, sin distinguir tildes ni mayúsculas).  El filter ya devolvió
+    // un arreglo nuevo: ordenar acá no muta tabStudents.
+    .sort((a, b) => NOMBRE_COLLATOR.compare(a.full_name ?? '', b.full_name ?? ''));
 
   const activeFilterCount =
     (teamFilter !== 'all' ? 1 : 0) + (planFilter !== 'all' ? 1 : 0) + (paymentFilter !== 'all' ? 1 : 0) +
