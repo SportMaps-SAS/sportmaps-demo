@@ -17,6 +17,7 @@ import { PushPermissionBanner } from "@/components/PushPermissionBanner";
 import { useSincronizarPushSilencioso } from "@/hooks/usePushSubscription";
 import { TrialStatusBanner } from "@/components/entitlements/TrialStatusBanner";
 import { SupportChatButton } from "@/components/support/SupportChatButton";
+import { GuiaEscuela } from "@/components/onboarding/GuiaEscuela";
 import { VolverAcudiente } from "@/components/parent/v2/VolverAcudiente";
 import { pestanasDeRol } from "@/lib/acudienteTabs";
 import { useRolActivo } from "@/hooks/useRolActivo";
@@ -194,6 +195,8 @@ export default function AuthLayout() {
       {['athlete', 'parent'].includes(currentUserRole ?? profile?.role ?? '') && (<><BandejaFamiliaSync /><BandaPendientes /></>)}
       <PushPermissionBanner />
       <SupportChatButton />
+      {/* Guía interactiva del checklist de la academia. Temporal hasta V2. */}
+      {['owner', 'school', 'school_admin'].includes(currentUserRole ?? '') && <GuiaEscuela />}
     </SidebarProvider>
   );
 }

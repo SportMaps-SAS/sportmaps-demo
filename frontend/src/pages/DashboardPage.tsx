@@ -36,6 +36,7 @@ import { AthleteHomeV2 } from '@/components/athlete/v2/AthleteHomeV2';
 import { useRolActivo } from '@/hooks/useRolActivo';
 import { resolveOnboardingGateStatus } from '@/lib/onboardingGate';
 import { shouldShowSchoolChecklist } from '@/lib/onboarding/schoolOnboardingRules';
+import { iniciarGuiaEscuela } from '@/lib/onboarding/guiaEscuela';
 import { JoinSchoolCodeBanner } from '@/components/school-join/JoinSchoolCodeBanner';
 import { INICIO_COMMUNITY_MANAGER, ROL_COMMUNITY_MANAGER } from '@/lib/communityManager';
 
@@ -795,7 +796,11 @@ function SchoolRoleDashboardPage() {
             title="Pon a andar tu academia"
             subtitle="Te faltan pocos pasos para ver tu primer cobro."
             collapsibleId="escuela"
-            onStepClick={(step) => navigate(step.href)}
+            onStepClick={(step) => {
+              // Guía interactiva (temporal hasta V2): explica y resalta lo que hay que hacer.
+              iniciarGuiaEscuela(step.id);
+              navigate(step.href);
+            }}
           />
         </div>
       )}
