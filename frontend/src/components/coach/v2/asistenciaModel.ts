@@ -409,6 +409,8 @@ export interface MarcaDeportista {
   fecha: string;
   nombre: string;
   estado: EstadoLista | null;
+  /** Etiqueta del motivo si fue excusa y se guardó (solo escuelas con motivos). */
+  motivo: string | null;
 }
 
 /** Marcas de UN deportista, de la más reciente a la más antigua. */
@@ -420,7 +422,8 @@ export function marcasDeDeportista(
   for (const s of sesiones) {
     const r = s.records.find((x) => claveDeRegistro(x) === id);
     if (!r) continue;
-    out.push({ sesionId: s.id, fecha: s.session_date, nombre: s.nombre ?? 'Entreno', estado: esEstadoValido(r.status) ? r.status : null });
+    out.push({ sesionId: s.id, fecha: s.session_date, nombre: s.nombre ?? 'Entreno', estado: esEstadoValido(r.status) ? r.status : null,
+      motivo: r.status === 'excused' ? etiquetaMotivo(r.excuse_reason) : null });
   }
   return out.sort((a, b) => b.fecha.localeCompare(a.fecha));
 }

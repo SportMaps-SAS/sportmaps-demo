@@ -254,6 +254,12 @@ export async function registrosPorEquipoYDia(pares: { teamId: string; fecha: str
   return out;
 }
 
+/**
+ * `attendance_records.excuse_reason` nace en 20261125190617 (aún sin aplicar en la base viva).
+ * Se intenta leer; si la base responde 42703 se recuerda y se lee como antes, sin reintentar en cada carga.
+ */
+let columnaMotivoExiste: boolean | null = null;
+
 /** Últimos 90 días de listas del coach (sus equipos y sus clases de plan). */
 export function useHistorial(schoolId: string | null, hoy: string, equipos: EquipoV2[], staffId: string | null, habilitado: boolean) {
   const teamIds = equipos.map((e) => e.id);
@@ -281,11 +287,17 @@ export function useHistorial(schoolId: string | null, hoy: string, equipos: Equi
       if (ids.length) {
         // La administración los lee directo; al coach la RLS viva de attendance_records
         // no se los muestra (por eso la versión clásica lee la lista del equipo por el BFF).
-        const { data: recs } = await (supabase as any)
-          .from('attendance_records')
-          .select('session_id, child_id, user_id, unregistered_athlete_id, status')
-          .in('session_id', ids)
-          .limit(5000);
+        const leer = (cols: string) => (supabase as any)
+          .from('attendance_records').select(cols).in('session_id', ids).limit(5000);
+        const base = 'session_id, child_id, user_id, unregistered_athlete_id, status';
+        const intento = await leer(columnaMotivoExiste === false ? base : `${base}, excuse_reason`);
+        let recs = intento.data;
+        if (intento.error?.code === '42703') {
+          columnaMotivoExiste = false;
+          recs = (await leer(base)).data;
+        } else if (!intento.error && columnaMotivoExiste === null) {
+          columnaMotivoExiste = true;
+        }
         for (const r of (recs ?? []) as any[]) {
           const l = porSesion.get(r.session_id) ?? [];
           l.push(r);
