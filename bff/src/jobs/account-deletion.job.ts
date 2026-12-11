@@ -29,6 +29,28 @@ export interface AccountDeletionCycleResult {
     failed: number;
 }
 
+/**
+ * Borra físicamente las mediciones corporales de la persona, las de sus hijos
+ * (si es acudiente) y sus consentimientos. A diferencia de profiles, esto NO se
+ * anonimiza: el peso de alguien que pidió borrarse no puede quedar en la base.
+ * Lanza si falla, para que la solicitud quede 'failed' y se reintente.
+ */
+export async function borrarDatosDeSalud(userId: string): Promise<void> {
+    const { data: hijos, error: hijosErr } = await supabase
+        .from('children').select('id').eq('parent_id', userId);
+    if (hijosErr) throw new Error(`children: ${hijosErr.message}`);
+    const sujetos = [userId, ...((hijos ?? []) as { id: string }[]).map(h => h.id)];
+
+    const m = await supabase.from('body_metrics').delete().in('client_id', sujetos);
+    if (m.error) throw new Error(`body_metrics: ${m.error.message}`);
+
+    const c = await supabase.from('body_metric_consents').delete().in('subject_id', sujetos);
+    if (c.error && !/body_metric_consents/.test(c.error.message)) throw new Error(`body_metric_consents: ${c.error.message}`);
+    // Consentimientos que ella otorgó por terceros (sus hijos ya salieron arriba).
+    const g = await supabase.from('body_metric_consents').delete().eq('grantor_id', userId);
+    if (g.error && !/body_metric_consents/.test(g.error.message)) throw new Error(`body_metric_consents: ${g.error.message}`);
+}
+
 export async function runAccountDeletionCycle(): Promise<AccountDeletionCycleResult> {
     const { data: due, error } = await supabase
         .from('account_deletion_requests')
@@ -63,6 +85,9 @@ export async function runAccountDeletionCycle(): Promise<AccountDeletionCycleRes
                 .eq('id', row.user_id);
 
             if (profileErr) throw new Error(`profiles: ${profileErr.message}`);
+
+            // Dato de salud (Ley 1581): no sobrevive al borrado de la cuenta.
+            await borrarDatosDeSalud(row.user_id);
 
             // Bloquea login futuro. NO se usa deleteUser (ver comentario de cabecera).
             const { error: banErr } = await supabase.auth.admin.updateUserById(row.user_id, {

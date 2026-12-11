@@ -1,5 +1,9 @@
 import { Router, Request, Response } from 'express';
 import { supabase } from '../../config/supabase';
+import {
+  sanearMedicion, soloFecha, tieneAlgunValor, consentimientoCuerpoVigente,
+  MENSAJE_SIN_CONSENTIMIENTO, type ClientTypeMedicion,
+} from '../../services/body-metrics-guard';
 
 const router = Router();
 
@@ -632,8 +636,31 @@ router.put('/clients/:clientId/progress/:progressId', async (req: Request, res: 
 // ==========================================
 //  BODY METRICS — /api/v1/trainer/clients/:clientId/body-metrics
 // ==========================================
+// Mediciones = dato de salud: el cliente debe pertenecer a la escuela y haber
+// dado consentimiento vigente (el BFF usa service_role, RLS no lo cubre).
+async function resolverTipoCliente(schoolId: string, clientId: string): Promise<ClientTypeMedicion | null> {
+  if (await assertClientInSchool(schoolId, clientId, 'adult')) return 'registered';
+  if (await assertClientInSchool(schoolId, clientId, 'child')) return 'child';
+  if (await assertClientInSchool(schoolId, clientId, 'unregistered')) return 'unregistered';
+  return null;
+}
+
+async function puertaMediciones(
+  req: Request, res: Response, scope: 'peso' | 'composicion' = 'peso',
+): Promise<ClientTypeMedicion | null> {
+  const clientId = String(req.params.clientId);
+  const tipo = await resolverTipoCliente(req.schoolId, clientId);
+  if (!tipo) { res.status(403).json({ error: 'El deportista no pertenece a tu escuela.' }); return null; }
+  if (!(await consentimientoCuerpoVigente(req.schoolId, clientId, scope, tipo))) {
+    res.status(403).json({ error: MENSAJE_SIN_CONSENTIMIENTO, code: 'CONSENTIMIENTO_REQUERIDO' });
+    return null;
+  }
+  return tipo;
+}
+
 router.get('/clients/:clientId/body-metrics', async (req: Request, res: Response) => {
   try {
+    if (!(await puertaMediciones(req, res))) return;
     const { clientId } = req.params;
     const { data, error } = await supabase
       .from('body_metrics')
@@ -649,24 +676,26 @@ router.get('/clients/:clientId/body-metrics', async (req: Request, res: Response
 
 router.post('/clients/:clientId/body-metrics', async (req: Request, res: Response) => {
   try {
+    const tipo = await puertaMediciones(req, res);
+    if (!tipo) return;
     const { clientId } = req.params;
-    const { 
-      client_type, weight_kg, height_cm, body_fat_pct, muscle_mass_kg, 
-      waist_cm, hip_cm, chest_cm, arm_cm, thigh_cm, back_cm, notes, measured_at 
-    } = req.body;
+    const { valores, errores } = sanearMedicion(req.body);
+    if (errores.length) return res.status(400).json({ error: errores.join('; ') });
+    if (!tieneAlgunValor(valores)) return res.status(400).json({ error: 'Registra al menos una medida.' });
 
+    const ahora = new Date();
     const { data, error } = await supabase
       .from('body_metrics')
       .insert({
+        ...valores,
         client_id: clientId,
-        client_type,
-        weight_kg, height_cm, body_fat_pct, muscle_mass_kg, 
-        waist_cm, hip_cm, chest_cm, arm_cm, thigh_cm, back_cm,
-        notes,
-        measured_at: measured_at || new Date().toISOString(),
+        client_type: tipo,
+        // measured_at es date; la hora real va en measured_ts.
+        measured_at: soloFecha(req.body?.measured_at) ?? ahora.toISOString().slice(0, 10),
+        measured_ts: ahora.toISOString(),
         recorded_by: req.user.id,
         source: 'trainer',
-        school_id: req.schoolId
+        school_id: req.schoolId,
       })
       .select()
       .single();
@@ -678,33 +707,38 @@ router.post('/clients/:clientId/body-metrics', async (req: Request, res: Respons
 
 router.put('/clients/:clientId/body-metrics/:metricId', async (req: Request, res: Response) => {
   try {
-    const { metricId } = req.params;
-    const updates = req.body;
-    delete updates.id;
-    delete updates.client_id;
-    delete updates.recorded_by;
-    delete updates.school_id;
+    if (!(await puertaMediciones(req, res))) return;
+    const { clientId, metricId } = req.params;
+    const { valores, errores } = sanearMedicion(req.body);
+    if (errores.length) return res.status(400).json({ error: errores.join('; ') });
+    const fecha = soloFecha(req.body?.measured_at);
+    const updates: Record<string, unknown> = { ...valores, ...(fecha ? { measured_at: fecha } : {}) };
+    if (Object.keys(updates).length === 0) return res.status(400).json({ error: 'Nada que actualizar.' });
 
     const { data, error } = await supabase
       .from('body_metrics')
       .update(updates)
       .eq('id', metricId)
+      .eq('client_id', clientId)
       .eq('school_id', req.schoolId)
       .select()
-      .single();
+      .maybeSingle();
 
     if (error) throw error;
+    if (!data) return res.status(404).json({ error: 'Medición no encontrada.' });
     res.json(data);
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
 
 router.delete('/clients/:clientId/body-metrics/:metricId', async (req: Request, res: Response) => {
   try {
-    const { metricId } = req.params;
+    if (!(await puertaMediciones(req, res))) return;
+    const { clientId, metricId } = req.params;
     const { error } = await supabase
       .from('body_metrics')
       .delete()
       .eq('id', metricId)
+      .eq('client_id', clientId)
       .eq('school_id', req.schoolId);
 
     if (error) throw error;
