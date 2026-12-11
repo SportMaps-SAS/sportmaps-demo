@@ -33,7 +33,7 @@ vi.mock('../config/supabase', () => {
 
 import {
     HourBankExemptError, cancelarDiaDeEvento, crearDiaDeEvento, devolverHorasDeVisita, errorDeRpc,
-    listarDiasDeEvento, validarDiaDeEvento,
+    listarDiasDeEvento, validarDiaDeEvento, descontarHorasManual,
 } from './hour-bank-exempt-days.service';
 import { todayInZone } from '../utils/businessDate';
 
@@ -168,5 +168,34 @@ describe('devolverHorasDeVisita', () => {
         h.tablas.hour_bank_visits = [{ id: 'v1', school_id: ESCUELA }];
         h.rpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'SIN_DESCUENTO: esta visita no descontó horas' } });
         expect(await estado(() => devolverHorasDeVisita(ESCUELA, ACTOR, 'v1', 'Halloween'))).toBe(400);
+    });
+});
+
+describe('descontarHorasManual', () => {
+    it('valida horas y motivo antes de tocar la base', async () => {
+        expect(await estado(() => descontarHorasManual(ESCUELA, ACTOR, 'e1', 120, '  '))).toBe(400);
+        expect(await estado(() => descontarHorasManual(ESCUELA, ACTOR, 'e1', 5, 'Clase sin marcar'))).toBe(400);
+        expect(await estado(() => descontarHorasManual(ESCUELA, ACTOR, 'e1', 1000, 'Clase sin marcar'))).toBe(400);
+        expect(h.rpc).not.toHaveBeenCalled();
+    });
+
+    it('no toca la inscripción de otra escuela', async () => {
+        h.tablas.enrollments = [{ id: 'e-ajena', school_id: OTRA }];
+        expect(await estado(() => descontarHorasManual(ESCUELA, ACTOR, 'e-ajena', 120, 'Clase sin marcar'))).toBe(404);
+        expect(h.rpc).not.toHaveBeenCalled();
+    });
+
+    it('descuenta y devuelve el saldo que le queda', async () => {
+        h.tablas.enrollments = [{ id: 'e1', school_id: ESCUELA }];
+        h.rpc.mockResolvedValue({ data: { deducted: true, visit_id: 'v9', minutes: 120, available_minutes: 360 }, error: null });
+        const r = await descontarHorasManual(ESCUELA, ACTOR, 'e1', 120, ' Clase sin marcar ');
+        expect(h.rpc).toHaveBeenCalledWith('descontar_horas_manual', { p_enrollment_id: 'e1', p_minutes: 120, p_actor: ACTOR, p_reason: 'Clase sin marcar' });
+        expect(r).toEqual({ visit_id: 'v9', minutes: 120, available_minutes: 360 });
+    });
+
+    it('una inscripción sin plan de horas llega como 400 con el texto de la base', async () => {
+        h.tablas.enrollments = [{ id: 'e1', school_id: ESCUELA }];
+        h.rpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'DATOS_INVALIDOS: esta inscripción no tiene plan de horas' } });
+        expect(await estado(() => descontarHorasManual(ESCUELA, ACTOR, 'e1', 120, 'Clase sin marcar'))).toBe(400);
     });
 });
