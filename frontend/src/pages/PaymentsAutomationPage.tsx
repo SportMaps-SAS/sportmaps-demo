@@ -1444,6 +1444,12 @@ export default function PaymentsAutomationPage() {
   const reportedDate = (p: PaymentTransaction) =>
     p.payment_date ? formatBusinessDate(p.payment_date) : formatDate(p.created_at);
 
+  // En «Cobros por Aprobar» la fecha es la de cuando LLEGÓ el comprobante, no la de cuando
+  // se creó el cobro: un torneo creado el 26-nov y pagado hoy se leía como «26 de nov» y la
+  // lista parecía desordenada. Sin fecha de llegada (cobros viejos) cae a la de siempre.
+  const arrivalDate = (p: PaymentTransaction) =>
+    p.submitted_at ? formatDate(p.submitted_at) : reportedDate(p);
+
   // "Validación de Cobros" muestra SOLO transferencias manuales que requieren
   // que la escuela apruebe/rechace el comprobante. Los pagos de MercadoPago
   // y Wompi NO aparecen aqui — los valida el gateway automaticamente y se
@@ -1923,7 +1929,7 @@ export default function PaymentsAutomationPage() {
                           </div>
                           <div className="text-right shrink-0">
                             <p className="font-bold text-primary text-sm">{formatCurrency(payment.amount)}</p>
-                            <p className="text-xs text-muted-foreground whitespace-nowrap">{reportedDate(payment)}</p>
+                            <p className="text-xs text-muted-foreground whitespace-nowrap">{arrivalDate(payment)}</p>
                           </div>
                         </div>
                         <div className="flex flex-wrap items-start gap-1">
@@ -2014,7 +2020,7 @@ export default function PaymentsAutomationPage() {
                           <TableRow key={payment.id}>
                             <TableCell className="font-mono text-xs align-top">
                               <div className="flex flex-col gap-1 items-start">
-                                <span>{reportedDate(payment)}</span>
+                                <span>{arrivalDate(payment)}</span>
                                 {renderWaitingChip(payment)}
                               </div>
                             </TableCell>
