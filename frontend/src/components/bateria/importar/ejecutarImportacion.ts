@@ -74,6 +74,9 @@ export interface EntradaImportacion {
 
 const claveSujeto = (st: string, sid: string) => `${st}:${sid}`;
 
+/** La base no deja al entrenador guardar a quien no es de sus grupos: no es una falla que se reintente. */
+const esSinPermiso = (e: unknown) => (e instanceof Error ? e.message : String(e ?? '')).includes('sin_permiso');
+
 export async function ejecutarImportacion(
   entrada: EntradaImportacion,
   deps: DepsImportacion,
@@ -99,6 +102,7 @@ export async function ejecutarImportacion(
     return (d && d.tipo !== 'omitir' && d.jornada_id) || jornada.id;
   };
   const ids = [jornada.id, ...new Set(filas.map(destino).filter((id) => id !== jornada.id))];
+  const fuera = new Map<string, string>(); // sujeto → nombre: no es de los grupos de quien importa
   for (const id of ids) {
     const propias = filas.filter((f) => destino(f) === id);
     if (!propias.length) continue;
@@ -114,7 +118,13 @@ export async function ejecutarImportacion(
     await importarEnJornada(
       // Solo se manda a otra jornada lo que es de convocatoria (aspirantes).
       { id, tipo: id === jornada.id ? jornada.tipo : 'convocatoria', prefijo: id === jornada.id ? '' : `${id}|` },
-      propias, decisiones, resultados, entrada.pruebas, deps, estado, alAvanzar,
+      propias, decisiones, resultados, entrada.pruebas, deps, estado, fuera, alAvanzar,
+    );
+  }
+  if (fuera.size) {
+    const nombres = [...fuera.values()];
+    estado.avisos.push(
+      `${nombres.length === 1 ? 'No se guardó 1 deportista porque no es' : `No se guardaron ${nombres.length} deportistas porque no son`} de tus grupos: ${nombres.join(', ')}. Que ${nombres.length === 1 ? 'lo' : 'los'} suba el metodólogo o un administrador, o pide que te asignen ese grupo. Lo demás sí quedó guardado.`,
     );
   }
 
@@ -131,6 +141,7 @@ async function importarEnJornada(
   pruebas: Prueba[],
   deps: DepsImportacion,
   estado: EstadoImportacion,
+  fuera: Map<string, string>,
   alAvanzar?: (texto: string) => void,
 ): Promise<void> {
   const pre = jornada.prefijo;
@@ -181,7 +192,8 @@ async function importarEnJornada(
         await deps.completarDatos({ jornadaId: jornada.id, subjectType: d.subject_type, subjectId: d.subject_id, sexo, posicionKey, teamId: d.team_id });
         estado.datosHechos.push(pre + k);
       } catch (e) {
-        estado.fallas.push({ paso: 'datos', clave: d.nombre, detalle: deps.mensajeDeError(e) });
+        if (esSinPermiso(e)) fuera.set(k, d.nombre);
+        else estado.fallas.push({ paso: 'datos', clave: d.nombre, detalle: deps.mensajeDeError(e) });
         // Sin sus datos, sus filas podrían tumbar el lote entero de una prueba: se dejan fuera.
         bloqueados.add(k);
         continue;
@@ -197,21 +209,41 @@ async function importarEnJornada(
   const listos = asignaciones.filter((a) => !bloqueados.has(claveSujeto(a.subject_type, a.subject_id)));
   const { lotes, omitidas } = armarLotes(listos, pruebas);
   estado.omitidas.push(...omitidas);
+  const nombreDe = new Map(listos.map((a) => [claveSujeto(a.subject_type, a.subject_id), a.fila.nombre]));
   for (const lote of lotes) {
     const k = `${pre}${lote.prueba_clave}#${lote.parte}`;
     if (estado.lotesHechos.includes(k)) continue;
-    alAvanzar?.(`Guardando ${lote.prueba_clave} (${lote.filas.length})…`);
+    // Quien ya se supo que no es de tus grupos no se manda: tumbaría el lote de todos.
+    const filasLote = lote.filas.filter((f) => !fuera.has(claveSujeto(f.subject_type, f.subject_id)));
+    if (!filasLote.length) { estado.lotesHechos.push(k); continue; }
+    alAvanzar?.(`Guardando ${lote.prueba_clave} (${filasLote.length})…`);
     try {
-      const r = await deps.guardarLote(jornada.id, lote.prueba_clave, lote.filas);
+      const r = await deps.guardarLote(jornada.id, lote.prueba_clave, filasLote);
       estado.guardadas += r.guardadas;
       estado.lotesHechos.push(k);
     } catch (e) {
-      estado.fallas.push({ paso: 'lote', clave: lote.prueba_clave, detalle: deps.mensajeDeError(e) });
+      if (!esSinPermiso(e)) {
+        estado.fallas.push({ paso: 'lote', clave: lote.prueba_clave, detalle: deps.mensajeDeError(e) });
+        continue;
+      }
+      // Alguien del lote no es de tus grupos: uno por uno, para guardar a los demás y saber quién.
+      let ok = true;
+      for (const f of filasLote) {
+        const ks = claveSujeto(f.subject_type, f.subject_id);
+        if (fuera.has(ks)) continue;
+        try {
+          estado.guardadas += (await deps.guardarLote(jornada.id, lote.prueba_clave, [f])).guardadas;
+        } catch (e2) {
+          if (esSinPermiso(e2)) fuera.set(ks, nombreDe.get(ks) ?? ks);
+          else { ok = false; estado.fallas.push({ paso: 'lote', clave: lote.prueba_clave, detalle: deps.mensajeDeError(e2) }); }
+        }
+      }
+      if (ok) estado.lotesHechos.push(k);
     }
   }
 
   // 4) Observación general (Deportistas!H y las de Físicas/Saltos).
-  const conObs = listos.filter((a) => observacionGeneral(a.fila) && !estado.obsHechas.includes(pre + claveSujeto(a.subject_type, a.subject_id)));
+  const conObs = listos.filter((a) => observacionGeneral(a.fila) && !fuera.has(claveSujeto(a.subject_type, a.subject_id)) && !estado.obsHechas.includes(pre + claveSujeto(a.subject_type, a.subject_id)));
   if (conObs.length) {
     try {
       const actuales = await deps.listarResultados(jornada.id);

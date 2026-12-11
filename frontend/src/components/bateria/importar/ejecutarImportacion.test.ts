@@ -101,6 +101,35 @@ describe('ejecutarImportacion', () => {
     expect(e.avisos).toEqual([]);
   });
 
+  it('quien no es de los grupos del entrenador no tumba la prueba de los demás: se avisa y se guarda el resto', async () => {
+    const sinPermiso = new Error('sin_permiso');
+    const d = deps({
+      guardarLote: vi.fn(async (_j, _p, filas) => {
+        if (filas.some((f) => f.subject_id === 'ajeno')) throw sinPermiso;
+        return { guardadas: filas.length };
+      }),
+    });
+    const e = await ejecutarImportacion(entrada({
+      jornada: { id: 'dic', tipo: 'trimestre' },
+      filas: [fila(6, 'Laura'), fila(7, 'Ajeno')],
+      decisiones: {
+        6: { tipo: 'existente', subject_type: 'child', subject_id: 'c1', team_id: 't1', nombre: 'Laura' },
+        7: { tipo: 'existente', subject_type: 'child', subject_id: 'ajeno', team_id: 't9', nombre: 'Ajeno' },
+      },
+      resultados: [
+        { id: 'r1', subject_type: 'child', subject_id: 'c1', sexo: 'F', posicion_key: 'armador', estado: 'borrador' },
+        { id: 'r2', subject_type: 'child', subject_id: 'ajeno', sexo: 'F', posicion_key: 'armador', estado: 'borrador' },
+      ] as Resultado[],
+    }), d);
+    expect(e.terminado).toBe(true);
+    expect(e.fallas).toEqual([]);
+    expect(e.guardadas).toBe(2); // saque y armado de Laura
+    expect(e.avisos.some((a) => a.includes('Ajeno') && a.includes('no es de tus grupos'))).toBe(true);
+    // La segunda prueba ya no manda al ajeno.
+    const ultima = vi.mocked(d.guardarLote).mock.calls.at(-1)!;
+    expect(ultima[2].map((x) => x.subject_id)).toEqual(['c1']);
+  });
+
   it('fuera de una convocatoria no crea aspirantes: los omite con aviso', async () => {
     const d = deps();
     const e = await ejecutarImportacion(entrada({ jornada: { id: 'j1', tipo: 'trimestre' } }), d);
@@ -132,9 +161,9 @@ describe('ejecutarImportacion', () => {
   });
 
   it('si completar datos falla, ese deportista queda fuera de los lotes (no tumba a los demás)', async () => {
-    const d = deps({ completarDatos: vi.fn(async () => { throw new Error('sin_permiso'); }) });
+    const d = deps({ completarDatos: vi.fn(async () => { throw new Error('posicion_desconocida'); }) });
     const e = await ejecutarImportacion(entrada(), d);
-    expect(e.fallas).toEqual([{ paso: 'datos', clave: 'Laura', detalle: 'sin_permiso' }]);
+    expect(e.fallas).toEqual([{ paso: 'datos', clave: 'Laura', detalle: 'posicion_desconocida' }]);
     expect(vi.mocked(d.guardarLote).mock.calls.flatMap((c) => c[2].map((x) => x.subject_id))).toEqual(['asp-1', 'asp-1']);
   });
 });
