@@ -51,6 +51,7 @@ import { runRecordatorioCortesia } from '../services/recordatorio-cortesia.servi
 import { runCortesiaVencida } from '../services/cortesia-vencida.service';
 import { runSeguimientoNocheCortesia, detectarInscripcionesDeLeads } from '../services/prospecto-ciclo-clase.service';
 import { runPlanChangeDetector } from './plan-change-detector.job';
+import { runAddonCharges } from './addon-charges.job';
 
 /** Último aviso de factura atascada por dueño (memoria del proceso; se reinicia con el deploy). */
 const ultimoAvisoFacturaAtascada = new Map<string, number>();
@@ -1464,4 +1465,19 @@ export function initMaintenanceJobs() {
     }, { timezone: 'America/Bogota' });
 
     console.log('[CRON] Detector de cambio de plan registrado (09:20 COT, solo escuelas de PLAN_CHANGE_AUTO_SCHOOL_IDS).');
+
+    // Servicios adicionales mensuales (p. ej. coreografía): emite el cobro del mes en curso.
+    cron.schedule('35 9 * * *', async () => {
+        try {
+            const r = await runAddonCharges();
+            if (r.emitidos > 0 || r.errores > 0) {
+                console.log(`[CRON] Servicios adicionales: escuelas=${r.escuelas} emitidos=${r.emitidos} errores=${r.errores}`);
+            }
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error emitiendo servicios adicionales:', err?.message || err);
+        }
+    }, { timezone: 'America/Bogota' });
+    console.log('[CRON] Servicios adicionales mensuales registrado (09:35 COT).');
+
 }
