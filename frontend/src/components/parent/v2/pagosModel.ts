@@ -113,12 +113,21 @@ export function sumDue(list: Transaction[]): number {
   return list.reduce((s, t) => s + dueAmount(t), 0);
 }
 
+/** ¿El concepto ya nombra a la deportista? Sin mayúsculas ni tildes. */
+export function contieneNombre(concepto: string, nombre: string): boolean {
+  const n = sinTildes(nombre);
+  return n.length > 0 && sinTildes(concepto).includes(n);
+}
+
 /** «Mensualidad de octubre · Sofía» */
 export function rowTitle(t: Transaction): string {
   // concept siempre viene poblado y ya dice «Mensualidad {mes}» cuando lo es; un
   // torneo o la tienda también tienen period_* (trigger), así que no se infiere.
   const concepto = t.concept || (t.period_label ? `Mensualidad ${t.period_label}` : 'Mensualidad');
-  return t.child_name ? `${concepto} · ${t.child_name}` : concepto;
+  // Muchos conceptos ya traen el nombre («Mensualidad 01/2027 - Sara», «Torneo … — Sara»):
+  // si el nombre ya está, no se repite.
+  if (!t.child_name || contieneNombre(concepto, t.child_name)) return concepto;
+  return `${concepto} · ${t.child_name}`;
 }
 
 const parseDay = (d: string) => new Date(d.length <= 10 ? `${d}T00:00:00` : d);
