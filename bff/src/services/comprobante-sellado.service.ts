@@ -163,7 +163,7 @@ export function tipoPorExtension(ruta: string): string {
 // ─── Autorización (igual que las policies de UPDATE de payments) ────────────
 
 /** Administración de la escuela: dueño o miembro activo owner/admin/school_admin/super_admin (user_admin_school_ids). */
-async function administraLaEscuela(uid: string, schoolId: string): Promise<boolean> {
+export async function administraLaEscuela(uid: string, schoolId: string): Promise<boolean> {
     const [{ data: escuela }, { data: miembro }] = await Promise.all([
         supabase.from('schools').select('owner_id').eq('id', schoolId).maybeSingle(),
         supabase.from('school_members').select('role, status')

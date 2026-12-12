@@ -14,7 +14,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Separator } from '@/components/ui/separator';
 import { NumberStepper } from '@/components/ui/number-stepper';
-import { CheckCircle2, Clock, CreditCard, TrendingUp, Download, Eye, EyeOff, Loader2, XCircle, Save, Bell, DollarSign, Shield, AlertTriangle, Trophy, Zap, Banknote, UserPlus, ArrowRightLeft } from 'lucide-react';
+import { CheckCircle2, Clock, CreditCard, TrendingUp, Download, Eye, EyeOff, Loader2, XCircle, Save, Bell, DollarSign, Shield, AlertTriangle, Trophy, Zap, Banknote, UserPlus, ArrowRightLeft, Paperclip } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { formatCurrency, maskSensitive } from '@/lib/utils';
@@ -60,6 +60,8 @@ import { CreateGlosaDialog } from '@/components/payment/CreateGlosaDialog';
 import { MoverComprobanteDialog } from '@/components/payment/MoverComprobanteDialog';
 import { CorregirMetodoPagoDialog } from '@/components/payment/CorregirMetodoPagoDialog';
 import { metodoCorregible } from '@/lib/payments/corregirMetodoPago';
+import { AdjuntarSoporteDialog } from '@/components/payment/AdjuntarSoporteDialog';
+import { elegibilidadSoporte, puedeAdjuntarSoporte } from '@/lib/payments/adjuntarSoporte';
 import { GLOSAS_HABILITADAS, mostrarInterruptorAutoGlosa } from '@/lib/feature-flags';
 import { listBySchool as listSchoolGlosas, REASON_ADMIN_LABELS, STATUS_LABELS, OPEN_GLOSA_STATUSES, type Glosa } from '@/lib/api/glosas';
 import { PaymentOriginBadge } from '@/components/payment/PaymentOriginBadge';
@@ -652,6 +654,8 @@ export default function PaymentsAutomationPage() {
   // «Este comprobante es de otro cobro» desde la cola Por aprobar (glosas apagadas: GLOSAS_HABILITADAS).
   const [movingPayment, setMovingPayment] = useState<PaymentTransaction | null>(null);
   const [corrigiendoMetodo, setCorrigiendoMetodo] = useState<PaymentTransaction | null>(null);
+  // «Adjuntar soporte»: pago ya pagado por transferencia que quedó con «N/A» en Soporte.
+  const [adjuntandoSoporte, setAdjuntandoSoporte] = useState<PaymentTransaction | null>(null);
   const [billing, setBilling] = useState<BillingSettings | null>(null);
   // ¿Este ambiente ya tiene la columna payment_accounts? Se resuelve al cargar.
   const accountsColumnReady = useRef(false);
@@ -1404,6 +1408,22 @@ export default function PaymentsAutomationPage() {
         data-testid="corregir-metodo-btn"
       >
         <ArrowRightLeft className="h-3.5 w-3.5 mr-1" /> Corregir método
+      </Button>
+    ) : null;
+
+  // «Adjuntar soporte»: solo la administración, solo en pagos pagados SIN soporte (transferencia; en
+  // efectivo el diálogo explica que primero se corrige el método). La base valida el resto.
+  const botonAdjuntarSoporte = (payment: PaymentTransaction, compact = false) =>
+    puedeAdjuntarSoporte(currentUserRole) && elegibilidadSoporte(payment).estado !== 'no' ? (
+      <Button
+        variant="ghost"
+        size="sm"
+        className={compact ? 'h-7 text-blue-700 hover:bg-blue-50 shrink-0' : 'h-8 text-blue-700 hover:bg-blue-50'}
+        onClick={() => setAdjuntandoSoporte(payment)}
+        title="Adjuntar el soporte de la transferencia a este pago"
+        data-testid="adjuntar-soporte-btn"
+      >
+        <Paperclip className="h-3.5 w-3.5 mr-1" /> Adjuntar soporte
       </Button>
     ) : null;
 
@@ -2648,6 +2668,7 @@ export default function PaymentsAutomationPage() {
                             <Eye className="h-3.5 w-3.5 mr-1" /> Ver
                           </Button>
                         )}
+                        {botonAdjuntarSoporte(payment, true)}
                         {botonCorregirMetodo(payment, true)}
                       </div>
                     </div>
@@ -2752,6 +2773,7 @@ export default function PaymentsAutomationPage() {
                                 <Eye className="h-4 w-4" />
                               </Button>
                             ) : <span className="text-xs text-muted-foreground">N/A</span>}
+                            {botonAdjuntarSoporte(payment)}
                             {botonCorregirMetodo(payment)}
                           </TableCell>
                         </TableRow>
@@ -3566,6 +3588,19 @@ export default function PaymentsAutomationPage() {
         open={!!corrigiendoMetodo}
         onOpenChange={(o) => { if (!o) setCorrigiendoMetodo(null); }}
         onSuccess={() => { setCorrigiendoMetodo(null); fetchPayments(); }}
+      />
+      <AdjuntarSoporteDialog
+        pago={adjuntandoSoporte ? {
+          id: adjuntandoSoporte.id,
+          concept: adjuntandoSoporte.concept,
+          persona: adjuntandoSoporte.athlete_name ?? adjuntandoSoporte.child?.full_name ?? adjuntandoSoporte.parent?.full_name ?? null,
+          pagado: adjuntandoSoporte.amount_paid ?? adjuntandoSoporte.amount ?? null,
+          elegibilidad: elegibilidadSoporte(adjuntandoSoporte),
+        } : null}
+        open={!!adjuntandoSoporte}
+        onOpenChange={(o) => { if (!o) setAdjuntandoSoporte(null); }}
+        schoolId={schoolId}
+        onSuccess={() => { setAdjuntandoSoporte(null); fetchPayments(); }}
       />
       <GlosaConciliationDialog
         glosa={conciliatingGlosa}

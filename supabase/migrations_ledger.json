@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
-  "count": 1023,
-  "head": "20261211161247",
+  "count": 1025,
+  "head": "20261212001326",
   "migrations": [
     {"v":"20260217000001","file":"20260217000001_schema_refactored.sql","sha256":"efc763aeafd8e73e55d3800e7211e9a89f32c7bfc29ffaa4eae56e2147e1455c","added":"","by":""},
     {"v":"20260218000002","file":"20260218000002_rls_policies_and_indexes.sql","sha256":"592345d79c471f8282e501f07c92b9eb378974ccf50fd2bbd8c3ed7bd1449981","added":"","by":""},
@@ -1026,6 +1026,8 @@
     {"v":"20261211095228","file":"20261211095228_descontar_horas_manual.sql","sha256":"039ad6b9d477c321b76358f7e58b8866e876d897994ae9d227afe3462e389886","added":"2026-12-11","by":"Brayan Steven Lopez"},
     {"v":"20261211153226","file":"20261211153226_servicios_adicionales_mensuales.sql","sha256":"8d50ac4b0724b579e10e7afdadafc304d0fbfaca30c0569c5b8d2338632a1975","added":"2026-12-11","by":"Brayan Steven Lopez"},
     {"v":"20261211160531","file":"20261211160531_monster_ventana_comprobante_30_dias.sql","sha256":"56ae0d4c47af3894238aaf355077848e9a78718bfbd49ea717c6c361dcee1d59","added":"2026-12-11","by":"Brayan Steven Lopez"},
-    {"v":"20261211161247","file":"20261211161247_dreamers_ventana_comprobante_30_dias.sql","sha256":"a14eef57c7ffabfa96d98a0c7b705a62f5119dd7bbc76b8803817de7c23c47f5","added":"2026-12-11","by":"Brayan Steven Lopez"}
+    {"v":"20261211161247","file":"20261211161247_dreamers_ventana_comprobante_30_dias.sql","sha256":"a14eef57c7ffabfa96d98a0c7b705a62f5119dd7bbc76b8803817de7c23c47f5","added":"2026-12-11","by":"Brayan Steven Lopez"},
+    {"v":"20261212001132","file":"20261212001132_saldo_a_favor_cobros_y_pagos.sql","sha256":"f7aa0a80551c01d9259d1cb743a5022a3538c4affbcc0de5c8762df8e2e09518","added":"2026-12-12","by":"Brayan Steven Lopez"},
+    {"v":"20261212001326","file":"20261212001326_adjuntar_soporte_a_pago.sql","sha256":"092ac145bc88e30977374f7f90f787107963818ede434fde08b02d1436f736fe","added":"2026-12-12","by":"Brayan Steven Lopez"}
   ]
 }
