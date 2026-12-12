@@ -580,8 +580,9 @@ Orden exacto dentro de la transacción:
     `approved_by = p_actor`, `approved_at = now()`, `reference`, y los campos de desbloqueo (`requires_review=false`,
     `unblocked_at`, `unblocked_by`) igual que hace hoy el modal (`RegisterCashPaymentModal.tsx:411-415`). Hash/OCR del
     comprobante solo en una fila (Q23). Un abono además inserta `payment_installments(status='approved', reviewed_by =
-    p_actor)` para que el historial de abonos sea uno solo. `pay_amount > saldo` → `RAISE SOBREPAGO` (el personal registra
-    lo que corresponde; un saldo a favor no se modela aquí).
+    p_actor)` para que el historial de abonos sea uno solo. `pay_amount > saldo` → `RAISE SOBREPAGO` (el lote **sigue rechazando** SOBREPAGO: por línea se registra
+    lo que corresponde). **Enmienda 2026-12-12:** el excedente «recibido − suma pagada» se acredita **fuera del lote**, en la misma transacción,
+    con la envoltura `crear_lote_con_excedente` (ver `saldo-a-favor-desde-cobros-y-pagos.md`); `create_charge_batch` no cambia.
 10. Excedentes: misma lógica que `confirm_hour_bank_overage` (`20261005214302…:410`) — `SELECT … FOR UPDATE` de la fila,
     exige `status='suggested'`, y `UPDATE hour_bank_overage_charges SET status='confirmed', payment_id=…, decided_by=p_actor,
     decided_at=now()`; si no está `suggested` → `RAISE` (todo o nada). Se extrae a `_confirm_overage_into_payment(...)`

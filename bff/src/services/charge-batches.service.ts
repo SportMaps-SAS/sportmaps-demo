@@ -51,6 +51,9 @@ export const ERRORES_RPC: Record<string, { status: number; mensaje: string }> = 
     PERIODO_DUPLICADO: { status: 409, mensaje: 'Otro cobro ocupó ese mes mientras confirmabas. No se creó nada: revisa la vista previa de nuevo.' },
     EXCEDENTE_YA_FACTURADO: { status: 409, mensaje: 'Esas horas adicionales ya se facturaron o se descartaron.' },
     DESCUENTO_EXCEDE: { status: 422, mensaje: 'El descuento deja el cobro por debajo de lo ya pagado o toca el recargo. Baja el descuento (para el recargo usa «condonar»).' },
+    RECIBIDO_MENOR: { status: 422, mensaje: 'Lo recibido es menor que lo que cubren estos cobros. Registra cada cobro con su abono.' },
+    SIN_COBROS_PAGADOS: { status: 422, mensaje: 'No hay un cobro pagado al que acreditar el sobrante.' },
+    SIN_DUENO: { status: 422, mensaje: 'No se encontró a quién acreditarle el saldo a favor.' },
     SOBREPAGO: { status: 422, mensaje: 'Lo recibido supera el saldo del cobro. Registra solo lo que corresponde.' },
     MULTI_NO_PAGA: { status: 422, mensaje: 'En modo varios solo se generan cobros: los pagos se registran atleta por atleta.' },
     EXONERACION_CON_PAGO: { status: 422, mensaje: 'Ese cobro ya tiene abonos: no se puede marcar «No cobrar». Usa «cerrar con descuento».' },
@@ -234,8 +237,8 @@ export function lineasParaRpc(b: Pick<ChargeBatchRequest, 'lines'>) {
     });
 }
 
-function omitirRecibidoPor<T extends { received_by?: string }>(p: T): Omit<T, 'received_by'> {
-    const { received_by: _omitido, ...resto } = p;
+function omitirRecibidoPor<T extends { received_by?: string; monto_recibido?: number }>(p: T): Omit<T, 'received_by' | 'monto_recibido'> {
+    const { received_by: _omitido, monto_recibido: _montoAparte, ...resto } = p;
     return resto;
 }
 
@@ -280,7 +283,12 @@ export async function previewChargeBatch(schoolId: string, actor: string, b: Cha
 }
 
 export async function createChargeBatch(schoolId: string, actor: string, b: ChargeBatchCreate) {
-    const { data, error } = await supabase.rpc('create_charge_batch', argsCreate(schoolId, actor, b));
+    // Con «monto recibido» la creación va por la envoltura atómica: paga el lote y, en la misma
+    // transacción, acredita el sobrante como saldo a favor. Sin él, exactamente lo de siempre.
+    const montoRecibido = b.payment?.monto_recibido;
+    const { data, error } = montoRecibido != null
+        ? await supabase.rpc('crear_lote_con_excedente', { ...argsCreate(schoolId, actor, b), p_monto_recibido: montoRecibido })
+        : await supabase.rpc('create_charge_batch', argsCreate(schoolId, actor, b));
     if (error) throw traducirErrorRpc(error, 'create');
     return (data ?? {}) as Record<string, unknown>;
 }

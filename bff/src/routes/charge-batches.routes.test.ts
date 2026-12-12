@@ -260,6 +260,58 @@ describe('pago sin comprobante deja constancia (quién lo recibió)', () => {
     });
 });
 
+describe('monto recibido y saldo a favor (envoltura atómica)', () => {
+    const conRecibido = (monto: number | undefined, extra: Record<string, unknown> = {}) =>
+        crear({ lines: [torneo({ pay_amount: 80000 })], payment: { method: 'cash', payment_date: HOY, received_by: 'Alejandra L.', ...(monto != null ? { monto_recibido: monto } : {}), ...extra } });
+
+    it('sin monto_recibido sigue por create_charge_batch (sin cambios)', async () => {
+        const r = await llamar('POST', '/', DUENO, conRecibido(undefined));
+        expect(r.status).toBe(200);
+        expect(rpcLlamadas('create_charge_batch')).toHaveLength(1);
+        expect(rpcLlamadas('crear_lote_con_excedente')).toHaveLength(0);
+    });
+
+    it('con monto_recibido va por crear_lote_con_excedente y el monto NO viaja dentro de p_payment', async () => {
+        estado.ref.rpc.crear_lote_con_excedente = () => ({ data: { batch_id: LOTE, duplicated: false, rows_created: 1, total_amount: 80000, paid_total: 80000, excedente: 20000 } });
+        const r = await llamar('POST', '/', DUENO, conRecibido(100000));
+        expect(r.status).toBe(200);
+        expect(r.body.excedente).toBe(20000);
+        expect(rpcLlamadas('create_charge_batch')).toHaveLength(0);
+        const [c] = rpcLlamadas('crear_lote_con_excedente') as any[];
+        expect(c.args.p_monto_recibido).toBe(100000);
+        expect('monto_recibido' in c.args.p_payment).toBe(false);
+        expect('received_by' in c.args.p_payment).toBe(false);
+    });
+
+    it('recibido menor que lo que se paga → 422 y no llama a ninguna RPC', async () => {
+        const r = await llamar('POST', '/', DUENO, conRecibido(50000));
+        expect(r.status).toBe(422);
+        expect(rpcLlamadas('create_charge_batch')).toHaveLength(0);
+        expect(rpcLlamadas('crear_lote_con_excedente')).toHaveLength(0);
+    });
+
+    it('monto_recibido cero, negativo o enorme → 422', async () => {
+        for (const m of [0, -5, 30_000_000]) {
+            expect((await llamar('POST', '/', DUENO, conRecibido(m))).status).toBe(422);
+        }
+        expect(rpcLlamadas('crear_lote_con_excedente')).toHaveLength(0);
+    });
+
+    it('RECIBIDO_MENOR de la base → 422 en español', async () => {
+        estado.ref.rpc.crear_lote_con_excedente = () => ({ error: { code: 'P0001', message: 'RECIBIDO_MENOR: lo recibido es menor' } });
+        const r = await llamar('POST', '/', DUENO, conRecibido(90000));
+        expect(r.status).toBe(422);
+        expect(r.body.code).toBe('RECIBIDO_MENOR');
+    });
+
+    it('la vista previa no manda el monto a la base', async () => {
+        const r = await llamar('POST', '/preview', DUENO, pedido({ lines: [torneo({ pay_amount: 80000 })], payment: { method: 'cash', payment_date: HOY, monto_recibido: 100000 } }));
+        expect(r.status).toBe(200);
+        const [c] = rpcLlamadas('preview_charge_batch') as any[];
+        expect('monto_recibido' in c.args.p_payment).toBe(false);
+    });
+});
+
 describe('pertenencia a la escuela (404 antes de la RPC)', () => {
     it('atleta de otra escuela → 404', async () => {
         const r = await llamar('POST', '/preview', DUENO, pedido({ athletes: [{ type: 'child', id: NINO_OTRA }] }));

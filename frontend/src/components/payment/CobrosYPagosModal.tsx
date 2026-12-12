@@ -27,6 +27,7 @@ import {
     computeSingle,
     emptyDiscount,
     formatPesos,
+    errorDeMontoRecibido,
     newClientRequestId,
     newLineDraft,
     newPendingDraft,
@@ -447,7 +448,9 @@ export function CobrosYPagosDialog({
     }
     const localErrors = mode === 'single' ? [...single.errors, ...extraErrors] : [...multiCalc.errors, ...extraErrors];
     // Pago sin comprobante: falta quién lo recibió. Frena el botón, no la vista previa.
-    const recibidoErr = mode === 'single' && single.toPay.n > 0 ? recibidoDraftError(payment, today) : null;
+    const recibidoErr = mode === 'single' && single.toPay.n > 0
+        ? (recibidoDraftError(payment, today) ?? (payment.on ? errorDeMontoRecibido(payment.amountReceived, single.toPay.total) : null))
+        : null;
 
     // ── Cuerpo y vista previa ──────────────────────────────────────────────────
     const body: ChargeBatchRequest | null = useMemo(() => {
@@ -459,7 +462,7 @@ export function CobrosYPagosDialog({
                 pending: newAthleteOn ? [] : pendingInput,
                 lines,
                 global,
-                payment: payment.on ? paymentPayload(payment) : null,
+                payment: payment.on ? paymentPayload(payment, single.toPay.total) : null,
                 calc: single,
             });
         }

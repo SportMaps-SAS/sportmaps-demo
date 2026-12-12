@@ -956,11 +956,45 @@ export function buildMultiRequest(input: {
     return body;
 }
 
+export type EstadoRecibido =
+    | { estado: 'igual'; monto: number; excedente: 0 }
+    | { estado: 'sobra'; monto: number; excedente: number }
+    | { estado: 'falta'; monto: number; faltante: number }
+    | { estado: 'invalido'; monto: null };
+
+/**
+ * «Monto recibido» del bloque de pago: lo que la escuela escribió contra lo que cubren los cobros.
+ * Vacío = «lo mismo que se paga». Acepta «150.000», «$150,000» o «150000» (pesos enteros: el punto y
+ * la coma son separadores de miles). Mayor que la suma = el sobrante queda como saldo a favor;
+ * menor = se bloquea (se registra cada cobro con su abono).
+ */
+export function evaluarRecibido(texto: string, sumaPagada: number): EstadoRecibido {
+    const t = (texto ?? '').trim();
+    const suma = Math.round(sumaPagada);
+    if (t === '') return { estado: 'igual', monto: suma, excedente: 0 };
+    if (!/^[\d.,\s$]+$/.test(t)) return { estado: 'invalido', monto: null };
+    const digitos = t.replace(/[^\d]/g, '');
+    if (digitos === '' || digitos.length > 9) return { estado: 'invalido', monto: null };
+    const monto = Number(digitos);
+    if (!Number.isSafeInteger(monto) || monto <= 0) return { estado: 'invalido', monto: null };
+    if (monto === suma) return { estado: 'igual', monto, excedente: 0 };
+    if (monto > suma) return { estado: 'sobra', monto, excedente: monto - suma };
+    return { estado: 'falta', monto, faltante: suma - monto };
+}
+
+/** null si el monto recibido permite confirmar; si no, qué falta. */
+export function errorDeMontoRecibido(texto: string, sumaPagada: number): string | null {
+    const r = evaluarRecibido(texto, sumaPagada);
+    if (r.estado === 'invalido') return 'Escribe el monto recibido solo con números.';
+    if (r.estado === 'falta') return 'Lo recibido es menor que lo que cubren estos cobros: registra cada cobro con su abono.';
+    return null;
+}
+
 /** Firma estable del formulario: si cambia, la vista previa quedó vieja. */
 export function requestSignature(body: ChargeBatchRequest): string {
     // `received_by` (quién recibió la plata sin comprobante) no cambia el plan ni la vista
     // previa: se escribe nombre en mano y no debe pedir una vista previa por cada tecla.
-    return JSON.stringify(body, (k, v) => (k === 'received_by' ? undefined : v));
+    return JSON.stringify(body, (k, v) => (k === 'received_by' || k === 'monto_recibido' ? undefined : v));
 }
 
 /**

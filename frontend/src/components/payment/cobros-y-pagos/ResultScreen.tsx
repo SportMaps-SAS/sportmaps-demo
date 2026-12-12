@@ -26,6 +26,7 @@ export function ResultScreen({ result, onClose, onViewOperation, onAnnul, onAnot
     const parts: string[] = [];
     if (created > 0) parts.push(`${created} ${created === 1 ? 'cobro creado' : 'cobros creados'}${result.total_amount ? ` por ${formatPesos(result.total_amount)}` : ''}`);
     if (paid > 0) parts.push(`${paid} ${paid === 1 ? 'pago registrado' : 'pagos registrados'}${result.paid_total ? ` (${formatPesos(result.paid_total)})` : ''}`);
+    if ((result.excedente ?? 0) > 0) parts.push(`${formatPesos(result.excedente!)} quedaron como saldo a favor`);
     if ((result.discount_total ?? 0) > 0) parts.push(`descuentos ${formatPesos(result.discount_total!)}`);
     if ((result.late_fee_waived_total ?? 0) > 0) parts.push(`recargo condonado ${formatPesos(result.late_fee_waived_total!)}`);
     if ((result.partial_ids?.length ?? 0) > 0) parts.push(`${result.partial_ids!.length} quedan con abono parcial`);

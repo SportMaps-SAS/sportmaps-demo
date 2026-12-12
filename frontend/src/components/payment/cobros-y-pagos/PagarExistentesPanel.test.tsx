@@ -155,6 +155,17 @@ describe('<PagarExistentesPanel /> pago de hermanas con un comprobante', () => {
         expect((screen.getByTestId('cyp-pe-registrar') as HTMLButtonElement).disabled).toBe(true);
     });
 
+    it('si lo recibido supera la suma, muestra el reparto del sobrante entre las hermanas', async () => {
+        montar();
+        await abrir();
+        llenarQuien('Ana');
+        expect(screen.queryByTestId('cyp-pe-reparto')).toBeNull();
+        fireEvent.change(screen.getByTestId('cyp-pe-recibido'), { target: { value: '232125' } });
+        expect(screen.getByTestId('cyp-pe-reparto').textContent).toMatch(/Sobran \$\s?5\.500: quedan \$\s?2\.750 a favor de cada una/);
+        fireEvent.change(screen.getByTestId('cyp-pe-recibido'), { target: { value: '232126' } });
+        expect(screen.getByTestId('cyp-pe-reparto').textContent).toMatch(/\$\s?2\.751 a Manuela Alfonso y \$\s?2\.750 a Valeria Alfonso/);
+    });
+
     it('primero aplica el descuento, DESPUÉS registra el pago; el éxito dice «Pago registrado» (no «recibido», no «aprobado», sin «validación»)', async () => {
         m.cargarCobrosAbiertos
             .mockResolvedValueOnce([cobro('p1', 'c1', 'Manuela Alfonso'), cobro('p2', 'c2', 'Valeria Alfonso')] as any)

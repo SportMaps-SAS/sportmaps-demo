@@ -6,6 +6,7 @@
  */
 import { buildReceiptOcrFields } from '@/lib/receiptOcrFields';
 import { errorDeRecibido } from '@/lib/payments/constanciaDeRecibido';
+import { evaluarRecibido } from '@/lib/cobrosYPagos';
 import type { ReceiptValidationResult } from '@/hooks/useReceiptValidator';
 import type { AthleteDuplicate, NewAthletePayload, PaymentPayload, TargetKind } from '@/lib/api/chargeBatches';
 
@@ -67,10 +68,12 @@ export interface PaymentDraft {
     wantsEInvoice: boolean;
     /** Quién del equipo recibió la plata. Obligatorio si no hay comprobante. */
     receivedBy: string;
+    /** Lo que la escuela recibió, tal como lo escribió. Vacío = lo mismo que se paga (sin saldo a favor). */
+    amountReceived: string;
 }
 
 export const emptyPaymentDraft = (today: string, on = false): PaymentDraft => ({
-    on, method: 'cash', date: today, reference: '', receiptUrl: null, ocr: null, wantsEInvoice: false, receivedBy: '',
+    on, method: 'cash', date: today, reference: '', receiptUrl: null, ocr: null, wantsEInvoice: false, receivedBy: '', amountReceived: '',
 });
 
 /** null si se puede registrar; si no, qué falta. */
@@ -110,8 +113,10 @@ function ocrEstable(ocr: NonNullable<PaymentDraft['ocr']>): Record<string, unkno
     return { ...campos, receipt_verdict_at: at };
 }
 
-export function paymentPayload(p: PaymentDraft): PaymentPayload {
+export function paymentPayload(p: PaymentDraft, sumaPagada?: number): PaymentPayload {
     const ref = p.reference.trim();
+    // Solo viaja cuando sobra: con «igual» o vacío el pago es exactamente el de siempre.
+    const recibido = sumaPagada != null ? evaluarRecibido(p.amountReceived, sumaPagada) : null;
     const withReceipt = p.method === 'transfer' && p.receiptUrl;
     return {
         method: p.method,
@@ -122,6 +127,7 @@ export function paymentPayload(p: PaymentDraft): PaymentPayload {
         ...(withReceipt && p.ocr?.imageSha256 ? { receipt_sha256: p.ocr.imageSha256 } : {}),
         // Hash y referencia OCR quedan en UNA fila (la de mayor monto), lo decide la RPC (Q23).
         ...(withReceipt && p.ocr ? { ocr: ocrEstable(p.ocr) } : {}),
+        ...(recibido?.estado === 'sobra' ? { monto_recibido: recibido.monto } : {}),
         ...(p.wantsEInvoice ? { wants_e_invoice: true } : {}),
     };
 }

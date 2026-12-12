@@ -10,6 +10,7 @@ import type { ReceiptValidationResult } from '@/hooks/useReceiptValidator';
 import { buildReceiptOcrFields, isDuplicateReceiptError } from '@/lib/receiptOcrFields';
 import { cn } from '@/lib/utils';
 import { formatPesos } from '@/lib/cobrosYPagos';
+import { avisoReparto, excedenteDeGrupo, repartirExcedente } from '@/lib/payments/pagoFamilia';
 import { todayColombia } from '@/lib/dateUtils';
 import { formatPeriodLabel } from '@/lib/paymentPeriod';
 import type { PreviewSkipped } from '@/lib/api/chargeBatches';
@@ -190,6 +191,14 @@ function PagarDialog({ open, onOpenChange, schoolId, period, childIds, noMenores
         : lineas.length === 0
             ? 'Marca al menos una atleta para registrar su pago.'
             : validarPago({ lineas, recibido, metodo, recibidoPor, fecha, familia, conComprobante: conSoporte });
+    // Aviso previo del reparto: «Sobran $5.500: quedan $2.750 a favor de cada una» (misma regla que la RPC familiar).
+    const avisoDeReparto = (() => {
+        if (lineas.length === 0 || problema) return null;
+        const ids = lineas.map((l) => l.charge.child_id);
+        const exc = excedenteDeGrupo(recibido, redondo(suma));
+        const nombresDeLineas = Object.fromEntries(lineas.map((l) => [l.charge.child_id, l.charge.athlete_name || 'una deportista']));
+        return avisoReparto(repartirExcedente(exc, ids, ids[0]), nombresDeLineas, exc);
+    })();
     const sinCobro = childIds.filter((id) => !charges.some((c) => c.child_id === id));
     const nombreDe = (id: string) => charges.find((c) => c.child_id === id)?.athlete_name || nombres[id] || 'una atleta';
 
@@ -512,6 +521,11 @@ function PagarDialog({ open, onOpenChange, schoolId, period, childIds, noMenores
                                             />
                                         )}
                                     </div>
+                                )}
+                                {avisoDeReparto && (
+                                    <p className="text-xs text-emerald-700 dark:text-emerald-400" data-testid="cyp-pe-reparto">
+                                        {avisoDeReparto} Se aplican solos a su próxima mensualidad.
+                                    </p>
                                 )}
                                 {problema && (
                                     <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 flex items-start gap-1.5" role="alert" data-testid="cyp-pe-problema">

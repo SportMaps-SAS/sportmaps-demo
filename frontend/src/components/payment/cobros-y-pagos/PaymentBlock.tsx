@@ -8,7 +8,7 @@ import { Switch } from '@/components/ui/switch';
 import { FileUpload } from '@/components/common/FileUpload';
 import { BillingDetailsForm } from '@/components/billing/BillingDetailsForm';
 import { cn } from '@/lib/utils';
-import { formatPesos } from '@/lib/cobrosYPagos';
+import { evaluarRecibido, formatPesos } from '@/lib/cobrosYPagos';
 import { mensajeDeComprobante, type DecisionComprobante } from '@/lib/separarHoras';
 import type { PaymentChargeCategory } from '@/lib/payment-accounts';
 import { sinComprobante, type PaymentDraft } from './drafts';
@@ -84,6 +84,7 @@ export function PaymentBlock({
         return () => { cancelled = true; };
     }, [p.on, payerProfileId, invoicingEnabled]);
 
+    const recibido = evaluarRecibido(p.amountReceived, totalToPay);
     const clearReceipt = () => { set({ receiptUrl: null, ocr: null }); setUploadKey((k) => k + 1); };
 
     const verdictWarnings: string[] = (() => {
@@ -128,6 +129,37 @@ export function PaymentBlock({
                             <Input id="cyp-pay-ref" value={p.reference} onChange={(e) => set({ reference: e.target.value })} className="h-9" maxLength={80} />
                         </div>
                     </div>
+
+                    {totalToPay > 0 && (
+                        <div className={compact ? 'basis-full space-y-1' : 'space-y-1'} data-testid="cyp-monto-recibido-bloque">
+                            <Label htmlFor="cyp-monto-recibido" className="text-xs">
+                                Monto recibido <span className="text-muted-foreground font-normal">(si llegó más de lo que cubren los cobros)</span>
+                            </Label>
+                            <Input
+                                id="cyp-monto-recibido"
+                                inputMode="numeric"
+                                placeholder={formatPesos(totalToPay)}
+                                value={p.amountReceived}
+                                onChange={(e) => set({ amountReceived: e.target.value })}
+                                className="h-9 sm:max-w-48"
+                                maxLength={14}
+                                aria-invalid={recibido.estado === 'falta' || recibido.estado === 'invalido'}
+                            />
+                            {recibido.estado === 'sobra' && (
+                                <p className="text-xs text-emerald-700 dark:text-emerald-400" data-testid="cyp-aviso-sobrante">
+                                    Sobran {formatPesos(recibido.excedente)}: quedan como saldo a favor del atleta (se aplican solos a su próxima mensualidad). El cobro conserva su precio.
+                                </p>
+                            )}
+                            {recibido.estado === 'falta' && (
+                                <p className="text-xs text-destructive" role="alert" data-testid="cyp-error-recibido-menor">
+                                    Lo recibido es menor que lo que cubren estos cobros ({formatPesos(totalToPay)}). Registra cada cobro con su abono.
+                                </p>
+                            )}
+                            {recibido.estado === 'invalido' && (
+                                <p className="text-xs text-destructive" role="alert">Escribe el monto solo con números.</p>
+                            )}
+                        </div>
+                    )}
 
                     {sinComprobante(p) && (
                         <RecibidoSinComprobanteCampos

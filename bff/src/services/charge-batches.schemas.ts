@@ -226,6 +226,9 @@ export const Pago = z.object({
     // Quién del equipo recibió la plata. Obligatorio SOLO al crear sin comprobante
     // (lo exige la ruta, no el esquema, para no romper la vista previa).
     received_by: z.string().trim().max(80).optional(),
+    // Lo que la escuela REALMENTE recibió. Si es mayor que la suma pagada, el sobrante queda como
+    // saldo a favor (RPC crear_lote_con_excedente). No viaja en p_payment: va aparte.
+    monto_recibido: z.number().finite().positive().max(MAX_MONTO).optional(),
 }).superRefine((p, ctx) => {
     if (p.payment_date > todayInZone()) {
         ctx.addIssue({ code: 'custom', path: ['payment_date'], message: 'La fecha del pago no puede ser futura' });
@@ -300,6 +303,12 @@ function reglasDelLote(b: Base, ctx: z.RefinementCtx) {
     const hayPagoEnPendientes = b.pending.some((p) => p.pay_amount > 0);
     if (b.payment && !hayPagoEnLineas && !hayPagoEnPendientes) {
         ctx.addIssue({ code: 'custom', path: ['payment'], message: 'Indica cuánto se recibió en algún cobro' });
+    }
+    if (b.payment?.monto_recibido != null) {
+        const sumaPagada = b.lines.reduce((t, l) => t + (l.pay_amount ?? 0), 0) + b.pending.reduce((t, p) => t + p.pay_amount, 0);
+        if (b.payment.monto_recibido < sumaPagada) {
+            ctx.addIssue({ code: 'custom', path: ['payment', 'monto_recibido'], message: 'Lo recibido es menor que lo que cubren estos cobros. Registra cada cobro con su abono' });
+        }
     }
     if (!b.payment && (hayPagoEnPendientes || hayPagoEnLineas)) {
         ctx.addIssue({ code: 'custom', path: ['payment'], message: 'Falta el medio de pago de lo recibido' });
