@@ -70,13 +70,20 @@ BEGIN
     CONTINUE WHEN v_parte <= 0;
 
     -- Primer cobro pagado de ese dueño dentro del grupo.
-    SELECT p.id, p.amount, p.amount_paid, p.child_id, p.unregistered_athlete_id, p.user_id, p.parent_id
+    -- (amount_paid es nullable: se normaliza; se prefiere un cobro que sí recibió plata en el lote y que
+    --  aún no tenga ajuste de saldo, porque uq_padj_saldo_a_favor_por_pago es único por cobro.)
+    SELECT p.id, p.amount, COALESCE(p.amount_paid, p.amount - COALESCE(p.early_payment_discount_applied, 0), 0) AS amount_paid,
+           p.child_id, p.unregistered_athlete_id, p.user_id, p.parent_id
       INTO v_pay
       FROM public.payments p
      WHERE p.id = ANY (p_payment_ids) AND p.school_id = p_school_id AND p.status = 'paid'
        AND public._saldo_a_favor_dueno(p.child_id, p.unregistered_athlete_id, p.user_id, p.parent_id) = v_dueno
-     ORDER BY p.due_date, p.created_at, p.id
+       AND NOT EXISTS (SELECT 1 FROM public.payment_adjustments s WHERE s.payment_id = p.id AND s.kind = 'saldo_a_favor')
+     ORDER BY (COALESCE(p.amount_paid, 0) > 0) DESC, p.due_date, p.created_at, p.id
      LIMIT 1;
+    IF v_pay.id IS NULL THEN
+      RAISE EXCEPTION 'SIN_COBRO_ELEGIBLE: no hay un cobro pagado sin saldo previo donde acreditar el excedente' USING ERRCODE = 'P0001';
+    END IF;
 
     SELECT COALESCE(max(a.sequence), 0) + 1 INTO v_seq
       FROM public.payment_adjustments a WHERE a.payment_id = v_pay.id;

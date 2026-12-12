@@ -52,6 +52,7 @@ DECLARE
     v_en_libro   numeric;
     v_falta      numeric;
     v_sha_libre  boolean;
+    v_ref_libre  boolean;
     v_cerrado    boolean := false;
     v_anio       int;
     v_mes        int;
@@ -205,6 +206,11 @@ BEGIN
                AND (mc.branch_id IS NULL OR mc.branch_id IS NOT DISTINCT FROM v_p.branch_id));
     END IF;
 
+    -- La referencia leída solo se guarda si ninguna otra fila de la escuela ya la usa (índice único por escuela).
+    v_ref_libre := v_ref_raw IS NULL OR NOT EXISTS (
+        SELECT 1 FROM public.payments o
+         WHERE o.school_id = v_p.school_id AND o.id <> v_p.id AND o.ocr_reference = v_ref_raw);
+
     -- Solo el archivo y su lectura. Ningún campo de plata.
     UPDATE public.payments SET
         receipt_url                 = v_url,
@@ -212,12 +218,12 @@ BEGIN
         receipt_submitted_at        = COALESCE(receipt_submitted_at, now()),
         receipt_image_sha256        = CASE WHEN v_sha_libre THEN v_sha END,
         receipt_image_sha256_source = CASE WHEN v_sha_libre THEN 'server_verified' END,
-        ocr_amount                  = v_valor,
+        ocr_amount                  = COALESCE(v_valor, ocr_amount),
         ocr_currency                = CASE WHEN v_valor IS NOT NULL THEN COALESCE(NULLIF(btrim(v_f ->> 'currency'), ''), 'COP') END,
-        ocr_date                    = v_fecha,
+        ocr_date                    = COALESCE(v_fecha, ocr_date),
         ocr_bank                    = NULLIF(left(btrim(COALESCE(v_f ->> 'bank', '')), 80), ''),
-        ocr_reference               = CASE WHEN v_sha_libre THEN v_ref_raw END,
-        receipt_reference_norm      = CASE WHEN v_sha_libre THEN v_ref_norm END,
+        ocr_reference               = CASE WHEN v_sha_libre AND v_ref_libre THEN v_ref_raw END,
+        receipt_reference_norm      = CASE WHEN v_sha_libre AND v_ref_libre THEN v_ref_norm END,
         ocr_provider                = NULLIF(left(btrim(COALESCE(v_f ->> 'provider', '')), 40), ''),
         receipt_verdict             = v_verdict,
         receipt_verdict_at          = CASE WHEN v_verdict IS NOT NULL THEN now() END,
