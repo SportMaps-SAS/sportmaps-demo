@@ -78,6 +78,8 @@ import { PendingChargesSection } from './cobros-y-pagos/PendingChargesSection';
 import { AplicarSaldoAFavorDialog } from './cobros-y-pagos/AplicarSaldoAFavorDialog';
 import { esCobroAplicable, formatearPesos, type SaldoDisponibleInfo } from '@/lib/payments/aplicarSaldoAFavor';
 import { leerSaldoDisponible } from '@/lib/payments/aplicarSaldoAFavorApi';
+import { leerSaldoFamilia } from '@/lib/payments/saldoFamiliaApi';
+import { hayQueMostrarFamilia, textoSaldoFamilia, type SaldoFamilia } from '@/lib/payments/saldoFamilia';
 import { NewChargeLines } from './cobros-y-pagos/NewChargeLines';
 import { cargarArticulosDelCatalogo, type ArticuloDeCatalogo } from '@/lib/catalogoDeArticulos';
 import { GlobalDiscount, type GlobalTarget } from './cobros-y-pagos/GlobalDiscount';
@@ -331,6 +333,17 @@ export function CobrosYPagosDialog({
         return () => { vivo = false; };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [charges, open, mode, canDiscount]);
+
+    // Saldo de la familia (solo informativo, D-SF1 a): una lectura por menor abierto, solo si es menor con hermanas.
+    const [saldoFamilia, setSaldoFamilia] = useState<SaldoFamilia | null>(null);
+    useEffect(() => {
+        setSaldoFamilia(null);
+        if (!canDiscount || !open || mode !== 'single' || !schoolId || athleteRef?.type !== 'child') return;
+        let vivo = true;
+        leerSaldoFamilia(schoolId, athleteRef.id).then((r) => { if (vivo) setSaldoFamilia(r); });
+        return () => { vivo = false; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open, mode, schoolId, athleteRef?.id, athleteRef?.type, canDiscount]);
 
     useEffect(() => {
         if (!open || mode !== 'single' || !athleteRef) { return; }
@@ -904,9 +917,17 @@ export function CobrosYPagosDialog({
                                             <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Cobros pendientes · marca los que cubre</p>
                                             {saldoInfo && saldoInfo.saldoDisponible > 0 && (
                                                 <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300" data-testid="cyp-saldo-a-favor">
-                                                    Saldo a favor disponible: <b>{formatearPesos(saldoInfo.saldoDisponible)}</b>
+                                                    Tiene <b>{formatearPesos(saldoInfo.saldoDisponible)}</b> de saldo a favor
                                                     {' · se descuenta solo de la mensualidad'}
                                                     {saldoInfo.habilitado ? '; en los demás cobros usa «Aplicar saldo a favor».' : '.'}
+                                                </p>
+                                            )}
+                                            {hayQueMostrarFamilia(saldoFamilia) && (
+                                                <p data-testid="cyp-saldo-familia" className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-1.5 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/20 dark:text-emerald-300">
+                                                    <b>{textoSaldoFamilia(saldoFamilia)}</b>
+                                                    {' · '}
+                                                    {saldoFamilia.hermanas.map((h) => `${h.nombre}${h.esActual ? ' (esta)' : ''} ${formatearPesos(h.disponible)}`).join(' · ')}
+                                                    {'. Cada saldo es de su deportista: para usar el de una hermana, abre sus cobros.'}
                                                 </p>
                                             )}
                                             <PendingChargesSection
