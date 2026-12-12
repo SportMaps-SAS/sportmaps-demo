@@ -13,30 +13,43 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
 import {
-  formatearPesos, mensajeExito, normalizarSaldoInfo, validarMontoAplicar,
+  formatearPesos, mensajeExito, mensajeExitoHermana, normalizarSaldoInfo, topeDeHermana, validarMontoAplicar,
   type SaldoDisponibleInfo,
 } from '@/lib/payments/aplicarSaldoAFavor';
-import { aplicarSaldoAFavor, leerSaldoDisponible } from '@/lib/payments/aplicarSaldoAFavorApi';
+import { aplicarSaldoAFavor, aplicarSaldoDeHermana, leerSaldoDisponible } from '@/lib/payments/aplicarSaldoAFavorApi';
 
 export interface CobroParaSaldo {
   id: string;
   concept: string;
+  /** Lo pendiente del cobro sin la mora (tope al usar el saldo de una hermana). */
+  pendiente?: number;
 }
+
+export interface HermanaConSaldo {
+  childId: string;
+  nombre: string;
+  disponible: number;
+}
+
+const PROPIA = 'propia';
 
 interface Props {
   cobro: CobroParaSaldo | null;
+  /** Otras hermanas con saldo a favor (de dónde se puede tomar además del saldo propio). */
+  hermanas?: HermanaConSaldo[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onApplied?: () => void;
 }
 
-export function AplicarSaldoAFavorDialog({ cobro, open, onOpenChange, onApplied }: Props) {
+export function AplicarSaldoAFavorDialog({ cobro, hermanas = [], open, onOpenChange, onApplied }: Props) {
   const { toast } = useToast();
   const [info, setInfo] = useState<SaldoDisponibleInfo | null>(null);
   const [cargando, setCargando] = useState(false);
   const [monto, setMonto] = useState('');
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [origen, setOrigen] = useState<string>(PROPIA);
 
   // Una lectura puntual al abrir: trae el tope de ESTE cobro.
   useEffect(() => {
@@ -50,25 +63,42 @@ export function AplicarSaldoAFavorDialog({ cobro, open, onOpenChange, onApplied 
       if (!vivo) return;
       const i = r ?? normalizarSaldoInfo(null);
       setInfo(i);
-      setMonto(String(Math.floor(i.topeAplicable)));
+      // Sin saldo propio pero con hermanas que sí tienen: se parte de la primera hermana.
+      const primera = i.saldoDisponible <= 0 ? hermanas[0] : undefined;
+      setOrigen(primera ? primera.childId : PROPIA);
+      setMonto(String(primera ? topeDeHermana(primera.disponible, cobro.pendiente) : Math.floor(i.topeAplicable)));
       setCargando(false);
     });
     return () => { vivo = false; };
   }, [open, cobro?.id]);
 
   if (!cobro) return null;
-  const tope = info ? Math.floor(info.topeAplicable) : 0;
+  const hermanaElegida = origen === PROPIA ? undefined : hermanas.find((h) => h.childId === origen);
+  const tope = !info ? 0 : hermanaElegida ? topeDeHermana(hermanaElegida.disponible, cobro.pendiente) : Math.floor(info.topeAplicable);
   const v = validarMontoAplicar(monto, tope);
-  const sinSaldo = !!info && (!info.habilitado || info.saldoDisponible <= 0 || tope <= 0);
+  const hayOrigenes = !!info && (info.saldoDisponible > 0 || hermanas.length > 0);
+  const sinSaldo = !!info && (!info.habilitado || !hayOrigenes || tope <= 0);
+
+  const elegirOrigen = (id: string) => {
+    setOrigen(id);
+    setError(null);
+    const h = id === PROPIA ? undefined : hermanas.find((x) => x.childId === id);
+    setMonto(String(h ? topeDeHermana(h.disponible, cobro.pendiente) : Math.floor(info?.topeAplicable ?? 0)));
+  };
 
   const confirmar = async () => {
     if (v.ok === false || enviando) return;
     setEnviando(true);
     setError(null);
-    const r = await aplicarSaldoAFavor({ paymentId: cobro.id, monto: v.monto });
+    const r = hermanaElegida
+      ? await aplicarSaldoDeHermana({ paymentId: cobro.id, childIdOrigen: hermanaElegida.childId, monto: v.monto })
+      : await aplicarSaldoAFavor({ paymentId: cobro.id, monto: v.monto });
     setEnviando(false);
     if (r.ok === false) { setError(r.message); return; }
-    toast({ title: 'Saldo a favor aplicado', description: mensajeExito(r.resultado) });
+    toast({
+      title: 'Saldo a favor aplicado',
+      description: hermanaElegida ? mensajeExitoHermana(r.resultado, hermanaElegida.nombre) : mensajeExito(r.resultado),
+    });
     onOpenChange(false);
     onApplied?.();
   };
@@ -93,9 +123,26 @@ export function AplicarSaldoAFavorDialog({ cobro, open, onOpenChange, onApplied 
 
         {info && !sinSaldo && (
           <div className="space-y-3">
+            {hermanas.length > 0 && (
+              <div className="space-y-1.5" data-testid="aplicar-saldo-origen">
+                <Label htmlFor="origen-saldo">¿De quién es el saldo?</Label>
+                <select
+                  id="origen-saldo"
+                  className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                  value={origen}
+                  onChange={(e) => elegirOrigen(e.target.value)}
+                  disabled={enviando}
+                >
+                  {info.saldoDisponible > 0 && <option value={PROPIA}>De esta deportista · {formatearPesos(info.saldoDisponible)}</option>}
+                  {hermanas.map((h) => (
+                    <option key={h.childId} value={h.childId}>Hermana {h.nombre} · {formatearPesos(h.disponible)}</option>
+                  ))}
+                </select>
+              </div>
+            )}
             <dl className="grid grid-cols-2 gap-2 rounded-lg border bg-emerald-50 p-3 text-sm dark:bg-emerald-950/30">
               <dt className="text-muted-foreground">Saldo a favor disponible</dt>
-              <dd className="text-right font-bold tabular-nums">{formatearPesos(info.saldoDisponible)}</dd>
+              <dd className="text-right font-bold tabular-nums">{formatearPesos(hermanaElegida ? hermanaElegida.disponible : info.saldoDisponible)}</dd>
               <dt className="text-muted-foreground">Se puede aplicar a este cobro</dt>
               <dd className="text-right font-bold tabular-nums" data-testid="aplicar-saldo-tope">{formatearPesos(tope)}</dd>
             </dl>

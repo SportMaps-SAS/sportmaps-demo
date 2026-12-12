@@ -19,7 +19,7 @@ import {
     type PendingDraft,
 } from '@/lib/cobrosYPagos';
 import type { OpenCharge, ReasonCode } from '@/lib/api/chargeBatches';
-import { puedeOfrecerAplicar, type SaldoDisponibleInfo } from '@/lib/payments/aplicarSaldoAFavor';
+import { puedeOfrecerAplicarConHermanas, type SaldoDisponibleInfo } from '@/lib/payments/aplicarSaldoAFavor';
 import { DiscountControl } from './DiscountControl';
 import { DiscountTags } from './DiscountTags';
 
@@ -44,6 +44,8 @@ interface PendingChargesSectionProps {
     compact?: boolean;
     /** Saldo a favor de la persona (lectura puntual). Con interruptor y saldo, los cobros que no son mensualidad ofrecen «Aplicar saldo a favor». */
     saldoAFavor?: SaldoDisponibleInfo | null;
+    /** Suma del saldo a favor de las OTRAS hermanas (también habilita «Aplicar saldo a favor»). */
+    saldoHermanas?: number;
     onAplicarSaldo?: (c: OpenCharge) => void;
 }
 
@@ -53,7 +55,7 @@ interface PendingChargesSectionProps {
  * revisión o pago en línea en curso sale deshabilitado con su motivo (Q22).
  */
 export function PendingChargesSection({
-    charges, drafts, calcByRef, paymentOn, canDiscount, loading, error, onChange, severalMonthsMin, onUseSeveralMonths, compact = false, saldoAFavor, onAplicarSaldo,
+    charges, drafts, calcByRef, paymentOn, canDiscount, loading, error, onChange, severalMonthsMin, onUseSeveralMonths, compact = false, saldoAFavor, saldoHermanas = 0, onAplicarSaldo,
 }: PendingChargesSectionProps) {
     const [openDiscount, setOpenDiscount] = useState<Record<string, boolean>>({});
 
@@ -144,7 +146,7 @@ export function PendingChargesSection({
                                     <p className="text-xs text-amber-700 dark:text-amber-400">Un intento con tarjeta fue rechazado; al registrar el pago aquí el cobro se destraba.</p>
                                 )}
                                 <DiscountTags tags={calc?.tags ?? []} ratio={calc?.discountRatio} over50={d.selected && calc?.over50} />
-                                {onAplicarSaldo && !blocked && puedeOfrecerAplicar(saldoAFavor, c) && (
+                                {onAplicarSaldo && !blocked && puedeOfrecerAplicarConHermanas(saldoAFavor, c, saldoHermanas) && (
                                     <Button
                                         type="button" variant="outline" size="sm" className="h-8 text-xs border-emerald-300 text-emerald-800 dark:text-emerald-300"
                                         onClick={() => onAplicarSaldo(c)}

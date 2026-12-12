@@ -323,7 +323,7 @@ export function CobrosYPagosDialog({
     // Saldo a favor de la persona: UNA lectura puntual por persona abierta (no por fila).
     // Se prefiere un cobro que no sea mensualidad (ahí el tope es el relevante).
     const [saldoInfo, setSaldoInfo] = useState<SaldoDisponibleInfo | null>(null);
-    const [saldoCobro, setSaldoCobro] = useState<{ id: string; concept: string } | null>(null);
+    const [saldoCobro, setSaldoCobro] = useState<{ id: string; concept: string; pendiente?: number } | null>(null);
     useEffect(() => {
         setSaldoInfo(null);
         if (!canDiscount || !open || mode !== 'single' || charges.length === 0) return;
@@ -927,7 +927,7 @@ export function CobrosYPagosDialog({
                                                     <b>{textoSaldoFamilia(saldoFamilia)}</b>
                                                     {' · '}
                                                     {saldoFamilia.hermanas.map((h) => `${h.nombre}${h.esActual ? ' (esta)' : ''} ${formatearPesos(h.disponible)}`).join(' · ')}
-                                                    {'. Cada saldo es de su deportista: para usar el de una hermana, abre sus cobros.'}
+                                                    {'. Cada saldo es de su deportista; en un cobro que no sea mensualidad puedes usar el de una hermana con «Aplicar saldo a favor».'}
                                                 </p>
                                             )}
                                             <PendingChargesSection
@@ -943,10 +943,12 @@ export function CobrosYPagosDialog({
                                                 severalMonthsMin={severalMonthsMin}
                                                 onUseSeveralMonths={useSeveralMonths}
                                                 saldoAFavor={canDiscount ? saldoInfo : null}
-                                                onAplicarSaldo={(c) => setSaldoCobro({ id: c.id, concept: c.concept })}
+                                                saldoHermanas={canDiscount && saldoFamilia ? saldoFamilia.deOtras : 0}
+                                                onAplicarSaldo={(c) => setSaldoCobro({ id: c.id, concept: c.concept, pendiente: Math.max(0, Number(c.amount ?? 0) - Number(c.late_fee_amount ?? 0)) })}
                                             />
                                             <AplicarSaldoAFavorDialog
                                                 cobro={saldoCobro}
+                                                hermanas={saldoFamilia ? saldoFamilia.hermanas.filter((h) => !h.esActual).map((h) => ({ childId: h.childId, nombre: h.nombre, disponible: h.disponible })) : []}
                                                 open={!!saldoCobro}
                                                 onOpenChange={(o) => { if (!o) setSaldoCobro(null); }}
                                                 onApplied={() => { if (athleteRef) void loadAthleteData(athleteRef, false); onSuccess(); }}

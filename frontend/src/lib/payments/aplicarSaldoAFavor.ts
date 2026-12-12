@@ -75,6 +75,30 @@ export function puedeOfrecerAplicar(
   return !!info && info.habilitado && info.saldoDisponible > 0 && esCobroAplicable(c);
 }
 
+/** Pura: ¿mostrar el botón si no hay saldo propio pero alguna hermana sí tiene? (RPC aplicar_saldo_a_favor_de_hermana). */
+export function puedeOfrecerAplicarConHermanas(
+  info: SaldoDisponibleInfo | null | undefined,
+  c: { payment_category?: string | null; status?: string | null },
+  saldoHermanas: number,
+): boolean {
+  if (!info || !info.habilitado || !esCobroAplicable(c)) return false;
+  return info.saldoDisponible > 0 || num(saldoHermanas) > 0;
+}
+
+/** Pura: tope al usar el saldo de una hermana = lo menor entre su saldo y lo pendiente del cobro (sin la mora). */
+export function topeDeHermana(saldoHermana: number, pendiente?: number | null): number {
+  const s = Math.max(0, Math.floor(num(saldoHermana)));
+  if (pendiente == null || !Number.isFinite(Number(pendiente))) return s;
+  return Math.min(s, Math.max(0, Math.floor(num(pendiente))));
+}
+
+/** Pura: mensaje de éxito al pasar el saldo de una hermana. */
+export function mensajeExitoHermana(r: ResultadoAplicar, hermana: string | null | undefined): string {
+  const quien = (hermana ?? '').trim() || 'su hermana';
+  const base = `Se aplicaron ${formatearPesos(r.montoAplicado)} del saldo a favor de ${quien}.`;
+  return base + (r.estado === 'paid' ? ' El cobro quedó pagado.' : '');
+}
+
 /**
  * Pura: texto del campo de monto → pesos enteros o null.
  * Acepta «12500», «12.500», «$ 12.500», «12.500,00» y «12500.50».
