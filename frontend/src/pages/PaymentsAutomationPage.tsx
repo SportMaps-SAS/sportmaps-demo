@@ -61,7 +61,7 @@ import { MoverComprobanteDialog } from '@/components/payment/MoverComprobanteDia
 import { CorregirMetodoPagoDialog } from '@/components/payment/CorregirMetodoPagoDialog';
 import { metodoCorregible } from '@/lib/payments/corregirMetodoPago';
 import { AdjuntarSoporteDialog } from '@/components/payment/AdjuntarSoporteDialog';
-import { elegibilidadSoporte, puedeAdjuntarSoporte } from '@/lib/payments/adjuntarSoporte';
+import { elegibilidadSoporte, ofreceBotonAdjuntarSoporte } from '@/lib/payments/adjuntarSoporte';
 import { GLOSAS_HABILITADAS, mostrarInterruptorAutoGlosa } from '@/lib/feature-flags';
 import { listBySchool as listSchoolGlosas, REASON_ADMIN_LABELS, STATUS_LABELS, OPEN_GLOSA_STATUSES, type Glosa } from '@/lib/api/glosas';
 import { PaymentOriginBadge } from '@/components/payment/PaymentOriginBadge';
@@ -1411,10 +1411,10 @@ export default function PaymentsAutomationPage() {
       </Button>
     ) : null;
 
-  // «Adjuntar soporte»: solo la administración, solo en pagos pagados SIN soporte (transferencia; en
-  // efectivo el diálogo explica que primero se corrige el método). La base valida el resto.
+  // «Adjuntar soporte»: solo la administración, solo en pagos pagados SIN soporte por transferencia.
+  // En efectivo no se ofrece (primero «Corregir método»). La base valida el resto.
   const botonAdjuntarSoporte = (payment: PaymentTransaction, compact = false) =>
-    puedeAdjuntarSoporte(currentUserRole) && elegibilidadSoporte(payment).estado !== 'no' ? (
+    ofreceBotonAdjuntarSoporte(currentUserRole, payment) ? (
       <Button
         variant="ghost"
         size="sm"

@@ -38,6 +38,15 @@ export function puedeAdjuntarSoporte(rol: string | null | undefined): boolean {
   return rol === 'owner' || rol === 'admin' || rol === 'school_admin' || rol === 'super_admin';
 }
 
+/**
+ * Pura: ¿se muestra el botón «Adjuntar soporte» en la fila del Historial? Solo la administración y solo
+ * donde de verdad se puede (pagado, sin soporte, transferencia). En efectivo NO se ofrece: la base lo
+ * rechaza (`efectivo_corrige_primero`) y el camino es «Corregir método», que ya tiene su botón.
+ */
+export function ofreceBotonAdjuntarSoporte(rol: string | null | undefined, p: PagoParaSoporte | null | undefined): boolean {
+  return puedeAdjuntarSoporte(rol) && elegibilidadSoporte(p).estado === 'listo';
+}
+
 export interface RespuestaAdjuntar {
   ok: true;
   receiptUrl: string;

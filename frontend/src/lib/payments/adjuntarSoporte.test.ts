@@ -14,7 +14,7 @@ vi.mock('@/integrations/supabase/client', () => ({ supabase: {} }));
 
 import { BFFError } from '@/lib/api/bffClient';
 import {
-  elegibilidadSoporte, puedeAdjuntarSoporte, mensajeDeErrorAdjuntar, adjuntarSoporte,
+  elegibilidadSoporte, puedeAdjuntarSoporte, ofreceBotonAdjuntarSoporte, mensajeDeErrorAdjuntar, adjuntarSoporte,
   MENSAJE_SOPORTE_REPETIDO, NOTA_MAX,
 } from './adjuntarSoporte';
 
@@ -39,6 +39,20 @@ describe('puedeAdjuntarSoporte', () => {
   it('solo la administración', () => {
     for (const r of ['owner', 'admin', 'school_admin', 'super_admin']) expect(puedeAdjuntarSoporte(r)).toBe(true);
     for (const r of ['coach', 'accountant', 'parent', 'athlete', null, undefined]) expect(puedeAdjuntarSoporte(r as any)).toBe(false);
+  });
+});
+
+describe('ofreceBotonAdjuntarSoporte', () => {
+  it('se ofrece en transferencia pagada sin soporte, a la administración', () => {
+    expect(ofreceBotonAdjuntarSoporte('owner', { status: 'paid', payment_channel: 'transfer' })).toBe(true);
+  });
+  it('NO se ofrece en efectivo (primero «Corregir método»)', () => {
+    expect(ofreceBotonAdjuntarSoporte('owner', { status: 'paid', payment_channel: 'cash' })).toBe(false);
+  });
+  it('no se ofrece a quien no administra, con soporte o sin pagar', () => {
+    expect(ofreceBotonAdjuntarSoporte('coach', { status: 'paid', payment_channel: 'transfer' })).toBe(false);
+    expect(ofreceBotonAdjuntarSoporte('owner', { status: 'paid', payment_channel: 'transfer', receipt_url: 'u/a.png' })).toBe(false);
+    expect(ofreceBotonAdjuntarSoporte('owner', { status: 'pending', payment_channel: 'transfer' })).toBe(false);
   });
 });
 

@@ -178,7 +178,7 @@ export function StudentReportPanel({ enrollmentId }: { enrollmentId: string }) {
 
       {data.no_turnstile_data ? (
         <p className="text-xs text-muted-foreground italic">
-          Esta inscripción es de un menor sin cuenta propia (`children`) — el circuito de torniquete no lo trackea, sin datos de ingreso/salida acá.
+          Este deportista es menor de edad y no tiene cuenta propia, por eso aquí no aparecen sus entradas y salidas del torniquete.
         </p>
       ) : data.events.length === 0 ? (
         <p className="text-xs text-muted-foreground">Sin eventos de torniquete en el rango.</p>
