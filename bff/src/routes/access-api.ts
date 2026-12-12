@@ -5,7 +5,7 @@ import { invalidateDeviceCache, invalidateMappingCache, reprocessPinEventsForHou
 import { getAccessBlockMechanism, buildBlockCommand, computeIsBlocked, athleteKey, BLOCK_COMMAND_TYPES } from '../utils/accessBlockMechanism';
 import { confirmarSugeridas } from '../services/hour-bank-overage-auto.service';
 import { normalizarEscalones } from '../services/hour-bank-balance-notices.shared';
-import { HourBankExemptError, listarDiasDeEvento, crearDiaDeEvento, cancelarDiaDeEvento, devolverHorasDeVisita, descontarHorasManual } from '../services/hour-bank-exempt-days.service';
+import { HourBankExemptError, listarDiasDeEvento, crearDiaDeEvento, cancelarDiaDeEvento, devolverHorasDeVisita, descontarHorasManual, darHorasSinCobro } from '../services/hour-bank-exempt-days.service';
 import { wakeSchool } from '../services/bridgeWsHub';
 import fs from 'fs';
 import path from 'path';
@@ -1266,6 +1266,18 @@ router.post('/hour-bank/enrollments/:enrollmentId/deduct', requireAuth, async (r
     return res.status(201).json({ success: true, ...r });
   } catch (err) {
     return responderErrorDeEvento(res, err, 'Error al descontar las horas');
+  }
+});
+
+// «Dar horas»: el owner le suma horas al banco de una inscripción SIN cobro (recuperar clases por incapacidad).
+router.post('/hour-bank/enrollments/:enrollmentId/grant', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    if (req.role !== 'owner') return res.status(403).json({ error: 'Solo el owner de la escuela puede dar horas' });
+    const b = (req.body ?? {}) as { minutes?: unknown; reason?: unknown; period?: unknown; reference?: unknown };
+    const r = await darHorasSinCobro(req.schoolId, req.user.id, String(req.params.enrollmentId), b.minutes, b.reason, b.period, b.reference);
+    return res.status(201).json({ success: true, ...r });
+  } catch (err) {
+    return responderErrorDeEvento(res, err, 'Error al dar las horas');
   }
 });
 

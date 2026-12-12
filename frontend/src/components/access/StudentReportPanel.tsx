@@ -70,6 +70,12 @@ export function StudentReportPanel({ enrollmentId }: { enrollmentId: string }) {
   const [descontando, setDescontando] = useState(false);
   const [horasADescontar, setHorasADescontar] = useState('2');
   const [motivoDescuento, setMotivoDescuento] = useState('');
+  // «Dar horas»: el owner suma horas SIN cobro (recuperar clases por incapacidad), este mes o el siguiente.
+  const [dando, setDando] = useState(false);
+  const [horasADar, setHorasADar] = useState('2');
+  const [motivoDar, setMotivoDar] = useState('');
+  const [soporteDar, setSoporteDar] = useState('');
+  const [periodoDar, setPeriodoDar] = useState<'actual' | 'siguiente'>('actual');
 
   const devolver = async (visitId: string) => {
     setGuardando(true);
@@ -118,6 +124,37 @@ export function StudentReportPanel({ enrollmentId }: { enrollmentId: string }) {
       queryClient.invalidateQueries({ queryKey: ['hour-bank-overage-charges'] });
     } catch (err) {
       toast({ title: 'No se pudo descontar', description: err instanceof BFFError ? err.message : 'Intenta de nuevo', variant: 'destructive' });
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  const dar = async () => {
+    const minutes = Math.round(Number(horasADar.replace(',', '.')) * 60);
+    if (!Number.isFinite(minutes) || minutes < 15 || minutes > 1440) {
+      toast({ title: 'Revisa las horas', description: 'Pueden ir de 0,25 h (15 min) a 24 h.', variant: 'destructive' });
+      return;
+    }
+    setGuardando(true);
+    try {
+      const r = await bffClient.post<{ minutes: number; available_minutes: number | null }>(
+        `/api/v1/access/hour-bank/enrollments/${enrollmentId}/grant`,
+        { minutes, reason: motivoDar.trim(), period: periodoDar, reference: soporteDar.trim() || undefined });
+      toast({
+        title: 'Horas dadas',
+        description: `Se sumaron ${formatHourBankMinutes(r.minutes)} ${periodoDar === 'siguiente' ? 'al mes siguiente' : 'a este mes'}.`
+          + (r.available_minutes != null ? ` Disponible: ${formatHourBankMinutes(r.available_minutes)}.` : ''),
+      });
+      setDando(false);
+      setMotivoDar('');
+      setSoporteDar('');
+      setHorasADar('2');
+      setPeriodoDar('actual');
+      queryClient.invalidateQueries({ queryKey: ['student-report', enrollmentId] });
+      queryClient.invalidateQueries({ queryKey: ['hour-bank-balances'] });
+      queryClient.invalidateQueries({ queryKey: ['hour-bank-balance'] });
+    } catch (err) {
+      toast({ title: 'No se pudieron dar las horas', description: err instanceof BFFError ? err.message : 'Intenta de nuevo', variant: 'destructive' });
     } finally {
       setGuardando(false);
     }
@@ -172,6 +209,44 @@ export function StudentReportPanel({ enrollmentId }: { enrollmentId: string }) {
           <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
             Visitas del banco de horas
           </p>
+          {data.hour_bank.can_waive && (
+            dando ? (
+              <div className="flex flex-wrap items-center gap-2 pb-2">
+                <Input
+                  value={horasADar} inputMode="decimal" className="h-8 w-20 text-xs"
+                  aria-label="Horas a dar" onChange={(e) => setHorasADar(e.target.value)}
+                />
+                <span className="text-xs text-muted-foreground">h</span>
+                <select
+                  value={periodoDar} aria-label="Mes al que se suman" className="h-8 rounded-md border bg-background px-2 text-xs"
+                  onChange={(e) => setPeriodoDar(e.target.value as 'actual' | 'siguiente')}
+                >
+                  <option value="actual">Este mes</option>
+                  <option value="siguiente">Mes siguiente</option>
+                </select>
+                <Input
+                  autoFocus value={motivoDar} maxLength={120} className="h-8 flex-1 min-w-40 text-xs"
+                  aria-label="Motivo de las horas" placeholder="Motivo (ej.: incapacidad médica)"
+                  onChange={(e) => setMotivoDar(e.target.value)}
+                />
+                <Input
+                  value={soporteDar} maxLength={60} className="h-8 w-40 text-xs"
+                  aria-label="Soporte de la incapacidad" placeholder="Soporte (opcional)"
+                  onChange={(e) => setSoporteDar(e.target.value)}
+                />
+                <Button size="sm" className="h-8" disabled={guardando || motivoDar.trim().length < 3} onClick={dar}>
+                  Dar horas
+                </Button>
+                <Button size="sm" variant="ghost" className="h-8" disabled={guardando} onClick={() => setDando(false)}>
+                  Cancelar
+                </Button>
+              </div>
+            ) : (
+              <Button size="sm" variant="outline" className="h-7 mb-2 mr-2 text-[11px]" onClick={() => setDando(true)}>
+                Dar horas
+              </Button>
+            )
+          )}
           {data.hour_bank.can_waive && (
             descontando ? (
               <div className="flex flex-wrap items-center gap-2 pb-2">

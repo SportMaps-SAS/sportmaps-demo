@@ -34,6 +34,7 @@ vi.mock('../config/supabase', () => {
 import {
     HourBankExemptError, cancelarDiaDeEvento, crearDiaDeEvento, devolverHorasDeVisita, errorDeRpc,
     listarDiasDeEvento, validarDiaDeEvento, descontarHorasManual,
+    darHorasSinCobro, fechaDelPeriodoDeHoras, armarMotivoDeHoras,
 } from './hour-bank-exempt-days.service';
 import { todayInZone } from '../utils/businessDate';
 
@@ -197,5 +198,58 @@ describe('descontarHorasManual', () => {
         h.tablas.enrollments = [{ id: 'e1', school_id: ESCUELA }];
         h.rpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'DATOS_INVALIDOS: esta inscripción no tiene plan de horas' } });
         expect(await estado(() => descontarHorasManual(ESCUELA, ACTOR, 'e1', 120, 'Clase sin marcar'))).toBe(400);
+    });
+});
+
+describe('darHorasSinCobro', () => {
+    it('valida motivo, horas y mes antes de tocar la base', async () => {
+        expect(await estado(() => darHorasSinCobro(ESCUELA, ACTOR, 'e1', 120, '  ', 'actual'))).toBe(400);
+        expect(await estado(() => darHorasSinCobro(ESCUELA, ACTOR, 'e1', 10, 'Incapacidad', 'actual'))).toBe(400);
+        expect(await estado(() => darHorasSinCobro(ESCUELA, ACTOR, 'e1', 1500, 'Incapacidad', 'actual'))).toBe(400);
+        expect(await estado(() => darHorasSinCobro(ESCUELA, ACTOR, 'e1', 120, 'Incapacidad', 'pasado'))).toBe(400);
+        expect(h.rpc).not.toHaveBeenCalled();
+    });
+
+    it('calcula el período: este mes = hoy, el siguiente = día 1 del mes que viene (también en diciembre)', () => {
+        expect(fechaDelPeriodoDeHoras('actual', '2026-11-23')).toBe('2026-11-23');
+        expect(fechaDelPeriodoDeHoras('siguiente', '2026-11-23')).toBe('2026-12-01');
+        expect(fechaDelPeriodoDeHoras('siguiente', '2026-12-11')).toBe('2027-01-01');
+    });
+
+    it('arma el motivo con la referencia del soporte y respeta el largo', () => {
+        expect(armarMotivoDeHoras(' Incapacidad ', ' INC-123 ')).toBe('Incapacidad · Soporte: INC-123');
+        expect(() => armarMotivoDeHoras('x'.repeat(190), 'INC-123456')).toThrow();
+    });
+
+    it('no toca la inscripción de otra escuela', async () => {
+        h.tablas.enrollments = [{ id: 'e-ajena', school_id: OTRA }];
+        expect(await estado(() => darHorasSinCobro(ESCUELA, ACTOR, 'e-ajena', 120, 'Incapacidad', 'actual'))).toBe(404);
+        expect(h.rpc).not.toHaveBeenCalled();
+    });
+
+    it('da las horas con el actor y la fecha del período', async () => {
+        h.tablas.enrollments = [{ id: 'e1', school_id: ESCUELA }];
+        h.rpc.mockResolvedValue({ data: { grant_id: 'g1', period_id: 'p1', minutes: 120, available_minutes: 600 }, error: null });
+        const r = await darHorasSinCobro(ESCUELA, ACTOR, 'e1', 120, 'Incapacidad', 'siguiente', 'INC-9', '2026-11-23');
+        expect(h.rpc).toHaveBeenCalledWith('grant_hour_bank_minutes', {
+            p_enrollment_id: 'e1', p_minutes: 120, p_reason: 'Incapacidad · Soporte: INC-9', p_actor: ACTOR, p_on: '2026-12-01',
+        });
+        expect(r).toMatchObject({ grant_id: 'g1', period: 'siguiente', period_on: '2026-12-01', minutes: 120, available_minutes: 600 });
+    });
+
+    it('frena el mismo envío repetido en menos de un minuto', async () => {
+        h.tablas.enrollments = [{ id: 'e1', school_id: ESCUELA }];
+        h.tablas.hour_bank_grants = [{
+            id: 'g0', school_id: ESCUELA, enrollment_id: 'e1', source: 'manual', minutes: 120,
+            reason: 'Incapacidad', reverted_at: null, created_at: new Date().toISOString(),
+        }];
+        expect(await estado(() => darHorasSinCobro(ESCUELA, ACTOR, 'e1', 120, 'Incapacidad', 'actual'))).toBe(409);
+        expect(h.rpc).not.toHaveBeenCalled();
+    });
+
+    it('una inscripción sin banco de horas llega como 400', async () => {
+        h.tablas.enrollments = [{ id: 'e1', school_id: ESCUELA }];
+        h.rpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'SIN_BANCO_DE_HORAS: no tiene plan de horas' } });
+        expect(await estado(() => darHorasSinCobro(ESCUELA, ACTOR, 'e1', 120, 'Incapacidad', 'actual'))).toBe(400);
     });
 });
