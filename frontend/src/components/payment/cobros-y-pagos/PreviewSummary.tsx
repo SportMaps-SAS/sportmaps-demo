@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { REASON_LABEL, SKIP_REASON_LABEL, WARNING_LABEL, formatPesos } from '@/lib/cobrosYPagos';
+import { REASON_LABEL, SKIP_REASON_LABEL, WARNING_LABEL, detallePorAtleta, formatPesos, textoDetalleAtleta } from '@/lib/cobrosYPagos';
 import type { ChargeBatchPreview, ChargeOverride, PreviewSkipped } from '@/lib/api/chargeBatches';
 import { PagarExistentesPanel } from './PagarExistentesPanel';
 
@@ -68,6 +68,7 @@ export function PreviewSummary({
     const skipped = p?.skipped ?? [];
     const warnings = p?.warnings_count ?? {};
     const byReason = p?.discounts?.by_reason ?? {};
+    const porAtleta = detallePorAtleta(p?.lines);
     // Omitidas por «ya tiene la mensualidad de ese mes», agrupadas por mes: cada grupo ofrece «Pagar <mes> de estas N».
     const gruposPagables: { key: string; period: { year: number; month: number } | null; skipped: PreviewSkipped[] }[] = [];
     if (mode === 'multi' && payExisting) {
@@ -176,7 +177,9 @@ export function PreviewSummary({
                         {p.athletes.map((a) => (
                             <p key={a.id}>
                                 {a.name}{a.enrollment_label ? ` · ${a.enrollment_label}` : ''}
-                                {a.suggested_monthly ? ` · mensualidad ${formatPesos(a.suggested_monthly)}` : ''}
+                                {porAtleta[a.id] && porAtleta[a.id].descuento > 0
+                                    ? <> · <span data-testid={`cyp-detalle-${a.id}`}>{textoDetalleAtleta(porAtleta[a.id])}</span></>
+                                    : a.suggested_monthly ? ` · mensualidad ${formatPesos(a.suggested_monthly)}` : ''}
                                 {a.payer_linked === false ? ' · sin acudiente' : ''}{a.autopay ? ' · débito automático' : ''}
                             </p>
                         ))}

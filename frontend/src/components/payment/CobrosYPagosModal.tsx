@@ -336,14 +336,19 @@ export function CobrosYPagosDialog({
 
     // Saldo de la familia (solo informativo, D-SF1 a): una lectura por menor abierto, solo si es menor con hermanas.
     const [saldoFamilia, setSaldoFamilia] = useState<SaldoFamilia | null>(null);
+    // Sube al aplicar saldo: fuerza releer el saldo (propio, de las hermanas y de la familia) sin cerrar el modal.
+    const [saldoVersion, setSaldoVersion] = useState(0);
     useEffect(() => {
-        setSaldoFamilia(null);
+        // Al releer tras aplicar NO se vacía el bloque (evita parpadeo): solo el cambio de menor lo vacía.
+        if (saldoVersion === 0) setSaldoFamilia(null);
         if (!canDiscount || !open || mode !== 'single' || !schoolId || athleteRef?.type !== 'child') return;
         let vivo = true;
         leerSaldoFamilia(schoolId, athleteRef.id).then((r) => { if (vivo) setSaldoFamilia(r); });
         return () => { vivo = false; };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, mode, schoolId, athleteRef?.id, athleteRef?.type, canDiscount]);
+    }, [open, mode, schoolId, athleteRef?.id, athleteRef?.type, canDiscount, saldoVersion]);
+    // Otro menor u otro modal abierto: vuelve a la lectura desde cero.
+    useEffect(() => { setSaldoVersion(0); }, [open, athleteRef?.id]);
 
     useEffect(() => {
         if (!open || mode !== 'single' || !athleteRef) { return; }
@@ -951,7 +956,7 @@ export function CobrosYPagosDialog({
                                                 hermanas={saldoFamilia ? saldoFamilia.hermanas.filter((h) => !h.esActual).map((h) => ({ childId: h.childId, nombre: h.nombre, disponible: h.disponible })) : []}
                                                 open={!!saldoCobro}
                                                 onOpenChange={(o) => { if (!o) setSaldoCobro(null); }}
-                                                onApplied={() => { if (athleteRef) void loadAthleteData(athleteRef, false); onSuccess(); }}
+                                                onApplied={() => { if (athleteRef) void loadAthleteData(athleteRef, false); setSaldoVersion((v) => v + 1); onSuccess(); }}
                                             />
                                         </section>
                                     )}

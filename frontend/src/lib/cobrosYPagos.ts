@@ -81,6 +81,7 @@ export const ORIGIN_LABEL: Record<string, string> = {
     hermanos: 'Hermanos',
     alta_solo_este_mes: 'Solo este mes',
     pronto_pago: 'Pronto pago',
+    saldo_a_favor: 'Saldo a favor',
 };
 
 export const SKIP_REASON_LABEL: Record<string, string> = {
@@ -377,6 +378,24 @@ interface WorkLine {
 
 const MIN_POSITIVE = 1;
 
+/** Quita etiquetas idénticas (mismo rótulo y monto): un consumo de saldo deja dos filas con el mismo origen. */
+export function sinRepetidos(tags: LineTag[]): LineTag[] {
+    const vistos = new Set<string>();
+    return tags.filter((t) => {
+        const k = `${t.kind}|${t.label}|${t.amount}`;
+        if (vistos.has(k)) return false;
+        vistos.add(k);
+        return true;
+    });
+}
+
+/** Cuánto saldo a favor ya se aplicó a este cobro (filas `descuento` con origen `saldo_a_favor`, vigentes). */
+export function saldoAplicadoEnCobro(c: Pick<OpenCharge, 'adjustments'>): number {
+    return (c.adjustments ?? [])
+        .filter((t) => !t.reverted && t.kind !== 'reversion' && t.kind !== 'saldo_a_favor' && t.origin === 'saldo_a_favor')
+        .reduce((n, t) => n + (Number(t.amount) || 0), 0);
+}
+
 function pendingList(c: OpenCharge): { list: number; existing: number } {
     const late = Number(c.late_fee_amount) || 0;
     if (c.list_amount != null) return { list: Number(c.list_amount), existing: Number(c.discount_amount) || 0 };
@@ -446,10 +465,11 @@ export function computeSingle(input: SingleInput): OperationCalc {
             }
         }
 
-        const tags: LineTag[] = (c.adjustments ?? [])
-            .filter((t) => !t.reverted && t.kind !== 'reversion')
+        const tags: LineTag[] = sinRepetidos((c.adjustments ?? [])
+            // La fila `saldo_a_favor` es el CRÉDITO que recibió el cobro (la otra mitad del consumo): no es un descuento ni una etiqueta.
+            .filter((t) => !t.reverted && t.kind !== 'reversion' && t.kind !== 'saldo_a_favor')
             .sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0))
-            .map((t) => ({ label: adjustmentLabel(t), amount: Number(t.amount) || 0, kind: 'auto' as const }));
+            .map((t) => ({ label: adjustmentLabel(t), amount: Number(t.amount) || 0, kind: 'auto' as const })));
         if (lineDiscount > 0 && d.discount) {
             tags.push({
                 label: adjustmentLabel({ origin: 'modal', reason_code: d.discount.reason_code, basis: d.discount.basis, pct: d.discount.value, amount: lineDiscount }),
@@ -659,9 +679,11 @@ export function computeSingle(input: SingleInput): OperationCalc {
         generalError,
     };
     const earlyByRef = new Map(input.pending.map((p) => [`pending:${p.charge.id}`, Number(p.charge.early_payment_discount_applied) || 0]));
+    // El saldo a favor aplicado a un cobro es un MEDIO DE PAGO, no un descuento comercial: no cuenta para el aviso del 50 %.
+    const saldoByRef = new Map(input.pending.map((p) => [`pending:${p.charge.id}`, saldoAplicadoEnCobro(p.charge)]));
     for (const c of out.lines) {
         const early = earlyByRef.get(c.ref) ?? 0;
-        const totalDisc = c.existingDiscount + c.lineDiscount + c.generalShare + c.closingDiscount + early;
+        const totalDisc = Math.max(0, c.existingDiscount - (saldoByRef.get(c.ref) ?? 0)) + c.lineDiscount + c.generalShare + c.closingDiscount + early;
         c.discountRatio = c.list > 0 ? totalDisc / c.list : 0;
         c.over50 = !c.exonerated && c.discountRatio > 0.5;
 
@@ -1070,4 +1092,42 @@ export function montoDeHoras(horas: number, tarifaPorHora: number | null | undef
 export function pasoDeHoras(horas: number, delta: number): number {
     const n = Math.round((horas + delta) * 4) / 4;
     return Math.min(24, Math.max(0.25, n));
+}
+
+
+// ── Detalle por atleta de la vista previa («varios atletas») ─────────────────
+
+export interface DetalleAtletaPreview {
+    /** Suma del valor de lista de sus líneas. */
+    lista: number;
+    /** Suma de sus descuentos (hermanos, militar, modal…): lista − neto. */
+    descuento: number;
+    /** Lo que queda por cobrarle. */
+    neto: number;
+    /** Porcentaje de descuento sobre la lista, redondeado; null si no hay. */
+    pct: number | null;
+}
+
+/** Agrupa las líneas de la vista previa por atleta (`ref` = `new:<idx>:<athleteId>`). Sin atleta en el ref no se agrupa. */
+export function detallePorAtleta(lines: { ref: string; amount_before: number; amount_after: number }[] | undefined): Record<string, DetalleAtletaPreview> {
+    const out: Record<string, DetalleAtletaPreview> = {};
+    for (const l of lines ?? []) {
+        const partes = l.ref.split(':');
+        if (partes[0] !== 'new' || partes.length < 3) continue;
+        const id = partes.slice(2).join(':');
+        const d = out[id] ?? (out[id] = { lista: 0, descuento: 0, neto: 0, pct: null });
+        d.lista += Number(l.amount_before) || 0;
+        d.neto += Number(l.amount_after) || 0;
+    }
+    for (const d of Object.values(out)) {
+        d.descuento = Math.max(0, d.lista - d.neto);
+        d.pct = d.lista > 0 && d.descuento > 0 ? Math.round((d.descuento / d.lista) * 100) : null;
+    }
+    return out;
+}
+
+/** «lista $150.000 · −5 % · $142.500», o solo «lista $150.000» si no hay descuento. */
+export function textoDetalleAtleta(d: DetalleAtletaPreview): string {
+    if (d.descuento <= 0) return `lista ${formatPesos(d.lista)}`;
+    return `lista ${formatPesos(d.lista)} · −${d.pct != null ? `${d.pct} %` : formatPesos(d.descuento)} · ${formatPesos(d.neto)}`;
 }
