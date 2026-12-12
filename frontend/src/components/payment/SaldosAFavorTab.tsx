@@ -11,15 +11,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { supabase } from '@/integrations/supabase/client';
 import { formatCurrency } from '@/lib/utils';
 import { TEXTO_SALDO_ESCUELA } from '@/lib/payments/aplicarSaldoAFavor';
+import { separarTraspasos, type FilaSaldoVista, type AjusteDeSaldo } from '@/lib/payments/saldosTraspaso';
 
-interface Fila {
-  dueno: string;
-  nombre: string;
-  generado: number;
-  consumido: number;
-  disponible: number;
-  ultimo_movimiento: string | null;
-}
+type Fila = FilaSaldoVista;
 
 const fecha = (iso: string | null) =>
   iso ? new Date(iso).toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'America/Bogota' }) : '—';
@@ -37,9 +31,32 @@ export function SaldosAFavorTab({ schoolId }: { schoolId: string }) {
       const { data, error: e } = await (supabase as any).rpc('saldos_a_favor_escuela', { p_school_id: schoolId });
       if (!vivo) return;
       if (e) { setError('No se pudo cargar el saldo a favor.'); return; }
-      setFilas(((data as Fila[]) ?? []).map((f) => ({
+      const base = ((data as Fila[]) ?? []).map((f) => ({
         ...f, generado: Number(f.generado), consumido: Number(f.consumido), disponible: Number(f.disponible),
-      })));
+      }));
+      // Los traspasos entre hermanas no son «pagó de más»: se separan. Si no se pueden leer, la tabla
+      // queda como la entrega la base (no se esconde nada).
+      let vista: Fila[] = base.map((f) => ({ ...f, recibidoDeHermana: 0, pasadoAHermana: 0 }));
+      try {
+        const db = supabase as any;
+        const { data: ajustes } = await db
+          .from('payment_adjustments')
+          .select('id, payment_id, kind, amount, reason_text, reverts_id')
+          .eq('school_id', schoolId)
+          .eq('origin', 'saldo_a_favor')
+          .limit(5000);
+        const lista = (ajustes as AjusteDeSaldo[] | null) ?? [];
+        const ids = Array.from(new Set(lista.filter((a) => a.reason_text?.includes('de una hermana') || a.reason_text?.includes('a una hermana')).map((a) => a.payment_id)));
+        if (ids.length > 0) {
+          const { data: pagos } = await db.from('payments').select('id, child_id').in('id', ids);
+          const dueno = new Map<string, string>(((pagos as any[]) ?? []).filter((p) => p.child_id).map((p) => [p.id, `c:${p.child_id}`]));
+          vista = separarTraspasos(base, lista, (id) => dueno.get(id) ?? null);
+        }
+      } catch {
+        /* se deja la tabla de la base */
+      }
+      if (!vivo) return;
+      setFilas(vista);
     })();
     return () => { vivo = false; };
   }, [schoolId]);
@@ -83,7 +100,19 @@ export function SaldosAFavorTab({ schoolId }: { schoolId: string }) {
                 <TableBody>
                   {visibles.map((f) => (
                     <TableRow key={f.dueno}>
-                      <TableCell className="font-medium">{f.nombre}</TableCell>
+                      <TableCell className="font-medium">
+                        {f.nombre}
+                        {f.recibidoDeHermana > 0 && (
+                          <span className="block text-[11px] font-normal text-muted-foreground" data-testid="saldo-traspaso-recibido">
+                            Recibió {formatCurrency(f.recibidoDeHermana)} de una hermana (traspaso, no es un pago de más)
+                          </span>
+                        )}
+                        {f.pasadoAHermana > 0 && (
+                          <span className="block text-[11px] font-normal text-muted-foreground" data-testid="saldo-traspaso-enviado">
+                            Pasó {formatCurrency(f.pasadoAHermana)} a una hermana (incluido en «Ya descontado»)
+                          </span>
+                        )}
+                      </TableCell>
                       <TableCell className="text-right">{formatCurrency(f.generado)}</TableCell>
                       <TableCell className="text-right">{formatCurrency(f.consumido)}</TableCell>
                       <TableCell className="text-right font-bold">{formatCurrency(f.disponible)}</TableCell>

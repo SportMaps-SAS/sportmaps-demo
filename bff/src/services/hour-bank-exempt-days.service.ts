@@ -75,7 +75,7 @@ export function errorDeRpc(error: { code?: string; message?: string } | null): H
   const mensaje = resto.join(': ').trim();
   if (error?.code === '42501' || codigo === 'FORBIDDEN') return new HourBankExemptError(403, 'No administras esta escuela');
   if (codigo === 'NO_ENCONTRADA' || codigo === 'NO_ENCONTRADO') return new HourBankExemptError(404, mensaje || 'No se encontró');
-  if (codigo === 'DATOS_INVALIDOS' || codigo === 'SIN_DESCUENTO') return new HourBankExemptError(400, mensaje || 'Datos inválidos');
+  if (codigo === 'DATOS_INVALIDOS' || codigo === 'SIN_DESCUENTO' || codigo === 'SIN_BANCO_DE_HORAS') return new HourBankExemptError(400, mensaje || 'Datos inválidos');
   // PGRST202 / 42883: la migración 20261123083815 todavía no está aplicada.
   if (error?.code === 'PGRST202' || error?.code === '42883' || error?.code === '42P01' || error?.code === 'PGRST205') {
     return new HourBankExemptError(503, 'Esta función todavía no está disponible. Avísale a soporte.');
@@ -224,4 +224,128 @@ export async function descontarHorasManual(
     minutes: Number(r.minutes ?? minutes),
     available_minutes: typeof r.available_minutes === 'number' ? r.available_minutes : null,
   };
+}
+
+// ─── «Dar horas» sin cobro (recuperación por incapacidad) ────────────────────
+
+/** Período al que se suman las horas: el mes en curso o el SIGUIENTE (nunca uno pasado). */
+export type PeriodoDeHoras = 'actual' | 'siguiente';
+
+export interface ResultadoDarHoras {
+  grant_id: string | null;
+  period_id: string | null;
+  period: PeriodoDeHoras;
+  /** Fecha (YYYY-MM-DD) con la que se pidió el período a la base. */
+  period_on: string;
+  minutes: number;
+  available_minutes: number | null;
+}
+
+/** De 15 min a 24 h por vez (la RPC acepta de 1 a 1440; menos de 15 min es un descuido, no una recuperación). */
+export function validarMinutosADar(valor: unknown): number {
+  const n = typeof valor === 'number' ? valor : Number(valor);
+  if (!Number.isInteger(n) || n < 15 || n > 1440) {
+    throw new HourBankExemptError(400, 'Las horas a dar van de 15 minutos a 24 horas');
+  }
+  return n;
+}
+
+export function validarPeriodoDeHoras(valor: unknown): PeriodoDeHoras {
+  if (valor == null || valor === '' || valor === 'actual') return 'actual';
+  if (valor === 'siguiente') return 'siguiente';
+  throw new HourBankExemptError(400, 'Elige si las horas son de este mes o del mes siguiente');
+}
+
+/** Fecha con la que se pide el período: hoy (mes en curso) o el día 1 del mes siguiente. `hoy` = YYYY-MM-DD. */
+export function fechaDelPeriodoDeHoras(periodo: PeriodoDeHoras, hoy: string): string {
+  if (periodo === 'actual') return hoy;
+  const [anio, mes] = hoy.split('-').map(Number);
+  const siguiente = new Date(Date.UTC(anio, mes, 1)); // mes es 1-based: Date.UTC(anio, mes) ya es el mes siguiente
+  return siguiente.toISOString().slice(0, 10);
+}
+
+const MOTIVO_MIN = 3;
+const MOTIVO_MAX = 200;
+const REFERENCIA_MAX = 60;
+
+/** Motivo (3–200) + referencia opcional del soporte, todo en el texto que queda en el registro. */
+export function armarMotivoDeHoras(motivo: unknown, referencia: unknown): string {
+  const razon = typeof motivo === 'string' ? motivo.trim() : '';
+  if (razon.length < MOTIVO_MIN) throw new HourBankExemptError(400, `Escribe el motivo (mínimo ${MOTIVO_MIN} letras)`);
+  const ref = typeof referencia === 'string' ? referencia.trim() : '';
+  if (ref.length > REFERENCIA_MAX) throw new HourBankExemptError(400, `La referencia del soporte no puede pasar de ${REFERENCIA_MAX} caracteres`);
+  const completo = ref ? `${razon} · Soporte: ${ref}` : razon;
+  if (completo.length > MOTIVO_MAX) throw new HourBankExemptError(400, `El motivo no puede pasar de ${MOTIVO_MAX} caracteres`);
+  return completo;
+}
+
+/** Ventana en la que un envío idéntico se toma como doble clic o reintento. */
+export const VENTANA_DOBLE_CLIC_MS = 60_000;
+const enCursoDarHoras = new Set<string>();
+
+/**
+ * «Dar horas»: un admin le suma minutos al banco de una inscripción, con motivo y SIN cobro
+ * (p. ej. recuperar clases perdidas por una incapacidad). La RPC `grant_hour_bank_minutes` (solo
+ * service_role) valida al actor con `_actor_rol_finanzas`, abre el período de la fecha pedida y deja
+ * la fila en `hour_bank_grants` con quien la dio y el motivo. Sin `p_payment_id` la RPC no es
+ * idempotente: la protección contra doble clic vive acá (candado en proceso + mismo envío en 60 s).
+ */
+export async function darHorasSinCobro(
+  schoolId: string, actorId: string, enrollmentId: string,
+  minutos: unknown, motivo: unknown, periodo: unknown, referencia?: unknown,
+  hoy: string = todayInZone(),
+): Promise<ResultadoDarHoras> {
+  const reason = armarMotivoDeHoras(motivo, referencia);
+  const minutes = validarMinutosADar(minutos);
+  const period = validarPeriodoDeHoras(periodo);
+  const periodOn = fechaDelPeriodoDeHoras(period, hoy);
+
+  const { data: inscripcion, error: errInscripcion } = await supabase
+    .from('enrollments')
+    .select('id')
+    .eq('id', enrollmentId)
+    .eq('school_id', schoolId)
+    .maybeSingle();
+  if (errInscripcion) throw errorDeRpc(errInscripcion);
+  if (!inscripcion) throw new HourBankExemptError(404, 'Inscripción no encontrada');
+
+  const clave = `${schoolId}|${enrollmentId}|${minutes}|${period}|${reason}`;
+  if (enCursoDarHoras.has(clave)) {
+    throw new HourBankExemptError(409, 'Ya se están dando esas horas. Espera un momento.');
+  }
+  enCursoDarHoras.add(clave);
+  try {
+    const desde = new Date(Date.now() - VENTANA_DOBLE_CLIC_MS).toISOString();
+    const { data: repetidas, error: errRepetida } = await supabase
+      .from('hour_bank_grants')
+      .select('id')
+      .eq('school_id', schoolId)
+      .eq('enrollment_id', enrollmentId)
+      .eq('source', 'manual')
+      .eq('minutes', minutes)
+      .eq('reason', reason)
+      .is('reverted_at', null)
+      .gte('created_at', desde)
+      .limit(1);
+    if (errRepetida) throw errorDeRpc(errRepetida);
+    if (repetidas && repetidas.length > 0) {
+      throw new HourBankExemptError(409, 'Ya diste esas mismas horas hace un momento. Revisa el saldo antes de repetirlas.');
+    }
+
+    const { data, error } = await supabase.rpc('grant_hour_bank_minutes', {
+      p_enrollment_id: enrollmentId, p_minutes: minutes, p_reason: reason, p_actor: actorId, p_on: periodOn,
+    });
+    if (error) throw errorDeRpc(error);
+    const r = (data ?? {}) as Record<string, unknown>;
+    return {
+      grant_id: typeof r.grant_id === 'string' ? r.grant_id : null,
+      period_id: typeof r.period_id === 'string' ? r.period_id : null,
+      period,
+      period_on: periodOn,
+      minutes: Number(r.minutes ?? minutes),
+      available_minutes: typeof r.available_minutes === 'number' ? r.available_minutes : null,
+    };
+  } finally {
+    enCursoDarHoras.delete(clave);
+  }
 }

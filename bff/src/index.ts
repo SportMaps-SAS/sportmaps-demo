@@ -175,6 +175,7 @@ import internalAutopayRouter from './routes/internal-autopay.routes';
 import autopayRouter from './routes/autopay.routes';
 import chargeBatchesRouter from './routes/charge-batches.routes';
 import planChangesRouter from './routes/plan-changes.routes';
+import enrollmentAddonsRouter from './routes/enrollment-addons.routes';
 import { iniciarPlanPorAsistenciaCron } from './jobs/plan-por-asistencia.job';
 import paymentAdjustmentsRouter from './routes/payment-adjustments.routes';
 import athleteChargesRouter from './routes/athlete-charges.routes';
@@ -496,6 +497,7 @@ app.use('/api/v1/payments', paymentLimiter, paymentsRouter);
 // 10 lotes/10 min por usuario, 2.000 cobros/hora por escuela).
 app.use('/api/v1/charge-batches', chargeBatchesRouter);
 app.use('/api/v1/plan-changes', generalLimiter, planChangesRouter);
+app.use('/api/v1/enrollment-addons', generalLimiter, enrollmentAddonsRouter);
 app.use('/api/v1/payment-adjustments', paymentAdjustmentsRouter);
 app.use('/api/v1/admin/payments', generalLimiter, adminPaymentsRouter);
 // payment-tokens y recurring: state-changing → CSRF header + cap especifico

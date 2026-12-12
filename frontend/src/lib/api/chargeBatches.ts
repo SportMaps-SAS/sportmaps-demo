@@ -110,6 +110,8 @@ export interface PaymentPayload {
     ocr?: Record<string, unknown>;
     /** Quién del equipo recibió la plata: obligatorio cuando no hay `receipt_url` (el BFF lo exige y lo anota en notes). */
     received_by?: string;
+    /** Lo que la escuela REALMENTE recibió. Solo se manda si es mayor que lo que cubren los cobros: el sobrante queda como saldo a favor. */
+    monto_recibido?: number;
     /** Pide factura electrónica del pago (hoy el modal viejo la dispara al quedar paid). */
     wants_e_invoice?: boolean;
 }
@@ -285,6 +287,8 @@ export interface ChargeBatchResult {
     paid_total?: number;
     discount_total?: number;
     late_fee_waived_total?: number;
+    /** Sobrante de «monto recibido» acreditado como saldo a favor en la misma operación. */
+    excedente?: number;
     new_athlete?: { type: AthleteType; id: string } | null;
 }
 

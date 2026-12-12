@@ -35,3 +35,24 @@ export async function aplicarSaldoAFavor(args: {
     return { ok: false, message: mensajeDeErrorAplicar(e as { message?: string }) };
   }
 }
+
+/** Pasa el saldo a favor de UNA HERMANA al cobro (RPC aplicar_saldo_a_favor_de_hermana). `duenoOrigen` = «c:<child_id>». */
+export async function aplicarSaldoDeHermana(args: {
+  paymentId: string;
+  childIdOrigen: string;
+  monto: number | null;
+}): Promise<{ ok: true; resultado: ResultadoAplicar; hermana: string | null } | { ok: false; message: string }> {
+  try {
+    const { data, error } = await rpc('aplicar_saldo_a_favor_de_hermana', {
+      p_payment_id: args.paymentId,
+      p_dueno_origen: `c:${args.childIdOrigen}`,
+      p_monto: args.monto,
+    });
+    if (error) return { ok: false, message: mensajeDeErrorAplicar(error) };
+    const hermana = data && typeof data === 'object' && typeof (data as { hermana?: unknown }).hermana === 'string'
+      ? (data as { hermana: string }).hermana : null;
+    return { ok: true, resultado: normalizarResultado(data), hermana };
+  } catch (e) {
+    return { ok: false, message: mensajeDeErrorAplicar(e as { message?: string }) };
+  }
+}

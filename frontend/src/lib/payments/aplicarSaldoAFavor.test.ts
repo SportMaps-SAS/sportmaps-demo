@@ -95,3 +95,37 @@ describe('mensajes', () => {
     expect(mensajeDeErrorAplicar(null)).toBe('No se pudo aplicar el saldo a favor.');
   });
 });
+
+import { mensajeExitoHermana, puedeOfrecerAplicarConHermanas, topeDeHermana } from './aplicarSaldoAFavor';
+
+describe('saldo de una hermana', () => {
+  const copa = { payment_category: 'torneo', status: 'pending' };
+  const sinSaldoPropio = { habilitado: true, saldoDisponible: 0, topeAplicable: 0 };
+
+  it('ofrece aplicar si no hay saldo propio pero una hermana sí tiene', () => {
+    expect(puedeOfrecerAplicarConHermanas(sinSaldoPropio, copa, 30_000)).toBe(true);
+    expect(puedeOfrecerAplicarConHermanas(sinSaldoPropio, copa, 0)).toBe(false);
+  });
+
+  it('con saldo propio sigue ofreciéndolo, y respeta habilitación y categoría', () => {
+    expect(puedeOfrecerAplicarConHermanas({ ...sinSaldoPropio, saldoDisponible: 5_000 }, copa, 0)).toBe(true);
+    expect(puedeOfrecerAplicarConHermanas({ ...sinSaldoPropio, habilitado: false }, copa, 30_000)).toBe(false);
+    expect(puedeOfrecerAplicarConHermanas(sinSaldoPropio, { payment_category: 'mensualidad', status: 'pending' }, 30_000)).toBe(false);
+    expect(puedeOfrecerAplicarConHermanas(null, copa, 30_000)).toBe(false);
+  });
+
+  it('el tope es lo menor entre el saldo de la hermana y lo pendiente (nunca negativo)', () => {
+    expect(topeDeHermana(30_000, 100_000)).toBe(30_000);
+    expect(topeDeHermana(30_000, 10_000)).toBe(10_000);
+    expect(topeDeHermana(30_000, undefined)).toBe(30_000);
+    expect(topeDeHermana(-5, 10_000)).toBe(0);
+    expect(topeDeHermana(30_000, 0)).toBe(0);
+    expect(topeDeHermana(12_500.9, 99_999)).toBe(12_500);
+  });
+
+  it('el mensaje nombra a la hermana y dice si el cobro quedó pagado', () => {
+    const r = { montoAplicado: 10_000, saldoRestante: 0, estado: 'paid' };
+    expect(mensajeExitoHermana(r, 'Hermana Uno')).toBe('Se aplicaron $10.000 del saldo a favor de Hermana Uno. El cobro quedó pagado.');
+    expect(mensajeExitoHermana({ ...r, estado: 'pending' }, null)).toBe('Se aplicaron $10.000 del saldo a favor de su hermana.');
+  });
+});

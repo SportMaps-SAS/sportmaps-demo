@@ -26,10 +26,11 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { StatFilterBar, type StatFilterTone } from '@/components/common/StatFilterBar';
 import { TableRefreshBar } from '@/components/common/TableRefreshBar';
-import { UserPlus, FileUp, Search, Send, UserMinus, UserCheck, Edit, Loader2, CheckSquare, MoreVertical, Trophy, Zap, CalendarIcon, User, Phone, Mail, FileText, Download, Heart, MapPin, X, RefreshCw, Clock, Upload, AlertTriangle, CalendarX } from 'lucide-react';
+import { UserPlus, FileUp, Search, Send, UserMinus, UserCheck, Edit, Loader2, CheckSquare, MoreVertical, Trophy, Zap, CalendarIcon, User, Phone, Mail, FileText, Download, Heart, MapPin, X, RefreshCw, Clock, Upload, AlertTriangle, CalendarX, Plus } from 'lucide-react';
 import { HourBankBalanceCard } from '@/components/access/HourBankBalanceCard';
 import { formatHourBankMinutes } from '@/lib/hourBank';
 import { StudentReportPanel } from '@/components/access/StudentReportPanel';
+import { ServiciosAdicionalesCard } from '@/components/students/ServiciosAdicionalesCard';
 import { useToast } from '@/hooks/use-toast';
 import { useMemberships } from '@/hooks/useMemberships';
 import { MembershipBadge } from '@/components/memberships/MembershipBadge';
@@ -253,6 +254,8 @@ const getTeamKey = (student: any): string | null =>
 
 const getPlanKey = (student: any): string | null =>
   student.plan_name ? (student.offering_plan_id || student.plan_name) : null;
+
+const NOMBRE_COLLATOR = new Intl.Collator('es', { sensitivity: 'base', numeric: true });
 
 export default function SchoolStudentsManagementPage() {
   const { user, profile } = useAuth();
@@ -1443,7 +1446,10 @@ export default function SchoolStudentsManagementPage() {
     }
 
     return true;
-  });
+  })
+    // Orden alfabético por nombre (es, sin distinguir tildes ni mayúsculas).  El filter ya devolvió
+    // un arreglo nuevo: ordenar acá no muta tabStudents.
+    .sort((a, b) => NOMBRE_COLLATOR.compare(a.full_name ?? '', b.full_name ?? ''));
 
   const activeFilterCount =
     (teamFilter !== 'all' ? 1 : 0) + (planFilter !== 'all' ? 1 : 0) + (paymentFilter !== 'all' ? 1 : 0) +
@@ -2859,6 +2865,16 @@ export default function SchoolStudentsManagementPage() {
                         {showStudentAccessReport ? 'Ocultar' : 'Ver'} reporte de ingresos/salidas
                       </Button>
                       {showStudentAccessReport && <StudentReportPanel enrollmentId={s.enrollment_id} />}
+                    </section>
+                  )}
+
+                  {/* ── Sección: Servicios adicionales (cobro mensual aparte, p. ej. coreografía) ── */}
+                  {s.enrollment_id && schoolId && canManageCharges(schoolRole) && (
+                    <section>
+                      <h3 className="font-semibold text-sm text-muted-foreground uppercase tracking-wide mb-3 flex items-center gap-2">
+                        <Plus className="w-4 h-4 text-primary" /> Servicios adicionales
+                      </h3>
+                      <ServiciosAdicionalesCard enrollmentId={s.enrollment_id} schoolId={schoolId} />
                     </section>
                   )}
 

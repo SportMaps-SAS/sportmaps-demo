@@ -1001,7 +1001,7 @@ const ESTILO_NIVEL: Record<NivelAsistencia, string> = {
 /** Hoja con las marcas de un deportista en los últimos tres meses (solo lectura). */
 function DetalleDeportista({ resumen, sesiones, onCerrar }: {
   resumen: ResumenDeportista | null;
-  sesiones: { id: string; session_date: string; nombre?: string; records: { child_id?: string | null; user_id?: string | null; unregistered_athlete_id?: string | null; status: string }[] }[];
+  sesiones: { id: string; session_date: string; nombre?: string; records: { child_id?: string | null; user_id?: string | null; unregistered_athlete_id?: string | null; status: string; excuse_reason?: string | null }[] }[];
   onCerrar: () => void;
 }) {
   const marcas = useMemo(() => (resumen ? marcasDeDeportista(sesiones, resumen.id) : []), [resumen, sesiones]);
@@ -1037,7 +1037,7 @@ function DetalleDeportista({ resumen, sesiones, onCerrar }: {
                 <li key={m.sesionId} className="flex items-center gap-3 px-3 py-2" data-testid="marca-deportista">
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{capitalizar(m.fecha === hoy ? 'hoy' : fechaHumana(m.fecha))}</span>
-                    <span className="block truncate text-xs text-muted-foreground">{m.nombre}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{m.nombre}{m.motivo ? ` · ${m.motivo}` : ''}</span>
                   </span>
                   {m.estado && (
                     <span className={cn('shrink-0 rounded-full px-3 py-1 text-xs font-semibold', ESTILO[m.estado].pill)}>{ETIQUETA[m.estado]}</span>

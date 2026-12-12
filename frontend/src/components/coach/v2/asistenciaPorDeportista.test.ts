@@ -64,3 +64,14 @@ describe('marcasDeDeportista', () => {
     expect(m[0].estado).toBeNull();
   });
 });
+
+describe('motivo de la excusa en las marcas', () => {
+  it('muestra la etiqueta solo si fue excusa y el motivo es válido', () => {
+    const s = [
+      { id: 'x1', session_date: '2026-12-03', nombre: 'Sub 12', records: [{ child_id: 'a', status: 'excused', excuse_reason: 'enfermedad' }] },
+      { id: 'x2', session_date: '2026-12-02', nombre: 'Sub 12', records: [{ child_id: 'a', status: 'excused' }] },
+      { id: 'x3', session_date: '2026-12-01', nombre: 'Sub 12', records: [{ child_id: 'a', status: 'present', excuse_reason: 'viaje' }] },
+    ];
+    expect(marcasDeDeportista(s, 'a').map((m) => m.motivo)).toEqual(['Enfermedad', null, null]);
+  });
+});
