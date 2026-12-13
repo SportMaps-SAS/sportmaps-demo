@@ -34,6 +34,7 @@ import { runPagosPorValidar, pagosPorValidarActivo, type Tramo as TramoPagosPorV
 import { runResumenCuentas, resumenCuentasActivo } from './resumen-cuentas.job';
 import { runReleerLecturas, releerLecturasActivo } from './releer-lecturas-fallidas.job';
 import { runCentinelaNegocio, centinelaNegocioActivo } from './centinela-negocio.job';
+import { runSilencioMarcaciones, silencioMarcacionesActivo } from './silencio-marcaciones.job';
 import { runSolicitudesUnionAvisos, solicitudesUnionAvisosActivo } from './solicitudes-union-avisos.job';
 import { runAcuerdosRecordatorios, correrMantenimientoAcuerdos } from './acuerdos-de-pago-recordatorios.job';
 import { runBienvenidaEscuelas } from './bienvenida-escuelas.job';
@@ -812,6 +813,23 @@ export function initMaintenanceJobs() {
         } catch (err: any) {
             Sentry.captureException(err);
             console.error('[CRON] Error en el centinela de negocio:', err?.message || err);
+        }
+    }, { timezone: 'America/Bogota' });
+
+    // ────────────────────────────────────────────────────────────────────────
+    // Silencio de marcaciones: cada 30 min (06:00–21:30 COT) revisa si los lectores de una escuela siguen
+    // dando latido pero ya no llegan marcaciones en una franja en la que suele haberlas (mismo día de la
+    // semana, 4 semanas atrás). Avisa al equipo SportMaps por correo. Nació del apagón de Dreamers del
+    // 2-11 dic 2026 (403 por cambio de IP; el latido iba por otro canal). Solo lectura. Solo producción;
+    // kill-switch DISABLE_SILENCIO_MARCACIONES=true. Idempotente entre los 3 BFF (reserva en email_sends).
+    // ────────────────────────────────────────────────────────────────────────
+    cron.schedule('*/30 6-21 * * *', async () => {
+        if (!silencioMarcacionesActivo()) return;
+        try {
+            await runSilencioMarcaciones();
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en el silencio de marcaciones:', err?.message || err);
         }
     }, { timezone: 'America/Bogota' });
 

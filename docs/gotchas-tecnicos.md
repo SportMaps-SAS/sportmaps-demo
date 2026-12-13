@@ -752,3 +752,17 @@ solo corría en `awaiting_approval → paid`, y `payment_audit_logs.changed_by` 
 - **`icacls` con nombres de grupo falla en Windows en español** («Administrators» no existe, es «Administradores»): usar SID
   (`*S-1-5-18` SYSTEM, `*S-1-5-32-544` Administradores).
 
+### Alarma «latido sano pero sin marcaciones» (2026-12-13)
+
+`bff/src/jobs/silencio-marcaciones.job.ts` (cron cada 30 min, 06:00–21:30 COT, solo lectura, solo producción; kill-switch
+`DISABLE_SILENCIO_MARCACIONES=true`; `SILENCIO_MARCACIONES_FUERA_DE_PROD=true` para probarla). Avisa por **correo al equipo
+SportMaps** (`correosDeSoporte()`), no a la dueña de la escuela. Dispara si: (1) la escuela tiene un lector activo con latido
+de ≤ 15 min (si todos están caídos ya avisan `alert_offline_access_devices` y `bridge-heartbeat-check`), (2) no hay ninguna
+fila en `access_events` en las últimas 3 h y (3) en esa misma franja, el mismo día de la semana, las 4 semanas anteriores
+promediaron ≥ 5 marcaciones con ≥ 2 semanas con actividad (la noche, el domingo muerto o una sede nueva no disparan). Un correo
+por escuela y por bloque de 6 h mientras dure (reserva en `email_sends`, idempotente entre los 3 BFF).
+
+**Límite conocido:** depende de la base histórica. Con los datos de dic-2026, el apagón de Dreamers (3→11-dic) habría saltado
+el **domingo 6-dic** (base 27–39 marcaciones por franja contra 0), pero no entre semana (martes/jueves promediaban < 5).
+Para Dreamers mejorará solo al acumular semanas con tráfico. Subir la sensibilidad (`ESPERADO_MIN` 5 → 3) multiplica las
+falsas alarmas: con un promedio de 3, el 5 % de las franjas normales tiene cero marcaciones.
