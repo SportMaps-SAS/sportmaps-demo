@@ -6,6 +6,7 @@ import path from 'path';
 import { checkInPresenceFromEvent } from './attendance';
 import { accessEventDecisionFields, notifyOwnerDayNotAllowedOnce, resolveEntryDayWarning } from '../utils/planDayRules';
 import { FILTRO_SOLO_MENSUALIDAD } from '../services/payment-accounts';
+import { apiKeyMatches } from '../utils/bridgeApiKey';
 
 const router = Router();
 
@@ -59,27 +60,67 @@ function clientIp(req: Request): string {
 // TODOS los devices existentes están en 'off' por default de la migración,
 // así que este cambio no altera nada hasta que alguien active warn/enforce
 // por escuela. Ver docs/specs/adms-ip-allowlist-per-device.md.
+// ── Llave del bridge (INF-16, 2026-12) ──────────────────────────────────────
+// Un bridge local (Dreamers, GYM RM) que reenvía por HTTP lo que leyó por SDK
+// NO es el lector: es un proceso nuestro, desatendido, que sí puede llevar un
+// secreto. Si manda `X-Bridge-Api-Key` válida (la misma BRIDGE_API_KEY del canal
+// /bridge/* y del WebSocket) y el lector declara `has_local_bridge`, se acepta
+// SIN mirar la IP: el filtro de IP deja de ser la única barrera, y un cambio de
+// IP pública de la sede (pasó el 2026-12-02: 9 días de marcaciones perdidas, 403
+// con cuerpo vacío) ya no tumba la ingesta.
+//   · Sin llave, o con llave inválida → se aplica la IP exactamente como antes.
+//   · Lector sin `has_local_bridge` → la llave no sirve (acota qué lectores
+//     puede suplantar quien robe la llave; un F22 que empuja ADMS directo sigue
+//     dependiendo de la IP).
+export type DecisionIclock =
+  | { permitir: true; via: 'llave_bridge' | 'ip_dispositivo' | 'ip_global' | 'sin_filtro' | 'ip_dispositivo_aviso'; aviso?: string }
+  | { permitir: false; via: 'ip_dispositivo' | 'ip_global'; motivo: string };
+
+export function decidirAccesoIclock(p: {
+  device: Pick<DeviceInfo, 'ipAddress' | 'ipCheckMode' | 'hasLocalBridge'> | null;
+  ip: string;
+  llaveValida: boolean;
+  ipAllowlistGlobal: string[];
+}): DecisionIclock {
+  const { device, ip, llaveValida, ipAllowlistGlobal } = p;
+
+  if (llaveValida && device?.hasLocalBridge) return { permitir: true, via: 'llave_bridge' };
+
+  if (device && device.ipCheckMode !== 'off' && device.ipAddress) {
+    if (ip === device.ipAddress) return { permitir: true, via: 'ip_dispositivo' };
+    const motivo = `IP no coincide (modo:${device.ipCheckMode}): recibido ${ip}, esperado ${device.ipAddress}`;
+    // 'warn': sigue de largo, no bloquea.
+    return device.ipCheckMode === 'enforce'
+      ? { permitir: false, via: 'ip_dispositivo', motivo }
+      : { permitir: true, via: 'ip_dispositivo_aviso', aviso: motivo };
+  }
+
+  if (ipAllowlistGlobal.length) {
+    return ipAllowlistGlobal.includes(ip)
+      ? { permitir: true, via: 'ip_global' }
+      : { permitir: false, via: 'ip_global', motivo: `IP no autorizada en /iclock: ${ip}` };
+  }
+  return { permitir: true, via: 'sin_filtro' };
+}
+
 router.use('/iclock', async (req, res, next) => {
   const sn = (req.query.SN || req.query.sn) as string;
   const ip = clientIp(req);
   const device = sn ? await getDeviceBySerial(sn) : null;
 
-  if (device && device.ipCheckMode !== 'off' && device.ipAddress) {
-    const matches = ip === device.ipAddress;
-    if (!matches) {
-      console.warn(`[ADMS] IP no coincide (SN:${sn}, modo:${device.ipCheckMode}): recibido ${ip}, esperado ${device.ipAddress}`);
-      logDevice('ip_mismatch', { expected: device.ipAddress, received: ip, mode: device.ipCheckMode }, sn, device.schoolId);
-      if (device.ipCheckMode === 'enforce') {
-        return res.type('text/plain').status(403).send('');
-      }
-      // 'warn': sigue de largo, no bloquea.
-    }
-  } else if (IP_ALLOWLIST.length) {
-    if (!IP_ALLOWLIST.includes(ip)) {
-      console.warn(`[ADMS] IP no autorizada en /iclock (SN:${sn || '?'}): ${ip}`);
-      return res.type('text/plain').status(403).send('');
+  const tieneLlave = !!req.header('x-bridge-api-key');
+  const llaveValida = tieneLlave && apiKeyMatches(req.header('x-bridge-api-key'));
+  const decision = decidirAccesoIclock({ device, ip, llaveValida, ipAllowlistGlobal: IP_ALLOWLIST });
+
+  if (decision.permitir === false || decision.via === 'ip_dispositivo_aviso') {
+    const detalle = decision.permitir === false ? decision.motivo : decision.aviso;
+    // Una llave presente pero inválida se ve en el log: es un bridge desconfigurado (o alguien probando).
+    console.warn(`[ADMS] ${detalle} (SN:${sn || '?'})${tieneLlave && !llaveValida ? ' [llave del bridge INVALIDA]' : ''}`);
+    if (device && device.ipCheckMode !== 'off' && device.ipAddress) {
+      logDevice('ip_mismatch', { expected: device.ipAddress, received: ip, mode: device.ipCheckMode, llave_invalida: tieneLlave && !llaveValida }, sn, device.schoolId);
     }
   }
+  if (decision.permitir === false) return res.type('text/plain').status(403).send('');
 
   if (req.method === 'GET') return next();
   express.text({ type: '*/*' })(req, res, next);

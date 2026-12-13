@@ -734,3 +734,21 @@ solo corría en `awaiting_approval → paid`, y `payment_audit_logs.changed_by` 
   última de un lote lleno se saltaban para siempre.
 - **«Este pago ya estaba registrado» solo con la MISMA referencia (o la misma imagen).** Por monto y fecha puede ser el
   adelanto del mes siguiente: va a la bandeja como acción, nunca cerrado como informativo.
+
+### Dreamers: marcaciones perdidas 3→11-dic-2026 y trampas de la herramienta de bloqueo (2026-12-11)
+
+- **Un latido sano NO prueba que lleguen marcaciones.** El bridge manda el latido por WebSocket (autenticado por llave) pero
+  las marcaciones por HTTP `/iclock/cdata`, que pasa por el filtro de IP. Dreamers tenía `ip_check_mode='off'` con IPs
+  *privadas* (192.168.1.x) en `ip_address`, así que caía al filtro global `ACCESS_DEVICE_IP_ALLOWLIST`; al cambiar la IP pública
+  de la sede, todo `/iclock/*` dio **403 con cuerpo vacío** y nada avisó durante 9 días. Arreglo: `ip_address` = IP pública +
+  `ip_check_mode='enforce'` (la caché del dispositivo tarda hasta 5 min). Frágil si el proveedor vuelve a cambiar la IP:
+  la solución de fondo es `INF-16` (ingesta autenticada por llave) y una alarma de «latido sin marcaciones».
+- Esas marcaciones se dieron **por perdidas** (decisión del usuario): el servidor descarta ATTLOG de más de 3 h
+  (`ADMS_BACKLOG_SKIP_HOURS`) y el bridge viejo de la PC (archivo del 6-oct, sin `BRIDGE_VERSION`) salta lotes de >20 eventos.
+- **PowerShell no distingue mayúsculas en variables:** `$json` pisó al parámetro `-Json` (switch) y `$indice` a `$Indice`.
+  No reutilizar un nombre que difiera de un parámetro solo en mayúsculas.
+- **PowerShell 5.1 devuelve un arreglo JSON como UN solo objeto** (`$raw | ConvertFrom-Json`): aplanar con
+  `$obj | ForEach-Object { $_ }` antes de leer/editar registros; con 0 elementos no se nota y con 1 revienta.
+- **`icacls` con nombres de grupo falla en Windows en español** («Administrators» no existe, es «Administradores»): usar SID
+  (`*S-1-5-18` SYSTEM, `*S-1-5-32-544` Administradores).
+

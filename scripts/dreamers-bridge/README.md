@@ -186,3 +186,64 @@ Unregister-ScheduledTask -TaskName "SportMaps-DreamersBridge" -Confirm:$false
   allowlist de IP.
 - Detección de reloj del lector desajustado (comparar `get_time()` del equipo con el de la PC y avisar).
 - El bloqueo por mora está sin probar con una huella real en el MB360 — ver sección de arriba.
+
+## Entorno de la PC de Dreamers (qué hay y qué necesita cada pieza)
+
+**No dar por sabido qué Python tiene la PC: verificarlo.** Corre como administrador, sin parar el bridge y sin cambiar nada:
+
+    powershell -ExecutionPolicy Bypass -File C:\SportMaps\dreamers_bridge\verificar_entorno_dreamers.ps1
+
+Imprime qué `python.exe` está corriendo hoy el bridge (y si es de 32 o 64 bits), los paquetes (`pyzk`, `requests`,
+`websockets`, `tzdata`), la tarea programada y su cuenta, la versión de `dreamers_bridge.py` desplegada, si la llave
+`SPORTMAPS_BRIDGE_API_KEY` está definida a nivel de equipo (sin mostrarla) y si están los requisitos del bloqueo.
+
+Lo único que se sabía hasta ahora (2026-10-23, `py -0p`): **un solo Python, 3.14 de 64 bits, instalado por usuario en
+`C:\Users\dream\AppData\Local\Programs\Python\Python314\`.** Ojo: la tarea programada corre como **SYSTEM** y toma
+`python` del PATH del *equipo* (`run_supervised.ps1`); un Python por usuario solo sirve a SYSTEM si ese PATH lo incluye.
+
+| Pieza | Necesita | Notas |
+|---|---|---|
+| `dreamers_bridge.py` (tarea `SportMaps-DreamersBridge`) | Python 64 bits del PATH del equipo + `pyzk`, `requests`, `websockets`, `tzdata` + `SPORTMAPS_BRIDGE_API_KEY` a nivel de equipo | Corre como SYSTEM al arrancar la PC |
+| `bloqueo_lector_sdk.ps1` (bloquear/restaurar) | **PowerShell de 32 bits** (`SysWOW64`) + `zkemkeeper.dll` registrada como COM (`regsvr32`, ProgID `zkemkeeper.ZKEM.1`) + DPAPI | **No necesita un Python de 32 bits**: el bridge (64 bits) lo invocará como proceso aparte y leerá su salida JSON |
+| `sincronizar_usuarios_lector.py` | Python + `pyzk` + `requests` | Solo lectura en los lectores; envía solo con `--enviar` |
+
+**Una sola conexión por lector:** el MB360 atiende una sesión SDK a la vez. El bridge cede el equipo a cada comando, pero
+ZKAccess (o cualquier programa de ZKTeco abierto en esa PC) compite con él: tenerlo cerrado cuando se bloquea.
+
+## Bloqueo físico por «borrar y restaurar» — `bloqueo_lector_sdk.ps1`
+
+Herramienta de producción del bloqueo (la técnica probada el 2026-10-31). **Ejecutar como administrador**, con el PowerShell
+de 32 bits. Acciones separadas, ensayo por defecto y una línea JSON con `-Json` (para que el bridge la lea):
+
+    C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File .\bloqueo_lector_sdk.ps1 -Accion estado -Pin 4
+    ... -Accion bloquear  -Pin 4              # ensayo: no toca nada
+    ... -Accion bloquear  -Pin 4 -Confirmar   # respalda (cifrado) + borra del lector de ENTRADA
+    ... -Accion restaurar -Pin 4 -Confirmar   # escribe de vuelta y verifica
+    ... -Accion bloqueados                     # quién está bloqueado ahora
+
+Reglas que no se saltan (salida 2): solo el lector de **entrada**, solo privilegio **0** (nunca administradores), solo si hay
+credenciales que respaldar; el respaldo cifrado se **relee y compara antes de borrar**; no se bloquea dos veces ni se restaura
+encima de un usuario que ya existe. Respaldos **solo en esta PC** (`C:\SportMaps\respaldos_acceso`, DPAPI de equipo, carpeta
+restringida a SYSTEM y Administradores); el índice `bloqueados.json` no lleva biometría ni nombres.
+
+## Llave del bridge en las marcaciones (INF-16) — `dreamers-ws-2026-12-11.1`
+
+Desde esta versión el bridge manda `X-Bridge-Api-Key` (la misma `SPORTMAPS_BRIDGE_API_KEY` del WebSocket) en `POST /iclock/cdata`
+y en el latido `GET /iclock/getrequest`. El backend la acepta **sin mirar la IP pública de la sede** si el lector tiene
+`has_local_bridge`. Antes, un cambio de IP del proveedor de internet daba 403 a todo (2026-12-02: 9 días de marcaciones perdidas).
+Si el backend responde 403 a las marcaciones, el log del bridge lo dice (`ALERTA: el backend respondio 403…`).
+
+Orden de despliegue (el bridge nuevo es inofensivo contra un BFF viejo: solo envía un header que se ignora):
+1. Desplegar el BFF (Render) con `bff/src/routes/access-adms.ts` y `bff/src/utils/bridgeApiKey.ts`.
+2. Copiar `dreamers_bridge.py` a `C:\SportMaps\dreamers_bridge\` y reiniciar la tarea (como administrador):
+
+       Stop-ScheduledTask -TaskName SportMaps-DreamersBridge; Start-Sleep 5; Start-ScheduledTask -TaskName SportMaps-DreamersBridge
+
+3. Comprobar con `verificar_entorno_dreamers.ps1` que la versión desplegada es `dreamers-ws-2026-12-11.1`.
+4. Prueba de que la llave (y no la IP) es lo que deja pasar: con `ip_check_mode='off'` en los lectores (cae al filtro global de IP),
+   una petición **con** llave responde 200 y **sin** llave responde 403.
+
+El archivo que reemplaza es el del commit `16edd9d5` (8-oct) que corría hoy; la versión nueva incluye además lo del `2e183cbb` (23-oct):
+patch de privilegio de `disable_user`/`enable_user`, no deshabilita administradores y la versión viaja en `auth`/latido/ack. Nada de eso
+se usa hoy (el auto-bloqueo está apagado y el bloqueo real va por `bloqueo_lector_sdk.ps1`).
+

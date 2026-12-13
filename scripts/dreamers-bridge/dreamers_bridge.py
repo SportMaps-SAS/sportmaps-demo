@@ -169,7 +169,7 @@ COMMAND_TYPES = "open_door,set_group,disable_user,enable_user"
 # Version de este bridge: viaja en el auth y el heartbeat del WebSocket y en cada ack de
 # comando, para que la base sepa QUE codigo corrio (2026-10-23: no habia forma de saber
 # si el PC de Dreamers tenia la version con comandos o una de una sola via).
-BRIDGE_VERSION = "dreamers-ws-2026-10-23.1"
+BRIDGE_VERSION = "dreamers-ws-2026-12-11.1"
 
 DOOR_PULSE_DECISECONDS = int(os.environ.get("SPORTMAPS_BRIDGE_PULSE_DECISECONDS", "2"))
 DEVICE_BY_SERIAL = {d["serial_number"]: d for d in DEVICES}
@@ -420,10 +420,15 @@ def push_attlog(serial_number, lines):
     stamp = int(time.time())
     url = f"{BACKEND_BASE_URL}/iclock/cdata"
     params = {"SN": serial_number, "table": "ATTLOG", "Stamp": stamp}
-    headers = {"Content-Type": "text/plain"}
+    # La llave del bridge (INF-16) hace que el backend acepte esta peticion sin mirar la IP publica de la
+    # sede: sin ella, un cambio de IP del proveedor de internet tumba TODA la ingesta con 403 (2026-12-02).
+    headers = {"Content-Type": "text/plain", "X-Bridge-Api-Key": BRIDGE_API_KEY}
     try:
         resp = requests.post(url, params=params, data=body.encode("utf-8"), headers=headers, timeout=15)
         log(f"[{serial_number}] POST -> status {resp.status_code} | body: {resp.text[:200]}")
+        if resp.status_code == 403:
+            log(f"[{serial_number}] ALERTA: el backend respondio 403 a las marcaciones. Revisar que SPORTMAPS_BRIDGE_API_KEY "
+                f"coincida con BRIDGE_API_KEY en Render y que el lector tenga has_local_bridge activo.")
         return resp.status_code == 200
     except requests.RequestException as e:
         log(f"[{serial_number}] ERROR enviando al backend: {e}")
@@ -434,7 +439,7 @@ def send_heartbeat(serial_number):
     """Avisa al backend que el dispositivo esta vivo (getrequest = heartbeat/poll)."""
     url = f"{BACKEND_BASE_URL}/iclock/getrequest"
     try:
-        resp = requests.get(url, params={"SN": serial_number}, timeout=10)
+        resp = requests.get(url, params={"SN": serial_number}, headers={"X-Bridge-Api-Key": BRIDGE_API_KEY}, timeout=10)
         log(f"[{serial_number}] heartbeat -> {resp.status_code}")
     except requests.RequestException as e:
         log(f"[{serial_number}] ERROR en heartbeat: {e}")

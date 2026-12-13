@@ -148,7 +148,22 @@ borde de Cloudflare, que rota por request. El 22-sep eso devolvió 403 a los 4 t
 (local/dev). Las dos ramas del middleware —`ip_check_mode` por dispositivo y el fallback global—
 comparan contra ese valor. Detalle: `docs/gotchas-tecnicos.md` (Control de acceso) y `SEG-28`.
 
-Pendiente de fondo (`INF-16`): el allowlist por IP sigue siendo la única barrera de la asistencia que entra
-por `/iclock`, y las sedes tienen IP pública dinámica (GYM RM cambió dos veces). Los bridges ya tienen
-`BRIDGE_API_KEY` y WS autenticado — un endpoint de ingesta con esa llave dejaría el allowlist solo para
-los equipos que hablan ADMS nativo.
+### Llave del bridge (`INF-16`, construido 2026-12-11)
+
+El allowlist por IP era la única barrera de la asistencia que entra por `/iclock`, y las sedes tienen IP pública
+dinámica: GYM RM cambió dos veces y el **2026-12-02 cambió la de Dreamers** — 403 con cuerpo vacío a todo `/iclock/*`
+(marcaciones **y** latido HTTP), el WebSocket siguió «sano» y se perdieron 9 días de marcaciones sin aviso.
+
+Decisión: en vez del endpoint nuevo `POST /bridge/attlog` que proponía el roadmap, el **mismo `/iclock/*`** acepta
+`X-Bridge-Api-Key` (la `BRIDGE_API_KEY` de `/bridge/*` y del WebSocket). Es un cambio chico y **retrocompatible**: el
+bridge viejo, que no manda la llave, sigue pasando por la IP como siempre.
+
+Regla (`decidirAccesoIclock()` en `access-adms.ts`, probada en `access-adms.llave-bridge.test.ts`):
+1. Llave válida **y** el lector tiene `has_local_bridge` → se acepta **sin mirar la IP** (ni el modo por dispositivo ni el global).
+2. Llave ausente, inválida, o lector sin `has_local_bridge` → se aplica la IP exactamente como antes. Una llave
+   inválida no agrega un rechazo propio, pero queda en el log (`[llave del bridge INVALIDA]`).
+3. `has_local_bridge` acota el daño de una llave robada: no sirve para suplantar a un F22 que empuja ADMS directo.
+
+Los bridges (`dreamers_bridge.py` ≥ `dreamers-ws-2026-12-11.1`) mandan la llave en `POST /iclock/cdata` y en el latido
+`GET /iclock/getrequest`, y avisan en su log si reciben 403. La llave sigue siendo global compartida (riesgo aceptado,
+ver `bridge.routes.ts`). Para equipos que hablan ADMS nativo (sin bridge) el allowlist por IP sigue siendo la barrera.
