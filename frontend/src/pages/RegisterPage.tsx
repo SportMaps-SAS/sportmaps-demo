@@ -27,6 +27,7 @@ import { usePublicTenant } from '@/hooks/usePublicTenant';
 import { getUserFriendlyError } from '@/lib/error-translator';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem } from '@/components/ui/command';
 import { useSportsCatalog } from '@/hooks/useSportsCatalog';
+import { SCHOOL_TYPE_OPTIONS, isSchoolTypeValue } from '@/lib/schoolTypes';
 import { GoogleSignInButton, AuthDivider } from '@/components/auth/GoogleSignInButton';
 
 // Roles que representan instituciones/negocios (no personas físicas)
@@ -73,6 +74,9 @@ const registerSchema = z.object({
   // pasaba la validación: la escuela elegía su deporte y el formulario se
   // negaba a enviarse, sin que el error apuntara a nada visible.
   sportId: z.union([z.string(), z.number()]).optional(),
+  // Tipo de organización de la escuela (escuela | club | academy | gimnasio).
+  // Antes no se preguntaba y toda escuela por correo nacía 'academy'.
+  schoolType: z.string().optional(),
   // Consentimiento para avisos por WhatsApp (opcional; solo dueños de negocio).
   whatsappConsent: z.boolean().optional(),
   acceptTerms: z.boolean().refine(val => val === true, {
@@ -125,6 +129,9 @@ const registerSchema = z.object({
 }, {
   message: 'El deporte es requerido para academias',
   path: ['sportId'],
+}).refine((data) => data.role !== 'school' || isSchoolTypeValue(data.schoolType), {
+  message: 'Elige el tipo de organización',
+  path: ['schoolType'],
 });
 
 type RegisterFormData = z.infer<typeof registerSchema>;
@@ -208,6 +215,7 @@ export default function RegisterPage() {
     setValue,
     watch,
     control,
+    clearErrors,
     formState: { errors },
   } = useForm<RegisterFormData>({
     resolver: zodResolver(registerSchema),
@@ -363,6 +371,11 @@ export default function RegisterPage() {
         // Lo materializa handle_new_user (ver reporte: hoy su lista blanca de
         // roles NO incluye facility_manager y la escuela se crea sin school_type).
         metadata.school_type = 'venue';
+      }
+
+      if (data.role === 'school') {
+        // fn_schools_type_from_signup lo copia a la escuela (20261213102103).
+        metadata.school_type = data.schoolType;
       }
 
       if (data.role === 'school' && selectedSport) {
@@ -886,6 +899,40 @@ export default function RegisterPage() {
                       />
                     </div>
                     {errors.schoolName && <p className="text-[10px] text-red-500 font-medium px-1 mt-1">{errors.schoolName.message}</p>}
+                  </div>
+
+                  <div className="space-y-2">
+                    <label id="school-type-label" className="text-[10px] font-bold uppercase tracking-widest text-[#d4d8d0]">Tipo de organización</label>
+                    <Controller
+                      name="schoolType"
+                      control={control}
+                      render={({ field }) => (
+                        <div role="radiogroup" aria-labelledby="school-type-label" className="grid grid-cols-2 gap-2">
+                          {SCHOOL_TYPE_OPTIONS.map((opt) => {
+                            const activo = field.value === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={activo}
+                                onClick={() => { field.onChange(opt.value); clearErrors('schoolType'); }}
+                                className={cn(
+                                  "rounded-xl border px-3 py-3 text-sm font-medium transition-all",
+                                  activo
+                                    ? "border-[#248223] bg-[#248223]/20 text-[#f5f7f2]"
+                                    : "border-white/5 bg-[#0f2614] text-[#d4d8d0] hover:border-[#248223]/50",
+                                  errors.schoolType && !activo && "border-red-500/60"
+                                )}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    />
+                    {errors.schoolType && <p className="text-[10px] text-red-500 font-medium px-1 mt-1">{errors.schoolType.message}</p>}
                   </div>
 
                   <div className="space-y-2">
