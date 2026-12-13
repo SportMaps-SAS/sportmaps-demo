@@ -263,3 +263,21 @@ solo para saber si existe. Cada ciclo deja en `bridge_supervisor.log` una línea
   (21600), `..._ROSTER_SYNC_FIRST_DELAY_SECONDS` (180), `..._ROSTER_FINGERPRINTS=0` (no leer huellas; más rápido).
 - Mientras lee un lector (segundos), la captura en vivo de ese lector se pausa, igual que con cualquier comando.
 - `sincronizar_usuarios_lector.py` queda solo para pruebas manuales; ya no hace falta correrlo.
+
+## Bloqueo desde la plataforma: mecanismo `delete_restore` (`dreamers-ws-2026-12-13.2`)
+
+Los botones **Bloquear / Restaurar** de «Vencidos» (Control de acceso) dejan de mover bits y pasan a usar `bloqueo_lector_sdk.ps1`:
+
+    Vencidos → POST /api/v1/access/set-access-group → device_commands (block_user_sdk | restore_user_sdk, SOLO lector de entrada)
+            → WebSocket → bridge → bloqueo_lector_sdk.ps1 -Confirmar -Json → ack (executed | failed + motivo)
+
+- Se activa por escuela: `school_settings.access_block_mechanism = 'delete_restore'` (migración `20261213113034`). **Dreamers sigue en
+  `disable` hasta que se cambie a mano**, después de desplegar BFF y bridge y de probar con un usuario de prueba.
+- El script tiene que estar junto al bridge (`C:\SportMaps\dreamers_bridge\bloqueo_lector_sdk.ps1`; otra ruta con
+  `SPORTMAPS_BRIDGE_BLOCK_SCRIPT`). Usa PowerShell de 32 bits (`SPORTMAPS_BRIDGE_POWERSHELL32`) y tiene un tope de 150 s
+  (`SPORTMAPS_BRIDGE_BLOCK_TIMEOUT_SECONDS`).
+- Solo el lector con `"can_block": True` (entrada) acepta estas órdenes. Un tipo de orden desconocido ya NO abre la puerta: se rechaza.
+- Mientras corre, la captura en vivo de ese lector se pausa (la herramienta abre su propia conexión).
+- «Bloqueado» en Vencidos = la última orden **ejecutada** en el lector de entrada fue `block_user_sdk`.
+- El bloqueo automático por mora NO actúa con este mecanismo salvo `ACCESS_AUTO_BLOCK_DELETE_RESTORE=true` en Render, y antes hay que
+  extender el índice `uq_device_commands_bloqueo_job_pendiente` a los dos tipos nuevos.

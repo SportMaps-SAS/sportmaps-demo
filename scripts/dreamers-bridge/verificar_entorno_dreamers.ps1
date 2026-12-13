@@ -16,7 +16,7 @@
 param(
     [string]$Carpeta = 'C:\SportMaps\dreamers_bridge',
     [string]$BackupDir = 'C:\SportMaps\respaldos_acceso',
-    [string]$VersionEsperada = 'dreamers-ws-2026-12-13.1'
+    [string]$VersionEsperada = 'dreamers-ws-2026-12-13.2'
 )
 
 $ErrorActionPreference = 'Continue'

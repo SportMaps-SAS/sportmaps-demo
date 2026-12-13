@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { supabase } from '../config/supabase';
 import { requireAuth, requireRole, auditLog, AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { invalidateDeviceCache, invalidateMappingCache, reprocessPinEventsForHourBank, getHourBankSettings, computeHourBankBilledMinutes, formatHourBankMinutes } from './access-adms';
-import { getAccessBlockMechanism, buildBlockCommand, computeIsBlocked, athleteKey, BLOCK_COMMAND_TYPES } from '../utils/accessBlockMechanism';
+import { getAccessBlockMechanism, buildBlockCommand, computeIsBlocked, devicesForBlock, athleteKey, BLOCK_COMMAND_TYPES } from '../utils/accessBlockMechanism';
 import { confirmarSugeridas } from '../services/hour-bank-overage-auto.service';
 import { normalizarEscalones } from '../services/hour-bank-balance-notices.shared';
 import { HourBankExemptError, listarDiasDeEvento, crearDiaDeEvento, cancelarDiaDeEvento, devolverHorasDeVisita, descontarHorasManual, darHorasSinCobro } from '../services/hour-bank-exempt-days.service';
@@ -837,12 +837,15 @@ router.post('/set-access-group', requireAuth, requireRole('owner', 'admin', 'sch
     if (!pin || ![1, 2].includes(group)) {
       return res.status(400).json({ error: 'pin y group (1 o 2) son requeridos' });
     }
-    const { data: devices } = await supabase
+    const { data: allDevices } = await supabase
       .from('turnstile_devices').select('id, direction')
       .eq('school_id', schoolId).eq('is_active', true);
-    if (!devices?.length) return res.status(404).json({ error: 'Sin dispositivos activos' });
+    if (!allDevices?.length) return res.status(404).json({ error: 'Sin dispositivos activos' });
 
     const mechanism = await getAccessBlockMechanism(schoolId);
+    // 'delete_restore' solo actúa sobre el lector de entrada; los demás mecanismos, sobre todos.
+    const devices = devicesForBlock(mechanism, allDevices as any[]);
+    if (!devices.length) return res.status(404).json({ error: 'Sin lector de entrada activo para bloquear' });
     const { command_type, metadata } = buildBlockCommand(mechanism, pin, group === 2 ? 'block' : 'unblock');
 
     const commands = devices.map((d: any) => ({
@@ -926,10 +929,10 @@ router.get('/overdue', requireAuth, requireRole('owner', 'admin', 'school_admin'
 
     const { data: activeDevices } = await supabase
       .from('turnstile_devices')
-      .select('id')
+      .select('id, direction')
       .eq('school_id', schoolId)
       .eq('is_active', true);
-    const activeDeviceIds = (activeDevices || []).map((d: any) => d.id as string);
+    const activeDeviceIds = devicesForBlock(mechanism, (activeDevices || []) as any[]).map((d: any) => d.id as string);
 
     const { data: lastCmds } = await supabase
       .from('device_commands')

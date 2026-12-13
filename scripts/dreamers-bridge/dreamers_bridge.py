@@ -119,6 +119,7 @@ import asyncio
 import contextlib
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -144,6 +145,7 @@ DEVICES = [
         "ip": "192.168.1.201",
         "port": 4370,
         "serial_number": "CEZU222860004",
+        "can_block": True,  # el bloqueo «borrar y restaurar» SOLO se permite en el lector de ENTRADA
     },
     {
         "name": "LECTOR SALIDA",
@@ -164,12 +166,12 @@ BRIDGE_API_KEY = os.environ.get("SPORTMAPS_BRIDGE_API_KEY", "CAMBIAR_ESTA_LLAVE"
 # Tipos de comando que este bridge pide por WS -- a diferencia de GYM RM
 # (solo open_door: su F22ID procesa set_group nativo por ADMS), Dreamers
 # necesita que TODO le llegue por acá, nada le llega nativo nunca.
-COMMAND_TYPES = "open_door,set_group,disable_user,enable_user"
+COMMAND_TYPES = "open_door,set_group,disable_user,enable_user,block_user_sdk,restore_user_sdk"
 
 # Version de este bridge: viaja en el auth y el heartbeat del WebSocket y en cada ack de
 # comando, para que la base sepa QUE codigo corrio (2026-10-23: no habia forma de saber
 # si el PC de Dreamers tenia la version con comandos o una de una sola via).
-BRIDGE_VERSION = "dreamers-ws-2026-12-13.1"
+BRIDGE_VERSION = "dreamers-ws-2026-12-13.2"
 
 DOOR_PULSE_DECISECONDS = int(os.environ.get("SPORTMAPS_BRIDGE_PULSE_DECISECONDS", "2"))
 DEVICE_BY_SERIAL = {d["serial_number"]: d for d in DEVICES}
@@ -588,6 +590,81 @@ def set_enabled_physically(device, pin, enabled):
                     pass
 
 
+# ------------------------------------------------------------------
+# Bloqueo «borrar y restaurar» (block_user_sdk / restore_user_sdk)
+# ------------------------------------------------------------------
+# Ejecuta bloqueo_lector_sdk.ps1 (SDK zkemkeeper, 32 bits) con -Confirmar -Json. La herramienta es la que
+# respalda cifrado en esta PC, borra del lector de ENTRADA, verifica y se niega con administradores. Este
+# codigo solo la lanza, la espera y traduce su respuesta a un ack. Mientras corre, la captura en vivo de ese
+# lector se hace a un lado (device_access): la herramienta abre su PROPIA conexion al lector.
+BLOCK_SCRIPT = os.environ.get(
+    "SPORTMAPS_BRIDGE_BLOCK_SCRIPT",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "bloqueo_lector_sdk.ps1"),
+)
+POWERSHELL_32BITS = os.environ.get(
+    "SPORTMAPS_BRIDGE_POWERSHELL32",
+    r"C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe",
+)
+BLOCK_TOOL_TIMEOUT_SECONDS = int(os.environ.get("SPORTMAPS_BRIDGE_BLOCK_TIMEOUT_SECONDS", "150"))
+BLOCK_ACTION_BY_COMMAND = {"block_user_sdk": "bloquear", "restore_user_sdk": "restaurar"}
+
+
+def parse_block_tool_output(stdout):
+    """Ultima linea JSON de la salida de la herramienta, o None si no hay ninguna."""
+    for line in reversed((stdout or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                continue
+    return None
+
+
+def run_block_tool(device, pin, command_type):
+    """Bloquea o restaura UN PIN en el lector. Lanza Exception con el motivo si no quedo hecho."""
+    action = BLOCK_ACTION_BY_COMMAND[command_type]
+    if not device.get("can_block"):
+        raise Exception(f"{device['name']} no es un lector de entrada: el bloqueo borrar/restaurar solo se permite en la entrada.")
+    pin_text = str(pin).strip()
+    if not pin_text.isdigit() or len(pin_text) > 8:
+        raise Exception(f"PIN invalido para {command_type}: {pin!r}")
+    if not os.path.isfile(BLOCK_SCRIPT):
+        raise Exception(f"Falta la herramienta de bloqueo en esta PC: {BLOCK_SCRIPT}")
+    if not os.path.isfile(POWERSHELL_32BITS):
+        raise Exception(f"Falta PowerShell de 32 bits: {POWERSHELL_32BITS}")
+
+    argv = [
+        POWERSHELL_32BITS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", BLOCK_SCRIPT,
+        "-Accion", action, "-Pin", pin_text,
+        "-Ip", device["ip"], "-Port", str(device["port"]), "-SerialPermitido", device["serial_number"],
+        "-Confirmar", "-Json",
+    ]
+    log(f"[{device['name']}] {action} PIN {pin_text}: ejecutando la herramienta de bloqueo...")
+    with device_access(device["serial_number"]):
+        try:
+            proc = subprocess.run(
+                argv, capture_output=True, text=True, errors="replace",
+                timeout=BLOCK_TOOL_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired:
+            raise Exception(
+                f"La herramienta de bloqueo no termino en {BLOCK_TOOL_TIMEOUT_SECONDS}s. "
+                f"Revisar el estado con -Accion estado -Pin {pin_text} antes de reintentar."
+            )
+
+    data = parse_block_tool_output(proc.stdout)
+    if data is None:
+        detalle = (proc.stderr or proc.stdout or "").strip()[:300] or "sin salida"
+        raise Exception(f"La herramienta de bloqueo no devolvio un resultado legible (codigo {proc.returncode}): {detalle}")
+    estado = str(data.get("estado", "")).strip()
+    detalle = str(data.get("detalle", "")).strip()
+    log(f"[{device['name']}] {action} PIN {pin_text}: estado={estado} ok={data.get('ok')} codigo={proc.returncode} {detalle}")
+    # `ensayo` jamas deberia verse (siempre se pasa -Confirmar): si pasa, NO se hizo nada y no es exito.
+    if proc.returncode != 0 or not data.get("ok") or estado == "ensayo":
+        raise Exception(f"{estado or 'error'}: {detalle or 'sin detalle'}")
+
+
 def process_command(cmd):
     """cmd esperado: {"id": uuid, "device_serial": str, "command_type": str, "metadata": {...}}"""
     cmd_id = cmd.get("id")
@@ -615,8 +692,17 @@ def process_command(cmd):
             if pin is None:
                 raise Exception(f"metadata incompleta para {command_type}: {metadata}")
             set_enabled_physically(device, pin, enabled=(command_type == "enable_user"))
-        else:
+        elif command_type in BLOCK_ACTION_BY_COMMAND:
+            metadata = cmd.get("metadata") or {}
+            pin = metadata.get("pin")
+            if pin is None:
+                raise Exception(f"metadata incompleta para {command_type}: {metadata}")
+            run_block_tool(device, pin, command_type)
+        elif command_type == "open_door":
             open_door_physically(device)
+        else:
+            # Antes cualquier tipo desconocido ABRIA la puerta; ahora se rechaza.
+            raise Exception(f"Tipo de orden no soportado por este bridge: {command_type}")
         ack_door_command(cmd_id, success=True)
     except Exception as e:
         error_msg = f"{type(e).__name__}: {e}"
