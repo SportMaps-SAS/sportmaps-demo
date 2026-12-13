@@ -175,117 +175,121 @@ Y si la escuela comparte las evaluaciones, la calificación de tu hijo aparece e
 junto con lo que el profe mide en los entrenos. Cada familia ve solo la de su hijo.
 
 45
-00:04:03,276 --> 00:04:09,418
-En Pagos ves cuánto debes en total. Cada cobro viene ya marcado: si los quieres pagar todos,
+00:04:03,272 --> 00:04:11,048
+En Pagos ves cuánto debes en total. Si tienes varios hijos, paga primero todo lo de un hijo y después todo lo del otro.
 
 46
-00:04:09,418 --> 00:04:11,354
-no tienes que tocar nada más.
-
-47
-00:04:11,354 --> 00:04:18,031
+00:04:11,048 --> 00:04:17,720
 Cada cobro dice el concepto, de qué hijo es, desde cuándo está vencido, y si incluye recargo por mora.
 
-48
-00:04:18,031 --> 00:04:25,566
-Para dejar uno por fuera, desmárcalo. El botón de abajo se recalcula solo.
+47
+00:04:17,720 --> 00:04:28,882
+Por eso, antes de pagar, desmarca los cobros del otro hijo. El botón de abajo se recalcula solo.
 
-49
-00:04:25,566 --> 00:04:31,986
+48
+00:04:28,882 --> 00:04:35,304
 Toca Pagar. Los cobros se pagan uno por uno. Con Pagar en línea eliges tarjeta, PSE o Nequi,
 
-50
-00:04:31,986 --> 00:04:36,103
+49
+00:04:35,304 --> 00:04:39,422
 y ves el valor y el total antes de ir a la pasarela segura.
 
-51
-00:04:36,103 --> 00:04:43,158
+50
+00:04:39,422 --> 00:04:46,485
 Si pagaste por transferencia, Nequi o Daviplata, cierra esto y toca Ya transferí: subir el comprobante.
 
-52
-00:04:43,158 --> 00:04:48,199
+51
+00:04:46,485 --> 00:04:51,528
 La ventana te muestra los datos de la cuenta de la escuela, con un botón para copiarlos,
 
-53
-00:04:48,199 --> 00:04:50,319
+52
+00:04:51,528 --> 00:04:53,648
 y el lugar para subir tu comprobante.
 
-54
-00:04:50,319 --> 00:04:57,317
+53
+00:04:53,648 --> 00:04:59,808
 Elige la foto o el PDF, espera el chulo de comprobante cargado, y confirma.
 
+54
+00:04:59,808 --> 00:05:05,179
+Recuerda: una transferencia por hijo. Nunca juntes en la misma los cobros de dos hijos.
+
 55
-00:04:57,317 --> 00:05:03,586
-Ese cobro pasa a En revisión hasta que la escuela compare el comprobante con su cuenta. Cuando lo aprueba,
+00:05:05,179 --> 00:05:11,722
+Si una transferencia cubre varios cobros del mismo hijo, avísale a la escuela para que la aplique a todos.
 
 56
-00:05:03,586 --> 00:05:05,656
-pasa a Pagados y te llega un aviso.
+00:05:11,722 --> 00:05:17,987
+Ese cobro pasa a En revisión hasta que la escuela compare el comprobante con su cuenta. Cuando lo aprueba,
 
 57
-00:05:05,656 --> 00:05:13,708
-En Pagados está todo lo que ya pagaste, con el valor, el medio y la fecha. Los que tienen Recibo lo abren con un toque.
+00:05:17,987 --> 00:05:20,056
+pasa a Pagados y te llega un aviso.
 
 58
-00:05:13,708 --> 00:05:19,596
-Y el estado de cuenta de cada hijo muestra, mes a mes, cuánto debe, qué está vencido y qué está en revisión,
+00:05:20,056 --> 00:05:28,106
+En Pagados está todo lo que ya pagaste, con el valor, el medio y la fecha. Los que tienen Recibo lo abren con un toque.
 
 59
-00:05:19,596 --> 00:05:22,540
-con Pagar este cobro en cada uno, y el botón Imprimir.
+00:05:28,106 --> 00:05:33,995
+Y el estado de cuenta de cada hijo muestra, mes a mes, cuánto debe, qué está vencido y qué está en revisión,
 
 60
-00:05:24,406 --> 00:05:31,451
-Si creaste tu cuenta y todavía no ves a tu hijo, pídele a la escuela su código: tres letras y cuatro caracteres.
+00:05:33,995 --> 00:05:36,939
+con Pagar este cobro en cada uno, y el botón Imprimir.
 
 61
-00:05:31,451 --> 00:05:34,408
-En Inicio aparece el aviso: ¿Ya tienes escuela?
+00:05:38,773 --> 00:05:45,818
+Si creaste tu cuenta y todavía no ves a tu hijo, pídele a la escuela su código: tres letras y cuatro caracteres.
 
 62
-00:05:34,408 --> 00:05:43,228
-Escribe el código y busca tu escuela. También puedes llegar por el enlace o el Q R que te mande la escuela.
+00:05:45,818 --> 00:05:48,775
+En Inicio aparece el aviso: ¿Ya tienes escuela?
 
 63
-00:05:43,228 --> 00:05:50,111
-Aparece el nombre, el logo y la ciudad. Si es la tuya, toca Sí, es mi escuela.
+00:05:48,775 --> 00:05:57,595
+Escribe el código y busca tu escuela. También puedes llegar por el enlace o el Q R que te mande la escuela.
 
 64
-00:05:50,111 --> 00:05:57,999
-Elige para quién es: para tu hijo, o para ti si tú entrenas. Escribe el nombre completo y la fecha de nacimiento.
+00:05:57,595 --> 00:06:04,478
+Aparece el nombre, el logo y la ciudad. Si es la tuya, toca Sí, es mi escuela.
 
 65
-00:05:57,999 --> 00:06:01,839
-La categoría es solo una sugerencia: la escuela decide.
+00:06:04,478 --> 00:06:12,366
+Elige para quién es: para tu hijo, o para ti si tú entrenas. Escribe el nombre completo y la fecha de nacimiento.
 
 66
-00:06:01,839 --> 00:06:09,864
-Toca Enviar solicitud. Listo: la escuela te asignará la categoría. Todavía no se crea ningún cobro.
+00:06:12,366 --> 00:06:16,206
+La categoría es solo una sugerencia: la escuela decide.
 
 67
-00:06:09,864 --> 00:06:18,764
-Mientras tanto, Inicio y Hijos muestran tu solicitud en amarillo, con la opción de cancelarla.
+00:06:16,206 --> 00:06:24,231
+Toca Enviar solicitud. Listo: la escuela te asignará la categoría. Todavía no se crea ningún cobro.
 
 68
-00:06:18,764 --> 00:06:26,329
-Del otro lado, en Por asignar, la escuela ve la solicitud y elige el equipo. Te llega el aviso de bienvenida y,
+00:06:24,231 --> 00:06:33,131
+Mientras tanto, Inicio y Hijos muestran tu solicitud en amarillo, con la opción de cancelarla.
 
 69
-00:06:26,329 --> 00:06:30,759
-si la escuela cobra, el primer cobro, con unos días para pagarlo.
+00:06:33,131 --> 00:06:40,696
+Del otro lado, en Por asignar, la escuela ve la solicitud y elige el equipo. Te llega el aviso de bienvenida y,
 
 70
-00:06:30,759 --> 00:06:37,854
-Lo demás está en Más: inscripciones, torneos, carnets, constancias, compras, salud, y ayuda.
+00:06:40,696 --> 00:06:45,126
+si la escuela cobra, el primer cobro, con unos días para pagarlo.
 
 71
-00:06:37,854 --> 00:06:41,710
-Escribirle al club abre el WhatsApp de la escuela.
+00:06:45,126 --> 00:06:52,221
+Lo demás está en Más: inscripciones, torneos, carnets, constancias, compras, salud, y ayuda.
 
 72
-00:06:41,710 --> 00:06:47,880
-Y Mapi, el botón redondo de abajo a la derecha, responde cualquier duda con los pasos. Tu perfil,
+00:06:52,221 --> 00:06:56,077
+Escribirle al club abre el WhatsApp de la escuela.
 
 73
-00:06:47,880 --> 00:06:50,806
+00:06:56,077 --> 00:07:02,247
+Y Mapi, el botón redondo de abajo a la derecha, responde cualquier duda con los pasos. Tu perfil,
+
+74
+00:07:02,247 --> 00:07:05,173
 tus avisos y tu contraseña están en Mi cuenta.

@@ -109,7 +109,7 @@ El dispositivo se identifica solo por `SN` en la URL → cualquiera con el SN pu
 >
 > **Actualización 2026-12-11:** la IP de Dreamers cambió y se perdieron 9 días de marcaciones. `INF-16` queda construido:
 > `/iclock/*` acepta `X-Bridge-Api-Key` de los bridges con `has_local_bridge` sin mirar la IP (ver
-> [`specs/adms-ip-allowlist-per-device.md`](specs/adms-ip-allowlist-per-device.md)); falta desplegar BFF + bridge.
+> [`specs/adms-ip-allowlist-per-device.md`](specs/adms-ip-allowlist-per-device.md)); desplegado y probado en vivo el 2026-12-13.
 
 ---
 

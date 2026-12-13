@@ -1,0 +1,83 @@
+1
+00:00:00,013 --> 00:00:04,621
+Para crear la cuenta de tu escuela, entra a SportMaps y toca Registrarse.
+
+2
+00:00:05,403 --> 00:00:12,243
+Escribe tu correo y una contraseña de al menos ocho caracteres. Las barritas te muestran qué tan segura es.
+
+3
+00:00:12,981 --> 00:00:16,917
+Escribe tu nombre completo y, si quieres, tu WhatsApp.
+
+4
+00:00:18,004 --> 00:00:23,140
+En Soy, elige Escuela. Debajo aparecen los datos de tu academia.
+
+5
+00:00:23,847 --> 00:00:31,959
+Escribe el nombre de tu academia, elige el tipo de organización y busca tu deporte principal. Lo usaremos para crear tu primer equipo.
+
+6
+00:00:32,631 --> 00:00:39,279
+Acepta los términos y toca Crear mi cuenta. Entras de una vez: no tienes que esperar ningún correo.
+
+7
+00:00:40,071 --> 00:00:47,439
+Ahora un asistente te guía para dejar tu academia lista. Arriba ves en qué paso vas; los que tienen chulo ya están hechos.
+
+8
+00:00:48,189 --> 00:00:54,093
+Primero, tu sede principal: escribe la dirección, elige la ciudad y toca Confirmar Sede.
+
+9
+00:00:57,262 --> 00:01:09,454
+Luego, elige cómo organizas a tus deportistas: por equipos, por planes o mensualidades, o ambos. Según lo que elijas, el asistente te pide tu primer equipo, tu primer plan, o los dos.
+
+10
+00:01:10,271 --> 00:01:18,815
+Con Ambos, primero creas tu primer equipo. El deporte ya viene con el que escogiste al registrarte: solo pones el nombre y el precio mensual.
+
+11
+00:01:19,622 --> 00:01:26,654
+Y después tu primer plan, por ejemplo la mensualidad: nombre, precio, cada cuánto se cobra y cuántas sesiones incluye.
+
+12
+00:01:27,439 --> 00:01:34,951
+Invita a tu primer entrenador con su nombre y su correo. Le llega una invitación para crear su cuenta, ya unido a tu academia.
+
+13
+00:01:45,972 --> 00:01:55,524
+Registrar tu primer deportista es opcional: si es menor de edad, pones el correo de su acudiente para invitarlo. Puedes hacerlo ahora, o tocar Terminar después.
+
+14
+00:01:56,313 --> 00:02:02,145
+Terminar después te lleva al panel. Arriba queda Te falta, con lo que dejaste pendiente.
+
+15
+00:02:02,869 --> 00:02:08,293
+Tócalo cuando quieras para retomarlo justo en ese paso. Por ejemplo, Cobros.
+
+16
+00:02:09,071 --> 00:02:18,623
+Agrega cómo te pagan las familias: tu número Nequi, una llave Bre-B o tu cuenta bancaria. Con un método basta. Toca Guardar y Finalizar.
+
+17
+00:02:19,439 --> 00:02:28,894
+Listo: la lista desaparece y tu academia queda configurada. Tienes un mes de prueba gratis; arriba ves cuántos días te quedan, y tu información nunca se borra.
+
+18
+00:02:29,662 --> 00:02:35,158
+Si prefieres, también puedes crear la cuenta con Google, con el botón Registrarme con Google.
+
+19
+00:02:35,858 --> 00:02:41,714
+Al volver de Google, eliges cómo usarás SportMaps: toca Escuela o Centro, y Continuar.
+
+20
+00:02:42,417 --> 00:02:48,297
+En Registra tu Academia escribes el nombre, el tipo y el deporte, y tocas Continuar al Dashboard.
+
+21
+00:02:55,466 --> 00:03:02,379
+Y sigues el mismo asistente. Si sales a mitad del camino, al volver entras justo en el paso que te faltaba.

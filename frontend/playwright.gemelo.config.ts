@@ -34,7 +34,7 @@ Object.assign(process.env, twinEnv, { PLAYWRIGHT_SUPABASE_URL: twinEnv.VITE_SUPA
 
 export default defineConfig({
     testDir: './e2e',
-    testMatch: ['tienda/**/*.spec.ts', 'contabilidad/**/*.spec.ts', 'pagos/**/*.spec.ts'],
+    testMatch: ['agendamiento/**/*.spec.ts', 'tienda/**/*.spec.ts', 'contabilidad/**/*.spec.ts', 'pagos/**/*.spec.ts'],
     globalSetup: './e2e/helpers/guard-no-prod.ts',
     fullyParallel: false,
     retries: 0,

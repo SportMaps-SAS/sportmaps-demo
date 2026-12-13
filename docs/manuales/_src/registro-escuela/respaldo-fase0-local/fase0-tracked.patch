@@ -1,0 +1,999 @@
+diff --git a/frontend/playwright.gemelo.config.ts b/frontend/playwright.gemelo.config.ts
+index ebc16023..8e71d15e 100644
+--- a/frontend/playwright.gemelo.config.ts
++++ b/frontend/playwright.gemelo.config.ts
+@@ -34,14 +34,15 @@ Object.assign(process.env, twinEnv, { PLAYWRIGHT_SUPABASE_URL: twinEnv.VITE_SUPA
+ 
+ export default defineConfig({
+     testDir: './e2e',
+-    testMatch: ['tienda/**/*.spec.ts', 'contabilidad/**/*.spec.ts'],
++    testMatch: ['agendamiento/**/*.spec.ts', 'tienda/**/*.spec.ts', 'contabilidad/**/*.spec.ts'],
+     globalSetup: './e2e/helpers/guard-no-prod.ts',
+     fullyParallel: false,
+     retries: 0,
+     reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report-gemelo' }]],
+     use: {
+         baseURL: `http://localhost:${PORT}`,
+-        trace: 'retain-on-failure',
++        trace: 'on',
++        screenshot: 'on',
+     },
+     projects: [
+         { name: 'desktop-chrome', use: { ...devices['Desktop Chrome'] } },
+diff --git a/frontend/src/components/onboarding/SchoolOnboardingWizard.tsx b/frontend/src/components/onboarding/SchoolOnboardingWizard.tsx
+index 1f66f62f..773ba64d 100644
+--- a/frontend/src/components/onboarding/SchoolOnboardingWizard.tsx
++++ b/frontend/src/components/onboarding/SchoolOnboardingWizard.tsx
+@@ -35,6 +35,7 @@ import {
+ } from 'lucide-react';
+ import { SPORTS_LIST } from '@/lib/constants/sportsCatalog';
+ import { emailClient } from '@/lib/email-client';
++import { useSchoolStaff } from '@/hooks/useSchoolData';
+ import { esNombreDePagoUnico, PAGO_UNICO_NO_ES_PLAN_MSG } from '@/lib/school/pagosUnicos';
+ import { FootballModalitySelect } from '@/components/teams/FootballModalitySelect';
+ import { modalityToSave } from '@/lib/sports/footballModality';
+@@ -100,13 +101,13 @@ interface WizardStep {
+ 
+ // Pasos disponibles. El wizard ensambla cuales se muestran segun business_model.
+ const STEP_DEFS: Record<StepId, WizardStep> = {
+-  branch:   { id: 'branch',   title: 'Tu Sede',           subtitle: 'Confirma la direccion de tu sede principal', icon: Building,      required: true  },
+-  model:    { id: 'model',    title: 'Modelo',            subtitle: '¿Como organizas tu academia?',               icon: Layers,        required: true  },
++  branch:   { id: 'branch',   title: 'Tu Sede',           subtitle: 'Confirma la dirección de tu sede principal', icon: Building,      required: true  },
++  model:    { id: 'model',    title: 'Modelo',            subtitle: '¿Cómo organizas tu academia?',               icon: Layers,        required: true  },
+   team:     { id: 'team',     title: 'Primer Equipo',     subtitle: 'Crea tu primer grupo o equipo deportivo',    icon: Trophy,        required: true  },
+   plan:     { id: 'plan',     title: 'Primer Plan',       subtitle: 'Crea tu primera mensualidad o paquete',      icon: Tag,           required: true  },
+   coach:    { id: 'coach',    title: 'Entrenador',        subtitle: 'Invita a tu primer entrenador',              icon: UserPlus,      required: false },
+   student:  { id: 'student',  title: 'Primer Atleta',     subtitle: 'Registra a tu primer deportista',            icon: GraduationCap, required: false },
+-  payments: { id: 'payments', title: 'Cobros',            subtitle: 'Configura como recibir pagos',               icon: CreditCard,    required: false },
++  payments: { id: 'payments', title: 'Cobros',            subtitle: 'Configura cómo recibir pagos',               icon: CreditCard,    required: false },
+ };
+ 
+ const buildSteps = (model: BusinessModel | null): WizardStep[] => {
+@@ -127,12 +128,16 @@ interface SchoolOnboardingWizardProps {
+   /** Default 'card' para uso embebido en dashboard.
+    *  Pasar 'full' cuando se usa como pagina standalone en /onboarding/school. */
+   variant?: 'card' | 'full';
++  /** Paso con el que abre (id: branch, model, team, plan, coach, student, payments).
++   *  Si no existe en los pasos de esta escuela, abre en el primero pendiente. */
++  pasoInicial?: string;
+ }
+ 
+-export function SchoolOnboardingWizard({ status, onComplete, onRefresh, variant = 'card' }: SchoolOnboardingWizardProps) {
++export function SchoolOnboardingWizard({ status, onComplete, onRefresh, variant = 'card', pasoInicial }: SchoolOnboardingWizardProps) {
+   const { schoolId, schoolName } = useSchoolContext();
+   const { user } = useAuth();
+   const { toast } = useToast();
++  const { createStaffAsync } = useSchoolStaff();
+ 
+   const [businessModel, setBusinessModel] = useState<BusinessModel | null>(
+     (status.business_model as BusinessModel | undefined) ?? null,
+@@ -167,11 +172,13 @@ export function SchoolOnboardingWizard({ status, onComplete, onRefresh, variant
+ 
+   // Determine initial step based on what's already done
+   const getInitialStep = useCallback(() => {
++    const pedido = STEPS.findIndex((s) => s.id === pasoInicial);
++    if (pedido >= 0) return pedido;
+     for (let i = 0; i < STEPS.length; i++) {
+       if (!isStepDoneById(STEPS[i].id)) return i;
+     }
+     return 0;
+-  }, [STEPS, isStepDoneById]);
++  }, [STEPS, isStepDoneById, pasoInicial]);
+ 
+   const [currentStep, setCurrentStep] = useState(getInitialStep);
+   const [saving, setSaving] = useState(false);
+@@ -260,6 +267,19 @@ export function SchoolOnboardingWizard({ status, onComplete, onRefresh, variant
+       setTeamSport(data.sport || '');
+       setTeamModality(data.sport_modality || '');
+       setTeamPrice(String(data.price_monthly || '150000'));
++      return;
++    }
++
++    // Sin equipo todavía: precargar el deporte que la escuela eligió al
++    // registrarse (schools.sports, desde 20261123190220), si está en el catálogo.
++    const { data: school } = await supabase
++      .from('schools')
++      .select('sports')
++      .eq('id', schoolId)
++      .maybeSingle();
++    const deporte = (school?.sports as string[] | null | undefined)?.[0];
++    if (deporte && SPORTS_LIST.includes(deporte)) {
++      setTeamSport((actual) => actual || deporte);
+     }
+   };
+ 
+@@ -330,8 +350,10 @@ export function SchoolOnboardingWizard({ status, onComplete, onRefresh, variant
+ 
+   const handleSaveBranch = async () => {
+     if (!schoolId) return;
+-    if (!branchAddress.trim()) {
+-      toast({ title: 'Ingresa la direccion de tu sede', variant: 'destructive' });
++    // Dirección y ciudad: get_onboarding_status (20261123190220) marca la sede como
++    // confirmada solo con las dos.
++    if (!branchAddress.trim() || !branchCity.trim()) {
++      toast({ title: 'Ingresa la dirección y la ciudad de tu sede', variant: 'destructive' });
+       return;
+     }
+     setSaving(true);
+@@ -385,23 +407,13 @@ export function SchoolOnboardingWizard({ status, onComplete, onRefresh, variant
+   };
+ 
+   /**
+-   * Crea el primer plan de la escuela en las DOS tablas que hacen falta.
+-   *
+-   * 1. `offering` + `offering_plan` (por `school_id`): es lo que lee el resto
+-   *    del producto — el selector de plan del editor de atleta, el QR de
+-   *    inscripción y el motor de cobros. Sin esto, el paso "creaba" un plan que
+-   *    no aparecía en ninguna parte: la escuela terminaba el onboarding y al ir
+-   *    a asignárselo a un atleta la lista estaba vacía. Medido el 2026-08-11:
+-   *    5 de las 10 escuelas que pasaron por este paso no tenían ni un
+-   *    `offering_plan`, o sea que su único plan era invisible.
+-   *
+-   * 2. `subscription_plan` tipo school_monthly atado al vendor_profile del
+-   *    owner: es del dominio de marketplace/cobros recurrentes, y además es lo
+-   *    que mira `has_plans` en get_onboarding_status para marcar el paso como
+-   *    hecho. Por eso se conserva. Si el owner no tiene vendor_profile aun
+-   *    (school role ya no auto-crea), lo creamos silenciosamente con
+-   *    capabilities en false. No abre Mi Tienda — el addon store sigue
+-   *    siendo lo que decide eso.
++   * Crea el primer plan de la escuela: `offering` + `offering_plan` (por
++   * `school_id`). Es lo que lee el resto del producto — el selector de plan del
++   * editor de atleta, el QR de inscripción y el motor de cobros — y lo que mira
++   * `has_plans` en get_onboarding_status (20260811110226) para marcar el paso.
++   * Medido el 2026-08-11: 5 de las 10 escuelas que pasaron por este paso no
++   * tenían ni un `offering_plan`, o sea que su único plan era invisible.
++   * (Ya no se crea `subscription_plan`: el comentario que lo decía quedó viejo.)
+    */
+   const handleCreatePlan = async () => {
+     if (!schoolId || !user) return;
+@@ -570,40 +582,22 @@ export function SchoolOnboardingWizard({ status, onComplete, onRefresh, variant
+     }
+     setSaving(true);
+     try {
+-      // Create staff record
+-      const { error: staffError } = await supabase
+-        .from('school_staff')
+-        .insert({
+-          school_id: schoolId,
+-          full_name: coachName.trim(),
+-          email: coachEmail.trim().toLowerCase(),
+-          specialty: 'coach',
+-          status: 'active',
+-        });
+-
+-      if (staffError) throw staffError;
+-
+-      // Enviar email de invitacion al coach
+-      const registrationUrl = `${window.location.origin}/register?email=${encodeURIComponent(coachEmail.trim())}&role=coach`;
+-      try {
+-        await emailClient.send({
+-          type: 'coach_invitation',
+-          to: coachEmail.trim().toLowerCase(),
+-          data: {
+-            coachName: coachName.trim(),
+-            schoolName: schoolName || 'Tu Academia',
+-            registrationUrl,
+-          },
+-        });
+-      } catch (emailErr) {
+-        console.warn('Email de coach no enviado:', emailErr);
+-      }
+-
+-      toast({ title: 'Entrenador agregado e invitacion enviada' });
++      // Mismo camino que «Contratar entrenador» en Entrenadores: la fila en
++      // school_staff por el BFF + la invitación de rol coach (create_invitation) +
++      // el correo con su link. Así el entrenador queda vinculado a la escuela al
++      // crear su cuenta. Antes el asistente insertaba school_staff y mandaba un
++      // /register?role=coach sin invitación: el entrenador quedaba suelto.
++      // Los avisos de éxito y de error los muestra el hook.
++      await createStaffAsync({
++        full_name: coachName.trim(),
++        email: coachEmail.trim().toLowerCase(),
++        status: 'active',
++        send_invitation: true,
++      });
+       onRefresh();
+       goNext();
+-    } catch (err: any) {
+-      toast({ title: 'Error', description: friendlyError(err), variant: 'destructive' });
++    } catch {
++      // El hook ya mostró el error.
+     } finally {
+       setSaving(false);
+     }
+@@ -745,10 +739,29 @@ export function SchoolOnboardingWizard({ status, onComplete, onRefresh, variant
+     }
+   };
+ 
+-  const handleSkip = () => {
+-    if (!STEPS[currentStep].required) {
+-      goNext();
++  // «Terminar después»: sale al panel SIN dar el asistente por terminado. El
++  // estado 'deferred' (20261123190220) hace que el panel no redirija acá y
++  // muestre «Te falta» con los pasos pendientes, que lo retoman con un clic.
++  // Antes marcaba 'completed' y el asistente no volvía nunca.
++  const handleDefer = async () => {
++    if (!schoolId) return;
++    const { error } = await supabase
++      .from('schools')
++      .update({ onboarding_status: 'deferred' })
++      .eq('id', schoolId);
++    if (error) {
++      toast({ title: 'No pudimos guardar tu avance', description: friendlyError(error), variant: 'destructive' });
++      return;
+     }
++    // Recarga completa: el panel vuelve a leer el estado y muestra «Te falta».
++    window.location.href = '/dashboard';
++  };
++
++  const handleSkip = () => {
++    if (STEPS[currentStep].required) return;
++    // En el último paso no hay «siguiente»: saltarlo es salir al panel.
++    if (currentStep >= STEPS.length - 1) handleDefer();
++    else goNext();
+   };
+ 
+   // ── Render Step Content ──
+@@ -760,7 +773,7 @@ export function SchoolOnboardingWizard({ status, onComplete, onRefresh, variant
+         return (
+           <div className="space-y-4">
+             <div className="space-y-2">
+-              <Label>Direccion *</Label>
++              <Label>Dirección *</Label>
+               <Input
+                 placeholder="Calle 123 #45-67, Barrio Centro"
+                 value={branchAddress}
+@@ -769,7 +782,7 @@ export function SchoolOnboardingWizard({ status, onComplete, onRefresh, variant
+             </div>
+             <div className="grid grid-cols-2 gap-4">
+               <div className="space-y-2">
+-                <Label>Ciudad</Label>
++                <Label>Ciudad *</Label>
+                 <CityCombobox value={branchCity} onChange={setBranchCity} />
+               </div>
+               <div className="space-y-2">
+@@ -832,7 +845,7 @@ export function SchoolOnboardingWizard({ status, onComplete, onRefresh, variant
+             <div className="space-y-2">
+               <Label>Nombre del equipo *</Label>
+               <Input
+-                placeholder="Ej: Futbol Sub-15, Natacion Iniciacion"
++                placeholder="Ej: Fútbol Sub-15, Natación Iniciación"
+                 value={teamName}
+                 onChange={(e) => setTeamName(e.target.value)}
+               />
+@@ -925,7 +938,7 @@ export function SchoolOnboardingWizard({ status, onComplete, onRefresh, variant
+         return (
+           <div className="space-y-4">
+             <p className="text-sm text-muted-foreground">
+-              Agrega a tu entrenador principal. Recibira una invitacion para unirse.
++              Agrega a tu entrenador principal. Recibirá una invitación para unirse.
+             </p>
+             <div className="grid grid-cols-2 gap-4">
+               <div className="space-y-2">
+@@ -1124,7 +1137,7 @@ export function SchoolOnboardingWizard({ status, onComplete, onRefresh, variant
+           </Button>
+         )}
+         {allRequiredDone && (
+-          <Button variant="outline" size="sm" onClick={handleFinish}>
++          <Button variant="outline" size="sm" onClick={handleDefer}>
+             Terminar después <ArrowRight className="h-4 w-4 ml-1" />
+           </Button>
+         )}
+diff --git a/frontend/src/contexts/AuthContext.tsx b/frontend/src/contexts/AuthContext.tsx
+index 193050d3..e5c05e67 100644
+--- a/frontend/src/contexts/AuthContext.tsx
++++ b/frontend/src/contexts/AuthContext.tsx
+@@ -54,7 +54,7 @@ interface AuthContextType {
+   isPersonalTrainer: boolean;
+   trainerSchoolId: string | null;
+   trainerOnboardingStatus: string | null;
+-  signUp: (email: string, password: string, userData: Partial<UserProfile>) => Promise<void>;
++  signUp: (email: string, password: string, userData: Partial<UserProfile> & { invitation_code?: string, school_name?: string, school_type?: string, sport_name?: string }) => Promise<void>;
+   signIn: (email: string, password: string) => Promise<void>;
+   signInWithGoogle: (redirectTo?: string) => Promise<void>;
+   signOut: () => Promise<void>;
+@@ -355,7 +355,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
+     };
+   }, [fetchProfile, createProfile, fetchTrainerContext, loadRoleContexts]);
+ 
+-  const signUp = async (email: string, password: string, userData: Partial<UserProfile> & { invitation_code?: string, school_name?: string }) => {
++  const signUp = async (email: string, password: string, userData: Partial<UserProfile> & { invitation_code?: string, school_name?: string, school_type?: string, sport_name?: string }) => {
+     try {
+       const redirectUrl = `${window.location.origin}/`;
+ 
+@@ -371,6 +371,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
+             role: userData.role,
+             invitation_code: userData.invitation_code,
+             school_name: userData.school_name,
++            // Escuela: tipo y deporte elegidos en /register. handle_new_user los
++            // valida (lista blanca / largo) al crear la academia (20261123190220).
++            school_type: userData.school_type,
++            sport_name: userData.sport_name,
+           }
+         }
+       });
+diff --git a/frontend/src/lib/onboarding/getStepsForRole.ts b/frontend/src/lib/onboarding/getStepsForRole.ts
+index 19084198..dc6dc036 100644
+--- a/frontend/src/lib/onboarding/getStepsForRole.ts
++++ b/frontend/src/lib/onboarding/getStepsForRole.ts
+@@ -9,33 +9,35 @@ export const getStepsForRole = (role: string, status: any) => {
+             // If the user is the Owner (no school created yet)
+             if (!status.has_school && role === USER_ROLES.SCHOOL) {
+                 return [
+-                    { id: 'create_school', title: 'Registrar Academia', description: 'Nombre, logo y dirección fiscal.', completed: false, href: '/setup/school', icon: Building },
++                    { id: 'create_school', title: 'Registrar Academia', description: 'Nombre, tipo y deporte.', completed: false, href: '/setup/school', icon: Building },
+                 ];
+             }
+ 
+-            // Wizard guiado: sede → (modelo) → equipo/plan → coach → atleta → pagos
++            // Wizard guiado: sede → (modelo) → equipo/plan → coach → atleta → pagos.
++            // Con onboarding 'deferred' el panel muestra estos pasos como «Te falta» y
++            // cada href abre el asistente en ese paso (?paso=<id del wizard>).
+             // El modelo (teams|plans|both) se elige en onboarding y vive en
+             // schools.business_model. Si esta vacio el paso lo pregunta.
+             const businessModel = status.business_model as 'teams' | 'plans' | 'both' | undefined;
+             const wizardSteps: Array<{ id: string; title: string; description: string; completed: boolean; href: string; icon: any }> = [
+-                { id: 'confirm_branch', title: 'Tu Sede',  description: 'Confirma la dirección de tu sede principal.', completed: status.has_branches, href: '/dashboard', icon: Building },
++                { id: 'confirm_branch', title: 'Tu Sede',  description: 'Confirma la dirección de tu sede principal.', completed: status.has_branches, href: '/onboarding/school?paso=branch', icon: Building },
+             ];
+ 
+             if (!businessModel) {
+-                wizardSteps.push({ id: 'choose_model', title: 'Modelo', description: '¿Tu academia trabaja por equipos o por planes/membresías?', completed: false, href: '/dashboard', icon: Award });
++                wizardSteps.push({ id: 'choose_model', title: 'Modelo', description: '¿Tu academia trabaja por equipos o por planes/membresías?', completed: false, href: '/onboarding/school?paso=model', icon: Award });
+             } else {
+                 if (businessModel === 'teams' || businessModel === 'both') {
+-                    wizardSteps.push({ id: 'create_team', title: 'Primer Equipo', description: 'Crea tu primer grupo o equipo deportivo.', completed: status.has_teams, href: '/dashboard', icon: Trophy });
++                    wizardSteps.push({ id: 'create_team', title: 'Primer Equipo', description: 'Crea tu primer grupo o equipo deportivo.', completed: status.has_teams, href: '/onboarding/school?paso=team', icon: Trophy });
+                 }
+                 if (businessModel === 'plans' || businessModel === 'both') {
+-                    wizardSteps.push({ id: 'create_plan', title: 'Primer Plan', description: 'Crea tu primera mensualidad o paquete.', completed: !!status.has_plans, href: '/dashboard', icon: TrendingUp });
++                    wizardSteps.push({ id: 'create_plan', title: 'Primer Plan', description: 'Crea tu primera mensualidad o paquete.', completed: !!status.has_plans, href: '/onboarding/school?paso=plan', icon: TrendingUp });
+                 }
+             }
+ 
+             wizardSteps.push(
+-                { id: 'invite_staff',    title: 'Entrenador',    description: 'Invita a tu primer entrenador.',                  completed: status.has_staff,                    href: '/dashboard', icon: Users },
+-                { id: 'add_student',     title: 'Primer Atleta', description: 'Registra a tu primer deportista.',                completed: !!status.has_students,               href: '/dashboard', icon: Bell },
+-                { id: 'setup_payments',  title: 'Cobros',        description: 'Configura cómo recibir pagos.',                   completed: status.payment_setup_completed === true, href: '/dashboard', icon: CreditCard },
++                { id: 'invite_staff',    title: 'Entrenador',    description: 'Invita a tu primer entrenador.',                  completed: status.has_staff,                    href: '/onboarding/school?paso=coach', icon: Users },
++                { id: 'add_student',     title: 'Primer Atleta', description: 'Registra a tu primer deportista.',                completed: !!status.has_students,               href: '/onboarding/school?paso=student', icon: Bell },
++                { id: 'setup_payments',  title: 'Cobros',        description: 'Configura cómo recibir pagos.',                   completed: status.payment_setup_completed === true, href: '/onboarding/school?paso=payments', icon: CreditCard },
+             );
+             return wizardSteps;
+         }
+diff --git a/frontend/src/lib/onboardingGate.test.ts b/frontend/src/lib/onboardingGate.test.ts
+index b4b43b38..8491226b 100644
+--- a/frontend/src/lib/onboardingGate.test.ts
++++ b/frontend/src/lib/onboardingGate.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from 'vitest';
+-import { resolveOnboardingGateStatus } from './onboardingGate';
++import { resolveOnboardingGateStatus, debeIrAlAsistente } from './onboardingGate';
+ 
+ describe('resolveOnboardingGateStatus', () => {
+   it('mientras el servidor no responde, no decide (evita el rebote al asistente)', () => {
+@@ -18,3 +18,19 @@ describe('resolveOnboardingGateStatus', () => {
+     expect(resolveOnboardingGateStatus({ loading: false, serverStatus: null, fallbackStatus: undefined })).toBeNull();
+   });
+ });
++
++describe('debeIrAlAsistente', () => {
++  it('pending e in_progress van al asistente de pantalla completa', () => {
++    expect(debeIrAlAsistente('pending')).toBe(true);
++    expect(debeIrAlAsistente('in_progress')).toBe(true);
++  });
++  it('«Terminar después» (deferred) se queda en el panel con «Te falta»', () => {
++    expect(debeIrAlAsistente('deferred')).toBe(false);
++  });
++  it('completed, null o un estado desconocido no redirigen', () => {
++    expect(debeIrAlAsistente('completed')).toBe(false);
++    expect(debeIrAlAsistente(null)).toBe(false);
++    expect(debeIrAlAsistente(undefined)).toBe(false);
++    expect(debeIrAlAsistente('otro')).toBe(false);
++  });
++});
+diff --git a/frontend/src/lib/onboardingGate.ts b/frontend/src/lib/onboardingGate.ts
+index afd58e91..d35c4afe 100644
+--- a/frontend/src/lib/onboardingGate.ts
++++ b/frontend/src/lib/onboardingGate.ts
+@@ -16,6 +16,16 @@
+ // respuesta, manda el servidor; el respaldo solo cubre el caso en que el
+ // servidor no trae estado (falló o el usuario aún no tiene escuela en su vista).
+ // ============================================================================
++/**
++ * ¿El panel debe mandar a la escuela al asistente de pantalla completa?
++ * Solo mientras lo está haciendo (pending / in_progress). Con 'deferred' («Terminar
++ * después», 20261123190220) se queda en el panel y ve «Te falta»; con 'completed'
++ * ya no hay asistente. Un estado desconocido o null no redirige.
++ */
++export function debeIrAlAsistente(status: string | null | undefined): boolean {
++  return status === 'pending' || status === 'in_progress';
++}
++
+ export function resolveOnboardingGateStatus(args: {
+   /** true mientras el Dashboard aún espera la respuesta de get_onboarding_status. */
+   loading: boolean;
+diff --git a/frontend/src/pages/DashboardPage.tsx b/frontend/src/pages/DashboardPage.tsx
+index de687591..63106c67 100644
+--- a/frontend/src/pages/DashboardPage.tsx
++++ b/frontend/src/pages/DashboardPage.tsx
+@@ -21,7 +21,6 @@ import { formatCurrency } from '@/lib/utils';
+ import { DashboardChecklist } from '@/components/dashboard/DashboardChecklist';
+ import { InvitationBanner } from '@/components/dashboard/InvitationBanner';
+ import { CoachProfileWizard } from '@/components/coach/CoachProfileWizard';
+-import { SchoolOnboardingWizard } from '@/components/onboarding/SchoolOnboardingWizard';
+ import { ActivateStoreCTA } from '@/components/vendor/ActivateStoreCTA';
+ import { OpenTournamentsCard } from '@/components/dashboard/OpenTournamentsCard';
+ import { SchoolTournamentsHomeCard } from '@/components/dashboard/SchoolTournamentsHomeCard';
+@@ -34,7 +33,7 @@ import { ACUDIENTE_V2, DEPORTISTA_V2, ENTRENADOR_V2 } from '@/lib/feature-flags'
+ import { CoachHomeV2 } from '@/components/coach/v2/CoachHomeV2';
+ import { AthleteHomeV2 } from '@/components/athlete/v2/AthleteHomeV2';
+ import { useRolActivo } from '@/hooks/useRolActivo';
+-import { resolveOnboardingGateStatus } from '@/lib/onboardingGate';
++import { resolveOnboardingGateStatus, debeIrAlAsistente } from '@/lib/onboardingGate';
+ import { JoinSchoolCodeBanner } from '@/components/school-join/JoinSchoolCodeBanner';
+ 
+ /**
+@@ -236,8 +235,16 @@ function SchoolRoleDashboardPage() {
+         const steps = getStepsForRole(profile.role as UserRole, status);
+         setOnboardingSteps(steps);
+ 
+-        if (steps.every(s => s.completed)) {
+-          // No banner logic needed here anymore
++        // Escuela en «Te falta» ('deferred') que ya completó todos los pasos:
++        // el asistente queda terminado y la lista desaparece.
++        if (status?.onboarding_status === 'deferred' && status?.school_id
++            && steps.length > 0 && steps.every(s => s.completed)) {
++          const { error: cierreError } = await supabase
++            .from('schools')
++            .update({ onboarding_status: 'completed' })
++            .eq('id', status.school_id)
++            .eq('onboarding_status', 'deferred');
++          if (!cierreError) setOnboardingStatus('completed');
+         }
+ 
+         // 4. Integrar lógica del Coach Wizard
+@@ -325,7 +332,9 @@ function SchoolRoleDashboardPage() {
+       return <Navigate to="/setup/school" replace />;
+     }
+ 
+-    if (isSchoolRole && hasSchool && effectiveStatus && effectiveStatus !== 'completed') {
++    // Solo pending / in_progress van al asistente. Con 'deferred' («Terminar
++    // después») la escuela se queda en el panel y ve «Te falta» (más abajo).
++    if (isSchoolRole && hasSchool && debeIrAlAsistente(effectiveStatus)) {
+       return <Navigate to="/onboarding/school" replace />;
+     }
+   }
+@@ -600,6 +609,32 @@ function SchoolRoleDashboardPage() {
+         </div>
+       </div>
+ 
++      {/* «Te falta»: la escuela salió del asistente con «Terminar después»
++          (onboarding 'deferred', 20261123190220). Cada paso pendiente abre el
++          asistente en ese paso; cuando no queda ninguno, el efecto de arriba lo
++          marca 'completed' y la lista desaparece. Antes se incrustaba aquí el
++          asistente completo, pero el gate redirigía antes de mostrarlo. Va arriba,
++          debajo del título: es lo primero que la escuela tiene que ver. */}
++      {(() => {
++        const isSchoolRole = ['school', 'school_admin', 'admin', 'owner', 'super_admin']
++            .includes(profile?.role as string);
++        const effectiveOnboardingStatus = onboardingStatus
++          ?? fallbackSchool?.onboarding_status
++          ?? null;
++        if (!isSchoolRole || effectiveOnboardingStatus !== 'deferred') return null;
++        if (onboardingSteps.length === 0 || onboardingSteps.every(s => s.completed)) return null;
++        return (
++          <div className="animate-in fade-in slide-in-from-top-4 duration-500">
++            <DashboardChecklist
++              steps={onboardingSteps}
++              title="Te falta"
++              subtitle="Termina de configurar tu academia cuando quieras."
++              onStepClick={(step) => navigate(step.href)}
++            />
++          </div>
++        );
++      })()}
++
+       {/* Welcome Message */}
+       <WelcomeMessage
+         role={profile.role as UserRole}
+@@ -700,53 +735,6 @@ function SchoolRoleDashboardPage() {
+         />
+       )}
+ 
+-      {/* Wizard guiado para escuelas.
+-          Triple fuente: rpcStatus.has_school, rpcStatus.school_id, o
+-          fallbackSchool (query directa). Cualquiera prende el wizard. */}
+-      {(() => {
+-        const isSchoolRole = ['school', 'school_admin', 'admin', 'owner', 'super_admin']
+-            .includes(profile?.role as string);
+-        const hasSchoolInRpc = !!(rpcStatus?.has_school || rpcStatus?.school_id);
+-        const hasSchoolInFallback = !!fallbackSchool?.id;
+-        const hasSchool = hasSchoolInRpc || hasSchoolInFallback;
+-        const effectiveOnboardingStatus = onboardingStatus
+-          ?? fallbackSchool?.onboarding_status
+-          ?? null;
+-        const isCompleted = effectiveOnboardingStatus === 'completed';
+-        const shouldShow = isSchoolRole && hasSchool && !isCompleted;
+-
+-        if (!shouldShow) return null;
+-
+-        // Compone status para el wizard: prefiere rpcStatus si existe,
+-        // si no, sintetiza uno minimo desde fallbackSchool y query basicas.
+-        const wizardStatus = rpcStatus ?? {
+-          school_id:               fallbackSchool!.id,
+-          onboarding_status:       fallbackSchool!.onboarding_status,
+-          business_model:          fallbackSchool!.business_model,
+-          has_school:              true,
+-          has_branches:            false,
+-          has_teams:               false,
+-          has_plans:               false,
+-          has_staff:               false,
+-          has_students:            false,
+-          payment_setup_completed: false,
+-          role:                    profile?.role,
+-        };
+-
+-        return (
+-          <div className="animate-in fade-in slide-in-from-top-4 duration-500">
+-            <SchoolOnboardingWizard
+-              status={wizardStatus}
+-              onComplete={() => {
+-                setOnboardingStatus('completed');
+-                refreshOnboardingData();
+-              }}
+-              onRefresh={refreshOnboardingData}
+-            />
+-          </div>
+-        );
+-      })()}
+-
+       {/* Checklist genérico para otros roles (parent, coach, athlete) */}
+       {onboardingSteps.length > 0 && !onboardingSteps.every(s => s.completed) && onboardingStatus !== 'completed'
+         && !['school', 'school_admin', 'admin', 'owner', 'super_admin'].includes(profile.role as string) && (
+diff --git a/frontend/src/pages/RegisterPage.tsx b/frontend/src/pages/RegisterPage.tsx
+index 573c89a9..09e99194 100644
+--- a/frontend/src/pages/RegisterPage.tsx
++++ b/frontend/src/pages/RegisterPage.tsx
+@@ -27,6 +27,7 @@ import { usePublicTenant } from '@/hooks/usePublicTenant';
+ import { getUserFriendlyError } from '@/lib/error-translator';
+ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem } from '@/components/ui/command';
+ import { useSportsCatalog } from '@/hooks/useSportsCatalog';
++import { SCHOOL_TYPE_OPTIONS, isSchoolTypeValue } from '@/lib/schoolTypes';
+ import { GoogleSignInButton, AuthDivider } from '@/components/auth/GoogleSignInButton';
+ 
+ // Roles que representan instituciones/negocios (no personas físicas)
+@@ -73,6 +74,9 @@ const registerSchema = z.object({
+   // pasaba la validación: la escuela elegía su deporte y el formulario se
+   // negaba a enviarse, sin que el error apuntara a nada visible.
+   sportId: z.union([z.string(), z.number()]).optional(),
++  // Tipo de organización de la escuela (escuela | club | academy | gimnasio).
++  // Antes no se preguntaba y toda escuela por correo nacía 'academy'.
++  schoolType: z.string().optional(),
+   acceptTerms: z.boolean().refine(val => val === true, {
+     message: 'Debes aceptar los términos y condiciones para continuar',
+   }),
+@@ -123,6 +127,9 @@ const registerSchema = z.object({
+ }, {
+   message: 'El deporte es requerido para academias',
+   path: ['sportId'],
++}).refine((data) => data.role !== 'school' || isSchoolTypeValue(data.schoolType), {
++  message: 'Elige el tipo de organización',
++  path: ['schoolType'],
+ });
+ 
+ type RegisterFormData = z.infer<typeof registerSchema>;
+@@ -357,6 +364,11 @@ export default function RegisterPage() {
+         metadata.school_type = 'venue';
+       }
+ 
++      if (data.role === 'school') {
++        // handle_new_user lo acepta solo si está en la lista blanca (20261123190220).
++        metadata.school_type = data.schoolType;
++      }
++
+       if (data.role === 'school' && selectedSport) {
+         metadata.sport_id = selectedSport.id;
+         metadata.sport_name = selectedSport.nombre;
+@@ -390,11 +402,7 @@ export default function RegisterPage() {
+         setUserExistsError(true);
+         if (inviteId) localStorage.setItem('pending_invite_id', inviteId);
+       }
+-      toast({
+-        variant: "destructive",
+-        title: "Error de registro",
+-        description: getUserFriendlyError(error),
+-      });
++      // El aviso de error ya lo muestra signUp (AuthContext): antes salían dos.
+     } finally {
+       setIsLoading(false);
+     }
+@@ -879,6 +887,40 @@ export default function RegisterPage() {
+                     {errors.schoolName && <p className="text-[10px] text-red-500 font-medium px-1 mt-1">{errors.schoolName.message}</p>}
+                   </div>
+ 
++                  <div className="space-y-2">
++                    <label id="school-type-label" className="text-[10px] font-bold uppercase tracking-widest text-[#d4d8d0]">Tipo de organización</label>
++                    <Controller
++                      name="schoolType"
++                      control={control}
++                      render={({ field }) => (
++                        <div role="radiogroup" aria-labelledby="school-type-label" className="grid grid-cols-2 gap-2">
++                          {SCHOOL_TYPE_OPTIONS.map((opt) => {
++                            const activo = field.value === opt.value;
++                            return (
++                              <button
++                                key={opt.value}
++                                type="button"
++                                role="radio"
++                                aria-checked={activo}
++                                onClick={() => field.onChange(opt.value)}
++                                className={cn(
++                                  "rounded-xl border px-3 py-3 text-sm font-medium transition-all",
++                                  activo
++                                    ? "border-[#248223] bg-[#248223]/20 text-[#f5f7f2]"
++                                    : "border-white/5 bg-[#0f2614] text-[#d4d8d0] hover:border-[#248223]/50",
++                                  errors.schoolType && !activo && "border-red-500/60"
++                                )}
++                              >
++                                {opt.label}
++                              </button>
++                            );
++                          })}
++                        </div>
++                      )}
++                    />
++                    {errors.schoolType && <p className="text-[10px] text-red-500 font-medium px-1 mt-1">{errors.schoolType.message}</p>}
++                  </div>
++
+                   <div className="space-y-2">
+                     <label className="text-[10px] font-bold uppercase tracking-widest text-[#d4d8d0]">Deporte Principal</label>
+                     <Controller
+@@ -925,7 +967,7 @@ export default function RegisterPage() {
+                       )}
+                     />
+                     {errors.sportId && <p className="text-[10px] text-red-500 font-medium px-1 mt-1">{errors.sportId.message}</p>}
+-                    <p className="text-[9px] text-[#8a9186] px-1 italic">Este deporte autogenerará categorías sugeridas para tu academia.</p>
++                    <p className="text-[9px] text-[#8a9186] px-1 italic">Lo usaremos para crear tu primer equipo.</p>
+                   </div>
+                 </div>
+               )}
+diff --git a/frontend/src/pages/SchoolOnboardingPage.tsx b/frontend/src/pages/SchoolOnboardingPage.tsx
+index 47eeea54..c7fcbaf1 100644
+--- a/frontend/src/pages/SchoolOnboardingPage.tsx
++++ b/frontend/src/pages/SchoolOnboardingPage.tsx
+@@ -1,5 +1,5 @@
+ import { useEffect, useState } from 'react';
+-import { useNavigate } from 'react-router-dom';
++import { useNavigate, useSearchParams } from 'react-router-dom';
+ import { useAuth } from '@/contexts/AuthContext';
+ import { supabase } from '@/integrations/supabase/client';
+ import { SchoolOnboardingWizard } from '@/components/onboarding/SchoolOnboardingWizard';
+@@ -23,6 +23,9 @@ export default function SchoolOnboardingPage() {
+     useActiveWorkPage();
+     const { user, profile } = useAuth();
+     const navigate = useNavigate();
++    // «Te falta» del panel abre el asistente en un paso concreto (?paso=coach).
++    const [searchParams] = useSearchParams();
++    const pasoInicial = searchParams.get('paso') ?? undefined;
+     const [loading, setLoading] = useState(true);
+     const [status, setStatus] = useState<any>(null);
+ 
+@@ -104,6 +107,7 @@ export default function SchoolOnboardingPage() {
+         <SchoolOnboardingWizard
+             status={status}
+             variant="full"
++            pasoInicial={pasoInicial}
+             onComplete={() => navigate('/dashboard', { replace: true })}
+             onRefresh={load}
+         />
+diff --git a/frontend/src/pages/SchoolSetupPage.tsx b/frontend/src/pages/SchoolSetupPage.tsx
+index ac498af1..a59a1594 100644
+--- a/frontend/src/pages/SchoolSetupPage.tsx
++++ b/frontend/src/pages/SchoolSetupPage.tsx
+@@ -8,146 +8,151 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
+ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+ import { Building2, Loader2, ArrowRight } from 'lucide-react';
+ import { supabase } from '@/integrations/supabase/client';
++import { getUserFriendlyError } from '@/lib/error-translator';
++import { SCHOOL_TYPE_OPTIONS, isSchoolTypeValue } from '@/lib/schoolTypes';
++import { SportPicker } from '@/components/onboarding/SportPicker';
+ 
+-export default function SchoolSetupPage() {
+-    const { user, profile } = useAuth();
+-    // Note: useSchoolContext is a plain hook (not a shared Context provider),
+-    // so we force-reload after creation to re-resolve the context.
+-    const { toast } = useToast();
+-    const [isLoading, setIsLoading] = useState(false);
+-    const [schoolName, setSchoolName] = useState('');
+-    const [schoolType, setSchoolType] = useState('');
+-
+-    const handleCreateSchool = async (e: React.FormEvent) => {
+-        e.preventDefault();
+-        if (!user || !schoolName.trim()) return;
++// Mensajes que crear_mi_escuela lanza en español (20261123190220): se muestran tal cual.
++const MENSAJES_RPC = [
++  'Ya tienes una academia registrada',
++  'Escribe el nombre de tu academia',
++  'Elige el tipo de organización',
++  'El nombre del deporte es muy largo',
++  'Tu cuenta no es de escuela',
++  'Inicia sesión para registrar tu academia',
++];
+ 
+-        setIsLoading(true);
+-        try {
+-            // 1. Crear Escuela.
+-            //    El trigger `on_school_created` (handle_new_school) crea
+-            //    AUTOMÁTICAMENTE al insertar en schools: school_settings,
+-            //    la "Sede Principal" y la membresía 'owner'. NO los insertamos
+-            //    aquí de nuevo o chocamos con UNIQUE(school_id, profile_id) → 23505.
+-            const { data: school, error: schoolError } = await supabase
+-                .from('schools')
+-                .insert({
+-                    name: schoolName,
+-                    owner_id: user.id,
+-                    school_type: schoolType,
+-                    onboarding_status: 'in_progress',
+-                    onboarding_step: 2
+-                })
+-                .select()
+-                .single();
++/**
++ * «Registra tu Academia»: adonde llega quien eligió el rol Escuela después de
++ * entrar con Google (o un dueño cuya escuela no se creó al registrarse). Pide
++ * los mismos datos que /register: nombre, tipo de organización y deporte.
++ */
++export default function SchoolSetupPage() {
++  const { user, profile } = useAuth();
++  const { toast } = useToast();
++  const [isLoading, setIsLoading] = useState(false);
++  const [schoolName, setSchoolName] = useState('');
++  const [schoolType, setSchoolType] = useState('');
++  const [sport, setSport] = useState('');
++  const [errores, setErrores] = useState<{ nombre?: string; tipo?: string; deporte?: string }>({});
+ 
+-            if (schoolError) throw schoolError;
++  const handleCreateSchool = async (e: React.FormEvent) => {
++    e.preventDefault();
++    if (!user) return;
++    const faltan = {
++      nombre: schoolName.trim().length < 2 ? 'Escribe el nombre de tu academia' : undefined,
++      tipo: !isSchoolTypeValue(schoolType) ? 'Elige el tipo de organización' : undefined,
++      deporte: !sport ? 'El deporte es requerido para academias' : undefined,
++    };
++    setErrores(faltan);
++    if (faltan.nombre || faltan.tipo || faltan.deporte) return;
+ 
+-            // 2. Red de seguridad idempotente: garantiza la membresía 'owner'
+-            //    por si el trigger no estuviera activo en este entorno.
+-            //    ignoreDuplicates evita el 23505 cuando el trigger ya la creó.
+-            const { error: memberError } = await supabase
+-                .from('school_members')
+-                .upsert({
+-                    profile_id: user.id,
+-                    school_id: school.id,
+-                    role: 'owner',
+-                    status: 'active'
+-                }, { onConflict: 'school_id,profile_id', ignoreDuplicates: true });
++    setIsLoading(true);
++    try {
++      // Una sola llamada: la RPC crea la escuela y sus triggers crean, en la misma
++      // transacción, la sede principal, los ajustes, la membresía de dueño y la
++      // prueba gratis. Antes el navegador hacía un INSERT y un UPSERT sueltos.
++      const { error } = await (supabase.rpc as any)('crear_mi_escuela', {
++        p_nombre: schoolName.trim(),
++        p_tipo: schoolType,
++        p_deporte: sport,
++      });
++      if (error) throw error;
+ 
+-            if (memberError) throw memberError;
++      toast({
++        title: '¡Academia registrada!',
++        description: 'Ahora puedes comenzar a configurar tu academia.',
++      });
+ 
+-            toast({
+-                title: "¡Academia registrada!",
+-                description: "Ahora puedes comenzar a configurar tu academia.",
+-            });
++      // Recarga completa para que el contexto de escuela tome la membresía nueva.
++      window.location.href = '/dashboard';
++    } catch (error: any) {
++      console.error('Error creating school:', error);
++      const propio = MENSAJES_RPC.find((m) => String(error?.message ?? '').includes(m));
++      toast({
++        title: 'Error al crear la academia',
++        description: propio ?? getUserFriendlyError(error),
++        variant: 'destructive',
++      });
++    } finally {
++      setIsLoading(false);
++    }
++  };
+ 
+-            // Force full reload to re-resolve school context with new membership
+-            window.location.href = '/dashboard';
+-        } catch (error: any) {
+-            console.error('Error creating school:', error);
+-            toast({
+-                title: "Error al crear la academia",
+-                description: error.message,
+-                variant: "destructive",
+-            });
+-        } finally {
+-            setIsLoading(false);
+-        }
+-    };
++  if (profile?.role !== 'school') {
++    return (
++      <div className="min-h-screen flex items-center justify-center">
++        <p>No tienes permisos para acceder a esta página.</p>
++        <Button onClick={() => window.location.href = '/dashboard'}>Ir al Dashboard</Button>
++      </div>
++    );
++  }
+ 
+-    if (profile?.role !== 'school') {
+-        return (
+-            <div className="min-h-screen flex items-center justify-center">
+-                <p>No tienes permisos para acceder a esta página.</p>
+-                <Button onClick={() => window.location.href = '/dashboard'}>Ir al Dashboard</Button>
++  return (
++    <div className="min-h-screen flex items-center justify-center bg-muted/30 p-4 font-poppins">
++      <Card className="w-full max-w-md shadow-xl border-t-8 border-[#248223]">
++        <CardHeader className="text-center">
++          <div className="bg-[#248223]/10 w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4">
++            <Building2 className="w-8 h-8 text-[#248223]" />
++          </div>
++          <CardTitle className="text-2xl font-bold">Registra tu Academia</CardTitle>
++          <CardDescription>
++            Parece que aún no tienes una academia vinculada. Vamos a crear la primera.
++          </CardDescription>
++        </CardHeader>
++        <CardContent>
++          <form onSubmit={handleCreateSchool} className="space-y-6" noValidate>
++            <div className="space-y-2">
++              <Label htmlFor="schoolName">Nombre de la Academia</Label>
++              <Input
++                id="schoolName"
++                placeholder="Ej: Spirit All Stars Bogotá"
++                value={schoolName}
++                onChange={(e) => setSchoolName(e.target.value)}
++                aria-invalid={!!errores.nombre}
++              />
++              {errores.nombre && <p className="text-sm text-destructive">{errores.nombre}</p>}
+             </div>
+-        );
+-    }
+ 
+-    return (
+-        <div className="min-h-screen flex items-center justify-center bg-muted/30 p-4 font-poppins">
+-            <Card className="w-full max-w-md shadow-xl border-t-8 border-[#248223]">
+-                <CardHeader className="text-center">
+-                    <div className="bg-[#248223]/10 w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4">
+-                        <Building2 className="w-8 h-8 text-[#248223]" />
+-                    </div>
+-                    <CardTitle className="text-2xl font-bold">Registra tu Academia</CardTitle>
+-                    <CardDescription>
+-                        Parece que aún no tienes una academia vinculada. Vamos a crear la primera.
+-                    </CardDescription>
+-                </CardHeader>
+-                <CardContent>
+-                    <form onSubmit={handleCreateSchool} className="space-y-6">
+-                        <div className="space-y-2">
+-                            <Label htmlFor="schoolName">Nombre de la Academia</Label>
+-                            <Input
+-                                id="schoolName"
+-                                placeholder="Ej: Spirit All Stars Bogotá"
+-                                value={schoolName}
+-                                onChange={(e) => setSchoolName(e.target.value)}
+-                                required
+-                            />
+-                        </div>
++            <div className="space-y-2">
++              <Label htmlFor="schoolType">Tipo de organización</Label>
++              <Select value={schoolType} onValueChange={setSchoolType}>
++                <SelectTrigger id="schoolType" aria-invalid={!!errores.tipo}>
++                  <SelectValue placeholder="Selecciona el tipo" />
++                </SelectTrigger>
++                <SelectContent>
++                  {SCHOOL_TYPE_OPTIONS.map((o) => (
++                    <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
++                  ))}
++                </SelectContent>
++              </Select>
++              {errores.tipo && <p className="text-sm text-destructive">{errores.tipo}</p>}
++            </div>
+ 
+-                        <div className="space-y-2">
+-                            <Label htmlFor="schoolType">Tipo de organización</Label>
+-                            <Select onValueChange={setSchoolType} required>
+-                                <SelectTrigger>
+-                                    <SelectValue placeholder="Selecciona el tipo" />
+-                                </SelectTrigger>
+-                                <SelectContent>
+-                                    {/* ⚠️ Los `value` NO son etiquetas: son los que
+-                                        v_school_entitlements mapea a módulos. Decía
+-                                        `academia` (con i), que la vista no reconoce, y
+-                                        una escuela que eligiera esa opción nacía con
+-                                        has_academy=false Y has_reservations=false — sin
+-                                        ningún módulo. Si se agrega una opción acá, tiene
+-                                        que existir en esa lista. */}
+-                                    <SelectItem value="escuela">Escuela Deportiva</SelectItem>
+-                                    <SelectItem value="club">Club Deportivo</SelectItem>
+-                                    <SelectItem value="academy">Academia</SelectItem>
+-                                    <SelectItem value="gimnasio">Gimnasio/Fitness</SelectItem>
+-                                </SelectContent>
+-                            </Select>
+-                        </div>
++            <div className="space-y-2">
++              <Label htmlFor="schoolSport">Deporte principal</Label>
++              <SportPicker id="schoolSport" value={sport} onChange={setSport} invalid={!!errores.deporte} />
++              {errores.deporte
++                ? <p className="text-sm text-destructive">{errores.deporte}</p>
++                : <p className="text-xs text-muted-foreground">Lo usaremos para crear tu primer equipo.</p>}
++            </div>
+ 
+-                        <Button type="submit" className="w-full bg-[#248223] hover:bg-[#1a5d19]" disabled={isLoading}>
+-                            {isLoading ? (
+-                                <>
+-                                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+-                                    Creando academia...
+-                                </>
+-                            ) : (
+-                                <>
+-                                    Continuar al Dashboard
+-                                    <ArrowRight className="ml-2 h-4 w-4" />
+-                                </>
+-                            )}
+-                        </Button>
+-                    </form>
+-                </CardContent>
+-            </Card>
+-        </div>
+-    );
++            <Button type="submit" className="w-full bg-[#248223] hover:bg-[#1a5d19]" disabled={isLoading}>
++              {isLoading ? (
++                <>
++                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
++                  Creando academia...
++                </>
++              ) : (
++                <>
++                  Continuar al Dashboard
++                  <ArrowRight className="ml-2 h-4 w-4" />
++                </>
++              )}
++            </Button>
++          </form>
++        </CardContent>
++      </Card>
++    </div>
++  );
+ }
+diff --git a/supabase/migrations_ledger.json b/supabase/migrations_ledger.json
+index 34fabf68..52b5f708 100644
+--- a/supabase/migrations_ledger.json
++++ b/supabase/migrations_ledger.json
+@@ -1,8 +1,8 @@
+ {
+   "schema": 1,
+   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
+-  "count": 946,
+-  "head": "20261123083815",
++  "count": 947,
++  "head": "20261123190220",
+   "migrations": [
+     {"v":"20260217000001","file":"20260217000001_schema_refactored.sql","sha256":"efc763aeafd8e73e55d3800e7211e9a89f32c7bfc29ffaa4eae56e2147e1455c","added":"","by":""},
+     {"v":"20260218000002","file":"20260218000002_rls_policies_and_indexes.sql","sha256":"592345d79c471f8282e501f07c92b9eb378974ccf50fd2bbd8c3ed7bd1449981","added":"","by":""},
+@@ -949,6 +949,7 @@
+     {"v":"20261120143043","file":"20261120143043_saldo_a_favor_cuenta_abonos_previos.sql","sha256":"25d581ba0a0336d0dab260095a7dff4d36c2ec03c10a2e765ea4f5d426f0f2fc","added":"2026-11-20","by":"Brayan Steven Lopez"},
+     {"v":"20261122112847","file":"20261122112847_whatsapp_avisos_log.sql","sha256":"8342d65d22a8ab57625d7dc08eb17859d8611a4424c11cb0998f1a9947e7ec2a","added":"2026-11-22","by":"Brayan Steven Lopez"},
+     {"v":"20261122113738","file":"20261122113738_whatsapp_avisos_log_revocar_escritura.sql","sha256":"02040a6f6d587cb95e3373d537683300d98aa52b5abdca2a8293370a4f6db4cd","added":"2026-11-22","by":"Brayan Steven Lopez"},
+-    {"v":"20261123083815","file":"20261123083815_banco_horas_dias_de_evento_sin_descuento.sql","sha256":"9cb22a0a34bc84bf44867d7808b60bcba75fcecd5bda2fdf9d48ea6b8cdd524f","added":"2026-11-23","by":"Brayan Steven Lopez"}
++    {"v":"20261123083815","file":"20261123083815_banco_horas_dias_de_evento_sin_descuento.sql","sha256":"9cb22a0a34bc84bf44867d7808b60bcba75fcecd5bda2fdf9d48ea6b8cdd524f","added":"2026-11-23","by":"Brayan Steven Lopez"},
++    {"v":"20261123190220","file":"20261123190220_registro_escuela_tipo_deporte_asistente.sql","sha256":"7b2bad1307fb3e5817135ce52162feed5f1fd12fa2199aba0d87d60b6bd0dbeb","added":"2026-11-24","by":"judegor99"}
+   ]
+ }
