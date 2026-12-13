@@ -169,7 +169,7 @@ COMMAND_TYPES = "open_door,set_group,disable_user,enable_user"
 # Version de este bridge: viaja en el auth y el heartbeat del WebSocket y en cada ack de
 # comando, para que la base sepa QUE codigo corrio (2026-10-23: no habia forma de saber
 # si el PC de Dreamers tenia la version con comandos o una de una sola via).
-BRIDGE_VERSION = "dreamers-ws-2026-12-11.1"
+BRIDGE_VERSION = "dreamers-ws-2026-12-13.1"
 
 DOOR_PULSE_DECISECONDS = int(os.environ.get("SPORTMAPS_BRIDGE_PULSE_DECISECONDS", "2"))
 DEVICE_BY_SERIAL = {d["serial_number"]: d for d in DEVICES}
@@ -893,6 +893,101 @@ def catchup_sweep_loop(state):
         time.sleep(CATCHUP_INTERVAL_SECONDS)
 
 
+# ------------------------------------------------------------------
+# Lista de usuarios del lector (pantalla «IDs del lector»), AUTOMATICA
+# ------------------------------------------------------------------
+# Cada ROSTER_SYNC_INTERVAL_SECONDS lee de cada lector la lista de usuarios (PIN, nombre, si
+# tiene clave/huella) y la manda a SportMaps (POST /bridge/device-users). NO se envian huellas ni
+# plantillas biometricas: solo banderas. La huella se lee unicamente para saber si EXISTE.
+# El interruptor es del lado del servidor (school_settings.access_roster_enabled): si la escuela
+# lo tiene apagado el servidor responde 403 ROSTER_DISABLED y aqui no pasa nada, se reintenta en
+# el siguiente ciclo. SPORTMAPS_BRIDGE_ROSTER_SYNC=0 lo apaga tambien desde esta PC.
+ROSTER_SYNC_ENABLED = os.environ.get("SPORTMAPS_BRIDGE_ROSTER_SYNC", "1") != "0"
+ROSTER_SYNC_INTERVAL_SECONDS = int(os.environ.get("SPORTMAPS_BRIDGE_ROSTER_SYNC_INTERVAL_SECONDS", "21600"))  # 6 h
+ROSTER_SYNC_FIRST_DELAY_SECONDS = int(os.environ.get("SPORTMAPS_BRIDGE_ROSTER_SYNC_FIRST_DELAY_SECONDS", "180"))
+ROSTER_READ_FINGERPRINTS = os.environ.get("SPORTMAPS_BRIDGE_ROSTER_FINGERPRINTS", "1") != "0"
+
+
+def read_device_roster(device):
+    """Lista de usuarios de UN lector (solo lectura). Detiene la captura en vivo mientras lee."""
+    with device_access(device["serial_number"]):
+        zk = ZK(device["ip"], port=device["port"], timeout=DEVICE_CONNECT_TIMEOUT)
+        conn = None
+        try:
+            conn = zk.connect()
+            users = conn.get_users()
+            uids_con_huella = None  # None = no se leyo (NO es «no tiene»)
+            if ROSTER_READ_FINGERPRINTS:
+                try:
+                    uids_con_huella = {t.uid for t in conn.get_templates()}
+                except Exception as e:
+                    log(f"[{device['name']}] roster: no se pudieron leer las huellas ({type(e).__name__}: {e}); "
+                        f"se manda la lista sin ese dato.")
+            salida = []
+            for u in users:
+                try:
+                    pin = int(str(u.user_id).strip())
+                except ValueError:
+                    continue  # SportMaps solo maneja PIN enteros
+                salida.append({
+                    "pin": pin,
+                    "name": (u.name or "").strip(),
+                    "has_password": bool(u.password),
+                    "has_fingerprint": (u.uid in uids_con_huella) if uids_con_huella is not None else None,
+                    "has_face": None,  # pyzk no lee rostros: «sin leer»
+                    "privilege": int(u.privilege),
+                })
+            return salida
+        finally:
+            if conn:
+                try:
+                    conn.disconnect()
+                except Exception:
+                    pass
+
+
+def sync_device_roster(device):
+    t0 = time.monotonic()
+    usuarios = read_device_roster(device)
+    if not usuarios:
+        log(f"[{device['name']}] roster: el lector no devolvio usuarios; no se envia (no se borra la lista anterior).")
+        return
+    resp = requests.post(
+        f"{BACKEND_BASE_URL}/bridge/device-users",
+        headers={"X-Bridge-Api-Key": BRIDGE_API_KEY, "Content-Type": "application/json"},
+        json={"school_id": SCHOOL_ID, "device_serial": device["serial_number"], "users": usuarios},
+        timeout=60,
+    )
+    seg = time.monotonic() - t0
+    if resp.status_code == 403 and "ROSTER_DISABLED" in resp.text:
+        log(f"[{device['name']}] roster: la escuela tiene apagada la lista de usuarios del lector; "
+            f"no se guardo nada. Se reintenta en {ROSTER_SYNC_INTERVAL_SECONDS // 3600} h.")
+        return
+    if resp.status_code != 200:
+        log(f"ERROR [{device['name']}] roster: el servidor respondio {resp.status_code}: {resp.text[:200]}")
+        return
+    r = resp.json()
+    log(f"[{device['name']}] roster: {len(usuarios)} usuarios leidos, guardados={r.get('guardados')} "
+        f"eliminados={r.get('eliminados')} descartados={r.get('descartados')} ({seg:.0f}s)")
+
+
+def roster_sync_loop():
+    if not ROSTER_SYNC_ENABLED:
+        log("Roster del lector: DESACTIVADO en esta PC (SPORTMAPS_BRIDGE_ROSTER_SYNC=0).")
+        return
+    if BRIDGE_API_KEY == "CAMBIAR_ESTA_LLAVE":
+        log("Roster del lector: sin llave del bridge, no se sincroniza.")
+        return
+    time.sleep(ROSTER_SYNC_FIRST_DELAY_SECONDS)
+    while True:
+        for device in DEVICES:
+            try:
+                sync_device_roster(device)
+            except Exception as e:  # un lector caido o un fallo de red no mata el hilo
+                log(f"ERROR [{device['name']}] roster: {type(e).__name__}: {e}")
+        time.sleep(ROSTER_SYNC_INTERVAL_SECONDS)
+
+
 def main():
     log("=== Puente ZKTeco -> SportMaps (Dreamers Gymnastics) ===")
     log(f"Version del bridge: {BRIDGE_VERSION}")
@@ -929,6 +1024,8 @@ def main():
             name=f"live-capture-{device['serial_number']}",
         )
         t.start()
+
+    threading.Thread(target=roster_sync_loop, daemon=True, name="roster-sync").start()
 
     # El barrido de respaldo corre en el hilo principal -- si este proceso
     # muere, la tarea programada lo reinicia entero (ver

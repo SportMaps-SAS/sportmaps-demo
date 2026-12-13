@@ -247,3 +247,19 @@ El archivo que reemplaza es el del commit `16edd9d5` (8-oct) que corría hoy; la
 patch de privilegio de `disable_user`/`enable_user`, no deshabilita administradores y la versión viaja en `auth`/latido/ack. Nada de eso
 se usa hoy (el auto-bloqueo está apagado y el bloqueo real va por `bloqueo_lector_sdk.ps1`).
 
+**Estado (2026-12-13):** BFF y bridge `dreamers-ws-2026-12-11.1` desplegados en Dreamers. Prueba en vivo con el lector de salida en `ip_check_mode='off'`: sin llave 403, con llave 200. Los lectores quedaron en `enforce` con la IP pública vigente (inofensivo con la llave, y sigue protegiendo a quien no la trae).
+
+## Lista de usuarios del lector, automática (2026-12-13)
+
+El bridge (`dreamers-ws-2026-12-13.1`) sincroniza solo la pantalla «IDs del lector»: a los 3 min de arrancar y
+luego cada 6 h lee de cada lector los usuarios (PIN, nombre, si tiene clave/huella) y los manda a
+`POST /bridge/device-users`. No hay nada que correr a mano. **No envía huellas ni plantillas**: la huella se lee
+solo para saber si existe. Cada ciclo deja en `bridge_supervisor.log` una línea `roster: N usuarios leidos, guardados=…`.
+
+- **Interruptor de la escuela (servidor):** `school_settings.access_roster_enabled`. Apagado, el servidor responde
+  `403 ROSTER_DISABLED`, no guarda nada y el bridge lo anota y reintenta en el siguiente ciclo. Es el punto donde
+  la dueña decide si SportMaps conserva los nombres.
+- **Interruptor de la PC:** `SPORTMAPS_BRIDGE_ROSTER_SYNC=0` lo apaga en la PC. Ajustes: `..._ROSTER_SYNC_INTERVAL_SECONDS`
+  (21600), `..._ROSTER_SYNC_FIRST_DELAY_SECONDS` (180), `..._ROSTER_FINGERPRINTS=0` (no leer huellas; más rápido).
+- Mientras lee un lector (segundos), la captura en vivo de ese lector se pausa, igual que con cualquier comando.
+- `sincronizar_usuarios_lector.py` queda solo para pruebas manuales; ya no hace falta correrlo.

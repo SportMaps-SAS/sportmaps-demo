@@ -18,7 +18,7 @@
 import { Router, Request, Response } from 'express';
 import { apiKeyMatches } from '../utils/bridgeApiKey';
 import { supabase } from '../config/supabase';
-import { normalizeRosterUsers, replaceDeviceRoster } from '../services/accessRoster.service';
+import { isRosterEnabled, normalizeRosterUsers, replaceDeviceRoster } from '../services/accessRoster.service';
 
 const router = Router();
 
@@ -237,6 +237,13 @@ router.post('/device-users', async (req: Request, res: Response) => {
       .maybeSingle();
     if (devErr) throw devErr;
     if (!device) return res.status(403).json({ error: 'Ese lector no pertenece a la escuela.', code: 'DEVICE_NOT_IN_SCHOOL' });
+
+    // Interruptor de la escuela (school_settings.access_roster_enabled): sin él NO se guarda nada. El bridge
+    // sincroniza solo y periódicamente; este es el único punto donde la escuela decide si SportMaps
+    // conserva los nombres del lector. El bridge trata este 403 como «apagado, reintento luego».
+    if (!(await isRosterEnabled(schoolId))) {
+      return res.status(403).json({ error: 'La escuela no tiene activada la lista de usuarios del lector.', code: 'ROSTER_DISABLED' });
+    }
 
     const { users: limpios, descartados } = normalizeRosterUsers(users);
     if (limpios.length === 0) {
