@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Minus, Plus, Trash2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Minus, Plus, Search, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -12,6 +12,7 @@ import { currentPeriodBogota, formatPeriodLabel, parsePeriodKey, periodKey, shif
 import { formatPesos, monthsFromToday, newLineDraft, type LineCalc, type MultiLineCalc, type NewLineDraft } from '@/lib/cobrosYPagos';
 import type { ChargeSuggestions } from '@/lib/api/chargeBatches';
 import { CANTIDAD_MAXIMA, articuloElegido, conceptoDeArticulo, tallasDe, valorPorCantidad, type ArticuloDeCatalogo } from '@/lib/catalogoDeArticulos';
+import { agruparCatalogo, detalleDeRepetido, nombresRepetidos, ofreceBuscador, tienePrecio, valorAlElegir } from './catalogoArticulos';
 import { DiscountControl } from './DiscountControl';
 import { HorasAdicionalesLine } from './HorasAdicionalesLine';
 import { DiscountTags } from './DiscountTags';
@@ -56,6 +57,9 @@ export function NewChargeLines({
     const [openDiscount, setOpenDiscount] = useState<Record<string, boolean>>({});
     // La nota interna se esconde tras un botón (rara vez se usa) y se muestra sola si ya trae texto.
     const [openNote, setOpenNote] = useState<Record<string, boolean>>({});
+    // Catálogo de artículos: lista reabierta con «Cambiar» y el homónimo elegido, por línea.
+    const [listaAbierta, setListaAbierta] = useState<Record<string, boolean>>({});
+    const [picked, setPicked] = useState<Record<string, string>>({});
     const today = currentPeriodBogota();
     const months = monthOptions();
 
@@ -120,7 +124,10 @@ export function NewChargeLines({
                 const pastMonth = isMonthly && l.period && monthsFromToday(l.period, today) < 0;
                 const errors = single?.errors ?? multi?.errors ?? [];
                 const ofreceCatalogo = l.category === 'articulos' && articulos.length > 0;
-                const elegido = ofreceCatalogo ? articuloElegido(l.concept, articulos) : null;
+                const elegidoBase = ofreceCatalogo ? articuloElegido(l.concept, articulos) : null;
+                // Con homónimos manda el que se tocó en la lista (si todavía coincide con el detalle).
+                const pickedItem = elegidoBase ? articulos.find((a) => a.id === picked[l.key] && a.name === elegidoBase.item.name) : undefined;
+                const elegido = elegidoBase ? { ...elegidoBase, item: pickedItem ?? elegidoBase.item } : null;
                 const tallasDelElegido = elegido ? tallasDe(elegido.item) : [];
                 return (
                     <div key={l.key} className="rounded-xl border p-2.5 space-y-1.5 bg-background" data-testid={`cyp-line-${idx}`}>
@@ -187,19 +194,38 @@ export function NewChargeLines({
 
                         {ofreceCatalogo && (
                             <div className="space-y-1.5" data-testid={`cyp-articulos-${idx}`}>
-                                <p className="text-[11px] text-muted-foreground">Del catálogo (puedes cambiar el detalle y el valor):</p>
-                                <div className="flex flex-wrap gap-1.5">
-                                    {articulos.map((a) => (
+                                {elegido && (
+                                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border bg-muted/40 px-2.5 py-1.5" data-testid={`cyp-articulos-resumen-${idx}`}>
+                                        <div className="min-w-0 flex-1">
+                                            <p className="truncate text-sm font-medium">{elegido.item.name}</p>
+                                            <p className="text-[11px] text-muted-foreground tabular-nums">
+                                                {l.amount != null && l.amount > 0
+                                                    ? formatPesos(l.amount)
+                                                    : <span className="font-medium text-amber-700 dark:text-amber-400">Sin precio: escribe el valor</span>}
+                                                {elegido.talla ? ` · Talla ${elegido.talla}` : ''}
+                                                {` · Cantidad ${elegido.cantidad}`}
+                                            </p>
+                                        </div>
                                         <Button
-                                            key={a.id} type="button" size="sm" className="h-8 text-xs"
-                                            variant={elegido?.item.id === a.id ? 'default' : 'outline'}
-                                            aria-pressed={elegido?.item.id === a.id}
-                                            onClick={() => update(idx, { concept: conceptoDeArticulo(a, tallasDe(a)[0] ?? null), amount: a.price })}
+                                            type="button" variant="outline" size="sm" className="h-7 px-2 text-xs"
+                                            data-testid={`cyp-articulos-cambiar-${idx}`}
+                                            onClick={() => setListaAbierta((o) => ({ ...o, [l.key]: !o[l.key] }))}
                                         >
-                                            {a.name} · {formatPesos(a.price)}
+                                            {listaAbierta[l.key] ? 'Cerrar lista' : 'Cambiar'}
                                         </Button>
-                                    ))}
-                                </div>
+                                    </div>
+                                )}
+                                {(!elegido || listaAbierta[l.key]) && (
+                                    <ListaCatalogo
+                                        articulos={articulos}
+                                        elegidoId={elegido?.item.id ?? null}
+                                        onElegir={(a) => {
+                                            setPicked((p) => ({ ...p, [l.key]: a.id }));
+                                            setListaAbierta((o) => ({ ...o, [l.key]: false }));
+                                            update(idx, { concept: conceptoDeArticulo(a, tallasDe(a)[0] ?? null), amount: valorAlElegir(a) });
+                                        }}
+                                    />
+                                )}
                                 {elegido && tallasDelElegido.length > 0 && (
                                     <div className="flex flex-wrap items-center gap-1.5">
                                         <span className="text-[11px] text-muted-foreground">Talla:</span>
@@ -216,10 +242,14 @@ export function NewChargeLines({
                                     </div>
                                 )}
                                 {elegido && (() => {
-                                    const cambiarCantidad = (nueva: number) => update(idx, {
-                                        concept: conceptoDeArticulo(elegido.item, elegido.talla, nueva),
-                                        amount: valorPorCantidad(l.amount, elegido.cantidad, nueva, elegido.item.price),
-                                    });
+                                    const cambiarCantidad = (nueva: number) => {
+                                        const valor = valorPorCantidad(l.amount, elegido.cantidad, nueva, elegido.item.price);
+                                        update(idx, {
+                                            concept: conceptoDeArticulo(elegido.item, elegido.talla, nueva),
+                                            // Sin precio no se inventa un $0: el valor sigue vacío hasta que lo escriban.
+                                            amount: valor > 0 ? valor : null,
+                                        });
+                                    };
                                     return (
                                         <div className="flex flex-wrap items-center gap-1.5" data-testid={`cyp-articulos-cantidad-${idx}`}>
                                             <span className="text-[11px] text-muted-foreground">Cantidad:</span>
@@ -376,6 +406,58 @@ export function NewChargeLines({
                         <Plus className="h-4 w-4 mr-1" /> Horas adicionales
                     </Button>
                 )}
+            </div>
+        </div>
+    );
+}
+
+/** Lista del catálogo: buscador (solo con muchos artículos), grupos «Con precio» / «Sin precio» y homónimos distinguibles. */
+function ListaCatalogo({ articulos, elegidoId, onElegir }: {
+    articulos: readonly ArticuloDeCatalogo[];
+    elegidoId: string | null;
+    onElegir: (a: ArticuloDeCatalogo) => void;
+}) {
+    const [consulta, setConsulta] = useState('');
+    const conBuscador = ofreceBuscador(articulos.length);
+    const grupos = useMemo(() => agruparCatalogo(articulos, conBuscador ? consulta : ''), [articulos, consulta, conBuscador]);
+    const repetidos = useMemo(() => nombresRepetidos(articulos), [articulos]);
+    return (
+        <div className="space-y-1.5" data-testid="cyp-articulos-lista">
+            <p className="text-[11px] text-muted-foreground">Del catálogo (puedes cambiar el detalle y el valor):</p>
+            {conBuscador && (
+                <div className="relative">
+                    <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                        aria-label="Buscar artículo" placeholder="Buscar artículo…" className="h-8 pl-7 text-xs"
+                        value={consulta} onChange={(e) => setConsulta(e.target.value)}
+                    />
+                </div>
+            )}
+            {grupos.length === 0 && <p className="text-xs text-muted-foreground">Ningún artículo coincide con «{consulta}».</p>}
+            <div className={conBuscador ? 'max-h-56 space-y-1.5 overflow-y-auto pr-1' : 'space-y-1.5'}>
+                {grupos.map((g) => (
+                    <div key={g.clave} className="space-y-1" data-testid={`cyp-articulos-grupo-${g.clave}`}>
+                        <p className={`text-[10px] font-semibold uppercase tracking-wide ${g.clave === 'sin-precio' ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}>
+                            {g.titulo}{g.clave === 'sin-precio' ? ' · tendrás que escribir el valor' : ''}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                            {g.items.map((a) => {
+                                const extra = detalleDeRepetido(a, repetidos);
+                                const activo = elegidoId === a.id;
+                                return (
+                                    <Button
+                                        key={a.id} type="button" size="sm" className="h-8 text-xs"
+                                        variant={activo ? 'default' : 'outline'}
+                                        aria-pressed={activo}
+                                        onClick={() => onElegir(a)}
+                                    >
+                                        {a.name} · {tienePrecio(a) ? formatPesos(a.price) : 'Sin precio'}{extra ? ` · ${extra}` : ''}
+                                    </Button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                ))}
             </div>
         </div>
     );

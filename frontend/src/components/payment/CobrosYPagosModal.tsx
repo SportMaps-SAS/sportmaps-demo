@@ -79,6 +79,8 @@ import { AplicarSaldoAFavorDialog } from './cobros-y-pagos/AplicarSaldoAFavorDia
 import { esCobroAplicable, formatearPesos, type SaldoDisponibleInfo } from '@/lib/payments/aplicarSaldoAFavor';
 import { leerSaldoDisponible } from '@/lib/payments/aplicarSaldoAFavorApi';
 import { leerSaldoFamilia } from '@/lib/payments/saldoFamiliaApi';
+import { UsarSaldoAFavor, type UsarSaldoDraft } from './cobros-y-pagos/UsarSaldoAFavor';
+import { calcularUsoSaldo, usarSaldoEnCobros } from '@/lib/payments/usarSaldoAFavorApi';
 import { hayQueMostrarFamilia, textoSaldoFamilia, type SaldoFamilia } from '@/lib/payments/saldoFamilia';
 import { NewChargeLines } from './cobros-y-pagos/NewChargeLines';
 import { cargarArticulosDelCatalogo, type ArticuloDeCatalogo } from '@/lib/catalogoDeArticulos';
@@ -247,6 +249,8 @@ export function CobrosYPagosDialog({
         setOverrides([]);
         setSubmitError(null);
         setResult(null);
+        setSaldoFallo(null);
+        setUsarSaldo({ on: false, monto: '' });
         setHorasAparte(null);
     }, [initialMode, initialTeamId]);
 
@@ -349,6 +353,11 @@ export function CobrosYPagosDialog({
     }, [open, mode, schoolId, athleteRef?.id, athleteRef?.type, canDiscount, saldoVersion]);
     // Otro menor u otro modal abierto: vuelve a la lectura desde cero.
     useEffect(() => { setSaldoVersion(0); }, [open, athleteRef?.id]);
+
+    // «Usar saldo a favor» en los cobros nuevos de esta operación (se descuenta DESPUÉS de crearlos).
+    const [usarSaldo, setUsarSaldo] = useState<UsarSaldoDraft>({ on: false, monto: '' });
+    const [saldoFallo, setSaldoFallo] = useState<string | null>(null);
+    useEffect(() => { setUsarSaldo({ on: false, monto: '' }); setSaldoFallo(null); }, [open, athleteRef?.id]);
 
     useEffect(() => {
         if (!open || mode !== 'single' || !athleteRef) { return; }
@@ -466,9 +475,23 @@ export function CobrosYPagosDialog({
     }
     const localErrors = mode === 'single' ? [...single.errors, ...extraErrors] : [...multiCalc.errors, ...extraErrors];
     // Pago sin comprobante: falta quién lo recibió. Frena el botón, no la vista previa.
-    const recibidoErr = mode === 'single' && single.toPay.n > 0
+    const recibidoErr0 = mode === 'single' && single.toPay.n > 0
         ? (recibidoDraftError(payment, today) ?? (payment.on ? errorDeMontoRecibido(payment.amountReceived, single.toPay.total) : null))
         : null;
+    // Saldo a favor propio disponible: el de la lectura por cobro, o el de la ficha de familia si aún no hay cobros abiertos.
+    const saldoPropio = (saldoInfo && saldoInfo.habilitado === false)
+        ? 0
+        : (saldoInfo?.saldoDisponible ?? saldoFamilia?.hermanas.find((h) => h.esActual)?.disponible ?? 0);
+    const saldoBase = mode === 'single' && !newAthleteOn && canDiscount ? single.toCreate.total : 0;
+    const saldoCalc = usarSaldo.on && saldoPropio > 0 && saldoBase > 0 ? calcularUsoSaldo(saldoPropio, saldoBase, usarSaldo.monto) : null;
+    const saldoErr = saldoCalc && saldoCalc.ok === false ? saldoCalc.error : null;
+    const recibidoErr = recibidoErr0 ?? saldoErr;
+    const onUsarSaldoChange = (v: UsarSaldoDraft) => {
+        setUsarSaldo(v);
+        // Saldo y «Ya lo pagaron» son excluyentes: el cobro nace abierto y el saldo lo paga (todo o en parte).
+        if (v.on && payment.on) { pagoTocado.current = true; setLines((ls) => ls.map((l) => ({ ...l, pay: false }))); setPayment({ ...payment, on: false }); }
+    };
+    useEffect(() => { if (payment.on && usarSaldo.on) setUsarSaldo((u) => ({ ...u, on: false })); }, [payment.on, usarSaldo.on]);
 
     // ── Cuerpo y vista previa ──────────────────────────────────────────────────
     const body: ChargeBatchRequest | null = useMemo(() => {
@@ -618,12 +641,29 @@ export function CobrosYPagosDialog({
                 ...(forzar ? { confirmar_duplicado: true } : {}),
             });
             setResult(r);
+            setSaldoFallo(null);
+            let saldoOk = true;
+            if (saldoCalc?.ok === true && schoolId) {
+                const ids = r.payment_ids ?? [];
+                const sr = ids.length
+                    ? await usarSaldoEnCobros({ schoolId, paymentIds: ids, monto: saldoCalc.usado })
+                    : { usado: 0, error: 'No se pudo identificar el cobro creado.' };
+                if (sr.error) {
+                    saldoOk = false;
+                    const msg = `El cobro quedó creado pero no se pudo descontar el saldo: úsalo desde el cobro. ${sr.error}`;
+                    setSaldoFallo(msg);
+                    toast({ title: 'Cobro creado, saldo sin descontar', description: msg, variant: 'destructive' });
+                } else {
+                    setSaldoVersion((v) => v + 1);
+                    toast({ title: 'Saldo a favor descontado', description: `Se descontaron ${formatearPesos(sr.usado)} del saldo.` });
+                }
+            }
             const lineaDeHoras = body.lines.find((x) => x.extra_hours != null && x.enrollment_id);
             setVentaDeHoras(lineaDeHoras && body.athletes[0]
                 ? { athlete: body.athletes[0], enrollment_id: lineaDeHoras.enrollment_id as string, extra_hours: lineaDeHoras.extra_hours as number }
                 : null);
             onSuccess();
-            toast({ title: r.duplicated ? 'Ya estaba registrado' : 'Listo', description: r.duplicated ? 'Esta operación ya se había guardado: no se repitió nada.' : 'La operación quedó guardada.' });
+            if (saldoOk) toast({ title: r.duplicated ? 'Ya estaba registrado' : 'Listo', description: r.duplicated ? 'Esta operación ya se había guardado: no se repitió nada.' : 'La operación quedó guardada.' });
             // Venta de horas adicionales: el cobro ya quedó; lo que sigue es decir QUÉ pasó con las horas.
             const hb = r.hour_bank_grant;
             if (hb) {
@@ -762,7 +802,9 @@ export function CobrosYPagosDialog({
                                         </div>
                                     )}
                                     </>);
-    const paymentNode = (<>{mode === 'single' && (
+    const paymentNode = (<>{mode === 'single' && !newAthleteOn && canDiscount && (
+        <UsarSaldoAFavor disponible={saldoPropio} total={saldoBase} value={usarSaldo} onChange={onUsarSaldoChange} />
+    )}{mode === 'single' && (
                                         <PaymentBlock
                                             compact={v2}
                                             value={payment}
@@ -856,6 +898,7 @@ export function CobrosYPagosDialog({
 
                 {result ? (
                     <div className="flex-1 overflow-y-auto">
+                        {saldoFallo && <p role="alert" className="mx-4 mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs" data-testid="cyp-saldo-fallo">{saldoFallo}</p>}
                         <ResultScreen
                             result={result}
                             onClose={() => onOpenChange(false)}
