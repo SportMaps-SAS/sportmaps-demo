@@ -38,6 +38,7 @@ import { NivelBadge } from '../informe/NivelBadge';
 import { AnalizarJornadaConIA } from '../ia/AnalizarConIA';
 import { SEMAFORO } from '../informe/informeModel';
 import { AspirantesPanel } from './AspirantesPanel';
+import { InformeJornada } from './InformeJornada';
 import { DetalleResultado } from './DetalleResultado';
 import {
   ETIQUETA_ESTADO, FILTROS_VACIOS, armarFilas, cerrables, columnasResumen, conteo, filasAspirantes, filtrarFilas,
@@ -395,7 +396,11 @@ export default function RevisionJornadaPage() {
           <TabsList>
             <TabsTrigger value="resumen">Resumen</TabsTrigger>
             <TabsTrigger value="aspirantes">Aspirantes ({listaAspirantes.length})</TabsTrigger>
+            {(d.rol === 'admin' || d.rol === 'metodologo') && <TabsTrigger value="informe">Informe</TabsTrigger>}
           </TabsList>
+          {(d.rol === 'admin' || d.rol === 'metodologo') && (
+            <TabsContent value="informe" className="mt-4"><InformeJornada jornadaId={j.id} /></TabsContent>
+          )}
           <TabsContent value="resumen" className="mt-4">{resumen}</TabsContent>
           <TabsContent value="aspirantes" className="mt-4">
             {d.aspirantes.isError ? (

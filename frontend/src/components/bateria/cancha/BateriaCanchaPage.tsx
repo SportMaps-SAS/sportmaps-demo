@@ -231,6 +231,11 @@ function PantallaJornada({ schoolId, jornadaId, pruebaClave, base }: {
         {/* Revisar y cerrar, y subir lo que ya está en el Excel: sin esto el entrenador
             solo llegaba al resumen y al importador desde «Configurar pruebas» (admin). */}
         <div className="mt-6 grid gap-2 sm:grid-cols-2">
+          <Button asChild className="min-h-touch w-full gap-2 sm:col-span-2">
+            <Link to={`${base}/${d.jornada.id}/asistencia`}>
+              <ClipboardList className="h-5 w-5" aria-hidden="true" /> Tomar asistencia
+            </Link>
+          </Button>
           <Button asChild variant="secondary" className="min-h-touch w-full gap-2">
             <Link to={`${base}/${d.jornada.id}/resumen`}>
               <ClipboardList className="h-5 w-5" aria-hidden="true" /> Ver resumen y cerrar

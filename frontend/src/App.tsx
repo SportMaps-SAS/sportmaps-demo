@@ -45,6 +45,7 @@ const PendientesPage = lazy(() => import("./components/coach/v2/PendientesPage")
 // Batería de pruebas técnicas y físicas (docs/specs/bateria-de-pruebas.md).
 const BateriaCanchaPage = lazy(() => import("./components/bateria/cancha/BateriaCanchaPage"));
 const BateriaImportarExcelPage = lazy(() => import("./components/bateria/importar/ImportarExcelPage"));
+const BateriaAsistenciaJornadaPage = lazy(() => import("./components/bateria/cancha/AsistenciaJornadaPage"));
 const BateriaRevisionJornadaPage = lazy(() => import("./components/bateria/revision/RevisionJornadaPage"));
 const BateriaConfigurarDesdeDocumentosPage = lazy(() => import("./components/bateria/ia/ConfigurarDesdeDocumentosPage"));
 const BateriaConfiguracionPage = lazy(() => import("./components/bateria/configuracion/ConfiguracionBateriaPage"));
@@ -562,6 +563,11 @@ const App = () => (
                       <Route path="pruebas/:jornadaId/importar" element={
                         <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
                           <BateriaImportarExcelPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="pruebas/:jornadaId/asistencia" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaAsistenciaJornadaPage />
                         </ProtectedRoute>
                       } />
                       <Route path="pruebas/:jornadaId/:pruebaClave" element={
