@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
-  "count": 1028,
-  "head": "20261213113034",
+  "count": 1029,
+  "head": "20261214105320",
   "migrations": [
     {"v":"20260217000001","file":"20260217000001_schema_refactored.sql","sha256":"efc763aeafd8e73e55d3800e7211e9a89f32c7bfc29ffaa4eae56e2147e1455c","added":"","by":""},
     {"v":"20260218000002","file":"20260218000002_rls_policies_and_indexes.sql","sha256":"592345d79c471f8282e501f07c92b9eb378974ccf50fd2bbd8c3ed7bd1449981","added":"","by":""},
@@ -1031,6 +1031,7 @@
     {"v":"20261212001326","file":"20261212001326_adjuntar_soporte_a_pago.sql","sha256":"a40d983f2c758be6fccba314ebe6d08cafe43cfa79b0447040b36f53173c6e09","added":"2026-12-12","by":"Brayan Steven Lopez"},
     {"v":"20261212104359","file":"20261212104359_aplicar_saldo_de_hermana.sql","sha256":"54816845fb1174f7ea54a786ad6a73c1041fd1f3812c984f9f895e8da8dbff4d","added":"2026-12-12","by":"Brayan Steven Lopez"},
     {"v":"20261213102103","file":"20261213102103_registro_tipo_organizacion_y_crear_mi_escuela.sql","sha256":"6c887dadfa063da995f6e6ae6bf1be29bc95495c3ba51393ea47e05fc1f7bae3","added":"2026-12-13","by":"judegor99"},
-    {"v":"20261213113034","file":"20261213113034_bloqueo_borrar_y_restaurar.sql","sha256":"6d03f7e447903924f1c6c75398e35a3cb5bb9d7e7223b2826cf08eb616e447b0","added":"2026-12-13","by":"judegor99"}
+    {"v":"20261213113034","file":"20261213113034_bloqueo_borrar_y_restaurar.sql","sha256":"6d03f7e447903924f1c6c75398e35a3cb5bb9d7e7223b2826cf08eb616e447b0","added":"2026-12-13","by":"judegor99"},
+    {"v":"20261214105320","file":"20261214105320_saldos_a_favor_sin_traspasos.sql","sha256":"2a1babbb16bdb343475ab1e6d8a4c8db5c9a0839413b97eb733b82b1273cf516","added":"2026-12-14","by":"Brayan Steven Lopez"}
   ]
 }

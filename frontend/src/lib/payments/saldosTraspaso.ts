@@ -1,13 +1,11 @@
 /**
  * «Saldos a favor»: separa los traspasos entre hermanas del «Pagó de más» y «Ya descontado».
  *
- * La RPC `saldos_a_favor_escuela` suma por deportista todos los ajustes con origen `saldo_a_favor`.
- * Cuando la administración pasa saldo de una hermana a otra (`aplicar_saldo_a_favor_de_hermana`), esa
- * función deja: un DÉBITO en el cobro de la hermana de origen («Saldo pasado a una hermana …») y un
- * CRÉDITO + su consumo en el cobro de la destinataria («Saldo recibido de una hermana»). Sin separarlos,
- * la destinataria aparece como si hubiera «pagado de más» ese valor. El disponible no cambia.
- *
- * Esto es solo presentación: no toca la base. Distingue los traspasos por el texto fijo de la razón.
+ * Desde la migración 20261214105320 la base (`_saldos_a_favor`) ya NO cuenta el crédito recibido de una
+ * hermana ni su consumo inmediato: la destinataria no aparece como «pagó de más». Esta función ya no
+ * resta nada; solo ANOTA, para mostrarlo en pantalla, cuánto recibió y cuánto pasó cada deportista
+ * (el débito de la que cede el saldo sigue dentro de «Ya descontado»).
+ * Distingue los traspasos por el texto fijo de la razón.
  */
 
 export const RAZON_TRASPASO_RECIBIDO = 'Saldo recibido de una hermana';
@@ -32,7 +30,7 @@ export interface AjusteDeSaldo {
 }
 
 export interface FilaSaldoVista extends FilaSaldo {
-  /** Saldo que esta deportista recibió de una hermana (ya restado de generado/consumido). */
+  /** Saldo que esta deportista recibió de una hermana (la base ya lo excluye de generado/consumido). */
   recibidoDeHermana: number;
   /** Saldo que esta deportista pasó a una hermana (sigue dentro de «Ya descontado»). */
   pasadoAHermana: number;
@@ -71,16 +69,9 @@ export function separarTraspasos(
     }
   }
 
-  return filas.map((f) => {
-    const r = Math.min(recibido.get(f.dueno) ?? 0, f.generado);
-    const e = Math.min(enviado.get(f.dueno) ?? 0, f.consumido);
-    return {
-      ...f,
-      // Lo recibido de una hermana se aplicó de inmediato al cobro destino: salió de las dos columnas.
-      generado: f.generado - r,
-      consumido: Math.max(f.consumido - r, 0),
-      recibidoDeHermana: r,
-      pasadoAHermana: e,
-    };
-  });
+  return filas.map((f) => ({
+    ...f,
+    recibidoDeHermana: recibido.get(f.dueno) ?? 0,
+    pasadoAHermana: Math.min(enviado.get(f.dueno) ?? 0, f.consumido),
+  }));
 }
