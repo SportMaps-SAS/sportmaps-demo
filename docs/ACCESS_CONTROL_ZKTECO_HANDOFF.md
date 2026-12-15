@@ -105,8 +105,11 @@ El dispositivo se identifica solo por `SN` en la URL → cualquiera con el SN pu
 > **Actualización 2026-10-05:** el allowlist existe (global por env var + por dispositivo con `ip_check_mode`,
 > ver [`specs/adms-ip-allowlist-per-device.md`](specs/adms-ip-allowlist-per-device.md)) pero la IP pública de GYM RM
 > **cambió** (`.103` → `.149`) y ya tumbó el canal una vez; y detrás de Render la IP del cliente sale de
-> `cf-connecting-ip`, no de `req.ip` (ver `docs/gotchas-tecnicos.md`). Sigue pendiente una ingesta autenticada
-> para los bridges (`INF-16` en el roadmap).
+> `cf-connecting-ip`, no de `req.ip` (ver `docs/gotchas-tecnicos.md`).
+>
+> **Actualización 2026-12-11:** la IP de Dreamers cambió y se perdieron 9 días de marcaciones. `INF-16` queda construido:
+> `/iclock/*` acepta `X-Bridge-Api-Key` de los bridges con `has_local_bridge` sin mirar la IP (ver
+> [`specs/adms-ip-allowlist-per-device.md`](specs/adms-ip-allowlist-per-device.md)); desplegado y probado en vivo el 2026-12-13.
 
 ---
 

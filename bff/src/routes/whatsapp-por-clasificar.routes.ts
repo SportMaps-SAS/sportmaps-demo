@@ -5,6 +5,7 @@
  *   GET   /api/v1/whatsapp/:schoolId/por-clasificar/duenos?q=           → deportistas / prospectos para asignar
  *   GET   /api/v1/whatsapp/:schoolId/por-clasificar/cobros-abiertos?q=  → cobros donde aplicarlo
  *   POST  /api/v1/whatsapp/:schoolId/por-clasificar/:id/aplicar         { payment_id } | { payment_ids: [2..8] }
+ *   POST  /api/v1/whatsapp/:schoolId/por-clasificar/:id/repartir        { allocations:[{payment_id,monto}] } (suma ≤ comprobante; el sobrante queda a favor)
  *   POST  /api/v1/whatsapp/:schoolId/por-clasificar/:id/crear-servicio  { item_id, opcion?, dueno:{tipo,id} }
  *   GET   /api/v1/whatsapp/:schoolId/por-clasificar/sin-soporte         → descartados «ya lo registré» cuyo archivo no está en ningún pago
  *   GET   /api/v1/whatsapp/:schoolId/por-clasificar/pagos-registrados?q=&monto= → pagos ya registrados donde poner el soporte
@@ -26,6 +27,7 @@
 
 import { Router, Response } from 'express';
 import { z } from 'zod';
+import { createClient } from '@supabase/supabase-js';
 import { supabase } from '../config/supabase';
 import { requireAuth, type AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { administraEstaEscuela } from './whatsapp-admin.routes';
@@ -698,6 +700,58 @@ router.post('/:schoolId/por-clasificar/:id/crear-servicio', requireAuth, async (
     }
     req.log?.info({ schoolId, id, paymentId: cobro.paymentId, item: item_id, abono: cobro.esAbono, por: req.user.id }, '[wa-por-clasificar] cobro de servicio creado');
     return res.json({ ok: true, payment_id: cobro.paymentId, es_abono: cobro.esAbono, veredicto: r.ok ? r.veredicto.verdict : null });
+});
+
+// ── POST /:id/repartir — un comprobante en varios cobros, sin exigir suma exacta ───────────────────────────────
+const RepartirSchema = z.object({
+    allocations: z.array(z.object({
+        payment_id: UUID,
+        monto: z.number().positive().finite().max(1e11),
+    })).min(1).max(8),
+});
+
+/** codigo de la RPC `repartir_comprobante` → HTTP. */
+const HTTP_REPARTO: Record<string, number> = {
+    monto_invalido: 400, suma_excede: 400, varios_duenos: 400,
+    sin_permiso: 403,
+    no_encontrada: 404, cobro_no_encontrado: 404,
+    cola_cerrada: 409, cobro_no_abierto: 409, pago_cambio: 409, sin_archivo: 409, referencia_ya_usada: 409,
+};
+
+/**
+ * Reparte el comprobante entre cobros de la MISMA persona (suma ≤ monto del comprobante; el sobrante queda como saldo a favor).
+ * Todo ocurre en la RPC `repartir_comprobante` (una transacción, FOR UPDATE sobre la fila, alcance de administración adentro),
+ * llamada con la SESIÓN de quien la pide: la RPC lee `auth.uid()`, así que no puede ir con la llave de servicio.
+ * NADA se aprueba: los cobros quedan «En revisión» y la escuela aprueba en Pagos como siempre.
+ */
+router.post('/:schoolId/por-clasificar/:id/repartir', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const { schoolId, id } = req.params as { schoolId: string; id: string };
+    if (!(await administraEstaEscuela(req.user.id, schoolId))) return res.status(403).json({ error: 'forbidden' });
+    if (!UUID.safeParse(id).success) return res.status(400).json({ error: 'datos_invalidos' });
+    const parsed = RepartirSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'datos_invalidos', details: parsed.error.issues });
+    const unicos = new Set(parsed.data.allocations.map((a) => a.payment_id));
+    if (unicos.size !== parsed.data.allocations.length) return res.status(400).json({ error: 'cobros_repetidos' });
+
+    const token = req.headers.authorization?.split(' ')[1];
+    const userClient = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_ANON_KEY!, {
+        global: { headers: { Authorization: `Bearer ${token}` } },
+    });
+    const { data, error } = await userClient.rpc('repartir_comprobante', {
+        p_school_id: schoolId, p_queue_id: id, p_allocations: parsed.data.allocations,
+    });
+    if (error) {
+        req.log?.error({ schoolId, id, err: error.message }, '[wa-por-clasificar] repartir_comprobante falló');
+        return res.status(500).json({ error: 'repartir_fallo', detalle: error.message });
+    }
+    const r = (data ?? {}) as Record<string, any>;
+    if (r.ok !== true) {
+        const codigo = String(r.codigo ?? 'repartir_fallo');
+        const { ok: _ok, codigo: _c, ...resto } = r;
+        return res.status(HTTP_REPARTO[codigo] ?? 500).json({ error: codigo, ...resto });
+    }
+    req.log?.info({ schoolId, id, cobros: parsed.data.allocations.length, sobrante: r.sobrante, por: req.user.id }, '[wa-por-clasificar] comprobante repartido');
+    return res.json({ ok: true, aplicados: r.aplicados ?? [], sobrante: Number(r.sobrante ?? 0), payment_id: r.payment_id_principal ?? null });
 });
 
 export default router;

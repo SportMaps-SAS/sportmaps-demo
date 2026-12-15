@@ -1,6 +1,6 @@
 import { supabase } from '../config/supabase';
 import { wakeSchool } from '../services/bridgeWsHub';
-import { getAccessBlockMechanism, buildBlockCommand, computeIsBlocked, athleteKey, BLOCK_COMMAND_TYPES } from '../utils/accessBlockMechanism';
+import { getAccessBlockMechanism, buildBlockCommand, computeIsBlocked, devicesForBlock, athleteKey, BLOCK_COMMAND_TYPES } from '../utils/accessBlockMechanism';
 import { FILTRO_SOLO_MENSUALIDAD } from '../services/payment-accounts';
 
 /**
@@ -90,7 +90,16 @@ async function reconcileSchool(schoolId: string): Promise<{ blocked: number; unb
   // dispositivo (ej. el otro lector con IP mala) se daba por "ya bloqueado"
   // y este job dejaba de reintentarlo en el que faltaba.
   const mechanism = await getAccessBlockMechanism(schoolId);
-  const activeDeviceIds = devices.map((d: any) => d.id as string);
+  // 'delete_restore' BORRA credenciales del lector: no se automatiza por accidente. Solo corre si
+  // alguien lo activa a propósito (ACCESS_AUTO_BLOCK_DELETE_RESTORE=true). Antes de hacerlo,
+  // extender uq_device_commands_bloqueo_job_pendiente a block_user_sdk/restore_user_sdk (hoy solo
+  // cubre set_group/disable_user/enable_user) y probar el ciclo completo con un usuario de prueba.
+  if (mechanism === 'delete_restore' && process.env.ACCESS_AUTO_BLOCK_DELETE_RESTORE !== 'true') {
+    return { blocked: 0, unblocked: 0 };
+  }
+  // 'delete_restore' solo actúa (y solo cuenta) sobre los lectores de entrada.
+  const targetDevices = devicesForBlock(mechanism, devices as any[]);
+  const activeDeviceIds = targetDevices.map((d: any) => d.id as string);
 
   const { data: lastCmds } = await supabase
     .from('device_commands')
@@ -123,7 +132,8 @@ async function reconcileSchool(schoolId: string): Promise<{ blocked: number; unb
     .gte('issued_at', dayStartUtc.toISOString());
   const manuallyEnabledToday = new Set<number>();
   (manualCmds ?? []).forEach((c: any) => {
-    const isUnblock = c.command_type === 'enable_user' || (c.command_type === 'set_group' && c.metadata?.group === 1);
+    const isUnblock = c.command_type === 'enable_user' || c.command_type === 'restore_user_sdk'
+      || (c.command_type === 'set_group' && c.metadata?.group === 1);
     if (isUnblock && c.metadata?.pin !== undefined) manuallyEnabledToday.add(Number(c.metadata.pin));
   });
 
@@ -141,7 +151,7 @@ async function reconcileSchool(schoolId: string): Promise<{ blocked: number; unb
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
   const commandsFor = (pin: number, action: 'block' | 'unblock'): QueuedCommand[] => {
     const { command_type, metadata } = buildBlockCommand(mechanism, pin, action, { reason: 'overdue_auto' });
-    return devices.map((d: any) => ({
+    return targetDevices.map((d: any) => ({
       school_id: schoolId, device_id: d.id,
       command_type, direction: d.direction === 'both' ? 'entry' : d.direction,
       status: 'pending', issued_by: null, expires_at: expiresAt,

@@ -37,7 +37,18 @@ describe('buildSignupMetadata', () => {
     expect(md).not.toHaveProperty('sport_id');
   });
 
-  it('no engorda el JWT: categorías sugeridas, referido y tipo de escuela no viajan', () => {
+  it('la academia lleva el tipo de organización que eligió (lista blanca)', () => {
+    for (const tipo of ['escuela', 'club', 'academy', 'gimnasio']) {
+      expect(buildSignupMetadata({ ...base, school_type: tipo }).school_type).toBe(tipo);
+    }
+  });
+
+  it('el tipo de organización solo viaja para la academia', () => {
+    expect(buildSignupMetadata({ ...base, role: 'parent', school_type: 'club' })).not.toHaveProperty('school_type');
+    expect(buildSignupMetadata({ ...base, role: 'facility_manager', school_type: 'club' })).not.toHaveProperty('school_type');
+  });
+
+  it('no engorda el JWT: categorías sugeridas, referido y un tipo fuera de la lista no viajan', () => {
     const md = buildSignupMetadata({
       ...base,
       sport_name: 'Voleibol',

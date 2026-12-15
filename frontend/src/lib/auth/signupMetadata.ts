@@ -11,9 +11,14 @@
 //  - `suggested_categories` NO se envía. user_metadata viaja dentro del JWT en
 //    cada petición; una lista de categorías lo engordaría para todos los usos.
 //    Con `sport_name` basta para derivarlas cuando haga falta.
-//  - `referral_code` y `school_type` tampoco: hoy no llegan y encenderlos cambia
-//    comportamiento (referidos, tipo de escuela) que no es de este arreglo.
+//  - `referral_code` tampoco: hoy no llega y encenderlo cambia los referidos.
+//  - `school_type` viaja desde 2026-12-01 solo para la academia y solo con un
+//    valor de la lista blanca (escuela | club | academy | gimnasio):
+//    fn_schools_type_from_signup lo copia a la escuela (20261213102103).
+//    'venue' y 'event_organizer' los fija handle_new_user según el rol.
 // ============================================================================
+
+import { isSchoolTypeValue } from '@/lib/schoolTypes';
 
 export interface SignupUserData {
   full_name?: string | null;
@@ -25,6 +30,7 @@ export interface SignupUserData {
   sport_id?: string | number | null;
   sport_name?: string | null;
   whatsapp_consent?: boolean | null;
+  school_type?: string | null;
   // RegisterPage arma más campos; se ignoran acá (ver arriba).
   [extra: string]: unknown;
 }
@@ -50,8 +56,11 @@ export function buildSignupMetadata(userData: SignupUserData): Record<string, un
     metadata.whatsapp_consent = true;
   }
 
-  // El deporte solo tiene sentido para quien crea una academia.
+  // El deporte y el tipo solo tienen sentido para quien crea una academia.
   if (userData.role === 'school') {
+    if (isSchoolTypeValue(userData.school_type)) {
+      metadata.school_type = userData.school_type;
+    }
     const sportName = typeof userData.sport_name === 'string' ? userData.sport_name.trim() : '';
     if (sportName && sportName.length <= MAX_SPORT_NAME) {
       metadata.sport_name = sportName;

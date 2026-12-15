@@ -109,8 +109,12 @@ async function login(usuario) {
  * @param {(ui)=>Promise<void>} [o.preparar] acciones antes del primer paso (quedan fuera del video)
  * @param {boolean} [o.movil]  video vertical de celular: subtitulo en una franja debajo de la pantalla, sin tapar la barra de pestanas
  * @param {boolean} [o.webgl]  visor 3D de la pizarra: sin el piso de fps (el WebGL es por software)
+ * @param {string}  [o.fotos]  carpeta: al final de cada paso guarda paso-NN.png SIN subtítulo ni cursor
+ *                              (para el PDF y la guía interactiva, sincronizadas con el video)
+ *
+ * `usuario` puede ser null: graba sin sesión (p. ej. el registro, que empieza deslogueado).
  */
-export async function grabar({ nombre, usuario, inicio, esperar, pasos, trabajo, viewport = { width: 1440, height: 810 }, almacenamiento = {}, preparar, webgl = false, movil = false }) {
+export async function grabar({ nombre, usuario, inicio, esperar, pasos, trabajo, viewport = { width: 1440, height: 810 }, almacenamiento = {}, preparar, webgl = false, movil = false, fotos = null }) {
   if (movil) viewport = { width: 390, height: 780 };
   const escala = movil ? 2 : 1;
   const dirTts = path.join(trabajo, 'tts'); fs.mkdirSync(dirTts, { recursive: true });
@@ -119,7 +123,7 @@ export async function grabar({ nombre, usuario, inicio, esperar, pasos, trabajo,
   console.log(`Voz ${VOZ}: generando ${pasos.length} frases…`);
   const audios = pasos.map((p) => tts(p.dice, dirTts));
 
-  const sesion = await login(usuario);
+  const sesion = usuario ? await login(usuario) : null;
 
   // Chromium headless ya trae WebGL por software (SwiftShader); forzarlo con --use-angle
   // vuelve lento todo el navegador. Para el 3D basta con quitar el piso de fps.
@@ -128,8 +132,8 @@ export async function grabar({ nombre, usuario, inicio, esperar, pasos, trabajo,
   if (movil) await ctx.addInitScript(() => { window.__sinCap = true; });
   if (webgl) await ctx.addInitScript(() => { window.__TACTICAL3D_MIN_FPS__ = 0; });
   await ctx.addInitScript(([k, v]) => {
-    try { if (!sessionStorage.getItem('__sesionFija')) localStorage.setItem(k, v); localStorage.setItem('sm_push_banner_dismissed', '1'); } catch {}
-  }, ['sb-127-auth-token', JSON.stringify(sesion)]);
+    try { if (v && !sessionStorage.getItem('__sesionFija')) localStorage.setItem(k, v); localStorage.setItem('sm_push_banner_dismissed', '1'); } catch {}
+  }, ['sb-127-auth-token', sesion ? JSON.stringify(sesion) : null]);
   // Valores fijos de localStorage (p. ej. interruptores de QA como 'sportmaps:cobros-y-pagos').
   await ctx.addInitScript((kv) => { try { for (const [k, v] of Object.entries(kv)) localStorage.setItem(k, v); } catch {} }, almacenamiento);
   await ctx.addInitScript(OVERLAY);
@@ -188,6 +192,13 @@ export async function grabar({ nombre, usuario, inicio, esperar, pasos, trabajo,
       await sleep(300);
       await page.screenshot({ path: path.join(trabajo, `ensayo-${String(i + 1).padStart(2, '0')}.png`) });
     } else await Promise.all([p.hace ? p.hace(ui) : Promise.resolve(), sleep(audios[i].seg * 1000 + (p.pausa ?? 450))]);
+    if (fotos && !ENSAYO) {
+      // Foto limpia del final del paso: se esconden subtítulo y cursor solo para la captura.
+      fs.mkdirSync(fotos, { recursive: true });
+      await page.evaluate(() => { for (const id of ['__cap', '__cur']) { const e = document.getElementById(id); if (e) e.style.visibility = 'hidden'; } });
+      await page.screenshot({ path: path.join(fotos, `paso-${String(i + 1).padStart(2, '0')}.png`) });
+      await page.evaluate(() => { for (const id of ['__cap', '__cur']) { const e = document.getElementById(id); if (e) e.style.visibility = ''; } if (window.__sinCap) { const c = document.getElementById('__cap'); if (c) c.style.visibility = 'hidden'; } });
+    }
   }
   if (ENSAYO) { await ctx.close(); await browser.close(); console.log(`Ensayo OK: ${pasos.length} pasos`); return null; }
   await sleep(900);

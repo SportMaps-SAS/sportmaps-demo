@@ -6,6 +6,8 @@ reiniciarPagos();
 
 const COMPROBANTE = path.resolve(here, '../dreamers/comprobante-ejemplo.png');
 const pagar = (ui) => ui.page.getByRole('button', { name: /^Pagar \d+ cobro/ });
+/** Cobros de un hijo que siguen marcados (cada tarjeta es la casilla; el orden cambia al desmarcar). */
+const marcadosDe = (ui, nombre) => ui.page.getByRole('checkbox', { checked: true }).filter({ hasText: nombre });
 const yaTransferi = (ui) => ui.page.getByRole('button', { name: /Ya transferí/ }).or(texto(ui.page, /Ya transferí/));
 
 await video({
@@ -15,7 +17,7 @@ await video({
   esperar: 'Por pagar',
   pasos: [
     {
-      dice: 'En Pagos ves cuánto debes en total. Cada cobro viene ya marcado: si los quieres pagar todos, no tienes que tocar nada más.',
+      dice: 'En Pagos ves cuánto debes en total. Si tienes varios hijos, paga primero todo lo de un hijo y después todo lo del otro.',
       hace: (ui) => ui.mover(texto(ui.page, /Debes \$/)),
     },
     {
@@ -23,12 +25,13 @@ await video({
       hace: (ui) => ui.mover(texto(ui.page, /Incluye recargo por mora/)),
     },
     {
-      dice: 'Para dejar uno por fuera, desmárcalo. El botón de abajo se recalcula solo.',
+      dice: 'Por eso, antes de pagar, desmarca los cobros del otro hijo. El botón de abajo se recalcula solo.',
       hace: async (ui) => {
-        await ui.clic(ui.page.getByRole('checkbox').first());
-        await ui.sleep(900);
+        for (let i = 0; i < 8 && (await marcadosDe(ui, 'Sofía').count()) > 0; i++) {
+          await ui.clic(marcadosDe(ui, 'Sofía').first());
+          await ui.sleep(500);
+        }
         await ui.mover(pagar(ui));
-        await ui.clic(ui.page.getByRole('checkbox').first());
       },
     },
     {
@@ -69,9 +72,15 @@ await video({
       },
     },
     {
-      dice: 'Ese cobro pasa a En revisión hasta que la escuela compare el comprobante con su cuenta. Cuando lo aprueba, pasa a Pagados y te llega un aviso.',
+      dice: 'Recuerda: una transferencia por hijo. Nunca juntes en la misma los cobros de dos hijos. Si una transferencia cubre varios cobros del mismo hijo, avísale a la escuela para que la aplique a todos.',
       hace: async (ui) => {
         await ui.ir('/my-payments', 'Por pagar');
+        await ui.sleep(600);
+      },
+    },
+    {
+      dice: 'Ese cobro pasa a En revisión hasta que la escuela compare el comprobante con su cuenta. Cuando lo aprueba, pasa a Pagados y te llega un aviso.',
+      hace: async (ui) => {
         await ui.rueda(900);
         await ui.sleep(600);
         await ui.mover(texto(ui.page, 'En revisión'));

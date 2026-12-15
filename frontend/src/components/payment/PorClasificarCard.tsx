@@ -28,9 +28,10 @@ import { Textarea } from '@/components/ui/textarea';
 import {
     Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
-import { FileText, Inbox, Loader2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, FileText, Inbox, Loader2, X } from 'lucide-react';
 import { detalleLegible } from '@/lib/whatsapp/motivosLegibles';
 import { convocatoriaSugerida } from './porClasificarConvocatoria';
+import { ordenPorDefecto, repartoAutomatico, resumenReparto } from './repartoComprobante';
 import { PROCESOS, procesoDeFila, type Proceso } from './porClasificarProceso';
 
 export interface FilaPorClasificar {
@@ -132,6 +133,21 @@ export function explicarErrorDeAplicar(e: { error?: string; suma?: number; monto
         case 'sin_lectura': return 'El comprobante no tiene lectura guardada: aplícalo a mano en Pagos.';
         case 'ya_cerrada': return 'Este comprobante ya se cerró.';
         default: return 'No se pudo aplicar. Intenta de nuevo.';
+    }
+}
+
+/** Errores de «Repartir comprobante». */
+export function explicarErrorDeRepartir(codigo?: string): string {
+    switch (codigo) {
+        case 'sin_permiso': return 'No tienes permiso para repartir comprobantes en esta escuela.';
+        case 'cola_cerrada': return 'Este comprobante ya se cerró: otra persona lo resolvió. Actualiza la lista.';
+        case 'suma_excede': return 'Lo repartido pasa del valor del comprobante. Baja algún monto.';
+        case 'monto_invalido': return 'Hay un monto inválido: cada cobro debe llevar más de $0 y no pasar de su saldo.';
+        case 'varios_duenos': return 'Los cobros tienen que ser de la misma persona: un comprobante no se reparte entre familias.';
+        case 'cobro_no_abierto': return 'Uno de los cobros ya no está abierto (se pagó, se anuló o está en revisión). Vuelve a buscar.';
+        case 'pago_cambio': return 'Un cobro cambió mientras se repartía. No se guardó nada: reintenta.';
+        case 'sin_archivo': return 'Este comprobante no tiene archivo guardado.';
+        default: return 'No se pudo repartir. Intenta de nuevo.';
     }
 }
 
@@ -269,7 +285,7 @@ export function PorClasificarCard({ schoolId, onCambio, enPestana = false }: { s
             {aplicar && (
                 <AplicarDialog schoolId={schoolId} fila={aplicar}
                     onClose={() => setAplicar(null)}
-                    onListo={async () => { setAplicar(null); await alResolver('Comprobante aplicado: quedó en «Cobros por Aprobar»'); }} />
+                    onListo={async (titulo) => { setAplicar(null); await alResolver(titulo); }} />
             )}
             {descartar && (
                 <DescartarDialog fila={descartar}
@@ -412,15 +428,18 @@ function CrearCobroDialog({ schoolId, fila, servicios, onClose, onListo }: {
     );
 }
 
-// ── Aplicar a un cobro abierto ──────────────────────────────────────────────
+// ── Repartir un comprobante entre uno o varios cobros ───────────────────────
 
 function AplicarDialog({ schoolId, fila, onClose, onListo }: {
-    schoolId: string; fila: FilaPorClasificar; onClose: () => void; onListo: () => void | Promise<void>;
+    schoolId: string; fila: FilaPorClasificar; onClose: () => void; onListo: (titulo: string) => void | Promise<void>;
 }) {
     const [q, setQ] = useState('');
     const [resultados, setResultados] = useState<CobroAbierto[]>([]);
-    // Varios cobros: un comprobante largo puede pagar la mensualidad + otros cobros de la misma persona.
+    // Cobros marcados, EN el orden en que se reparte el comprobante.
     const [elegidos, setElegidos] = useState<CobroAbierto[]>([]);
+    // Montos que la escuela escribió a mano (el resto lo calcula el reparto automático).
+    const [manuales, setManuales] = useState<Record<string, number>>({});
+    const [ordenManual, setOrdenManual] = useState(false);
     const [enviando, setEnviando] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const temporizador = useRef<ReturnType<typeof setTimeout>>();
@@ -440,25 +459,58 @@ function AplicarDialog({ schoolId, fila, onClose, onListo }: {
 
     const monto = Number(fila.monto);
     const saldoDe = (c: CobroAbierto) => c.saldo ?? c.monto;
-    const suma = elegidos.reduce((s, c) => s + saldoDe(c), 0);
-    const diferencia = monto - suma;
-    const estaElegido = (c: CobroAbierto) => elegidos.some((e) => e.id === c.id);
-    const alternar = (c: CobroAbierto) => setElegidos((prev) => (prev.some((e) => e.id === c.id) ? prev.filter((e) => e.id !== c.id) : [...prev, c]));
+    const paraReparto = elegidos.map((c) => ({ id: c.id, saldo: saldoDe(c) }));
+    const montos = repartoAutomatico(paraReparto, monto, manuales);
     const duenos = new Set(elegidos.map((c) => c.dueno ?? c.id));
     const mezcla = elegidos.length > 1 && duenos.size > 1;
-    const varios = elegidos.length > 1;
-    // Uno: como siempre (queda en revisión; abono o pago completo lo decide quien aprueba). Varios: tienen que sumar el comprobante.
-    const puedeAplicar = elegidos.length === 1 || (varios && !mezcla && Math.abs(diferencia) <= 1);
+    const resumen = resumenReparto(paraReparto, montos, monto, mezcla);
+    const estaElegido = (c: CobroAbierto) => elegidos.some((e) => e.id === c.id);
+
+    const alternar = (c: CobroAbierto) => {
+        if (estaElegido(c)) { quitar(c.id); return; }
+        setElegidos((prev) => {
+            const sig: CobroAbierto[] = [...prev, { ...c, saldo: saldoDe(c) }];
+            return ordenManual ? sig : ordenPorDefecto(sig.map((x) => ({ ...x, saldo: saldoDe(x) })));
+        });
+    };
+    const quitar = (id: string) => {
+        setElegidos((prev) => prev.filter((e) => e.id !== id));
+        setManuales((prev) => { const { [id]: _omitido, ...resto } = prev; return resto; });
+    };
+    const mover = (i: number, d: -1 | 1) => {
+        setOrdenManual(true);
+        setElegidos((prev) => {
+            const j = i + d;
+            if (j < 0 || j >= prev.length) return prev;
+            const sig = [...prev]; [sig[i], sig[j]] = [sig[j], sig[i]];
+            return sig;
+        });
+    };
+    const editar = (id: string, valor: string) => {
+        const n = valor.trim() === '' ? 0 : Number(valor);
+        setManuales((prev) => ({ ...prev, [id]: Number.isFinite(n) ? n : 0 }));
+    };
 
     const confirmar = async () => {
-        if (!elegidos.length) return;
+        if (!resumen.valido) return;
         setEnviando(true); setError(null);
         try {
-            await bffClient.post(`/api/v1/whatsapp/${schoolId}/por-clasificar/${fila.id}/aplicar`,
-                varios ? { payment_ids: elegidos.map((c) => c.id) } : { payment_id: elegidos[0].id });
-            await onListo();
+            // Un solo cobro y el comprobante cubre justo su valor: el camino de siempre (/aplicar) como respaldo.
+            if (elegidos.length === 1 && resumen.asignaciones.length === 1 && Math.abs(monto - resumen.asignaciones[0].monto) <= 1) {
+                await bffClient.post(`/api/v1/whatsapp/${schoolId}/por-clasificar/${fila.id}/aplicar`, { payment_id: elegidos[0].id });
+                await onListo('Comprobante aplicado: quedó en «Cobros por Aprobar»');
+                return;
+            }
+            const r = await bffClient.post<{ ok?: boolean; codigo?: string; aplicados?: { payment_id: string; monto: number }[]; sobrante?: number }>(
+                `/api/v1/whatsapp/${schoolId}/por-clasificar/${fila.id}/repartir`, { allocations: resumen.asignaciones });
+            if (r && r.ok === false) { setError(explicarErrorDeRepartir(r.codigo)); return; }
+            const n = r?.aplicados?.length ?? resumen.asignaciones.length;
+            const sobra = Number(r?.sobrante ?? resumen.sobrante);
+            await onListo(`Comprobante repartido en ${n} ${n === 1 ? 'cobro' : 'cobros'}: quedaron en «Cobros por Aprobar»`
+                + (sobra > 0 ? ` y quedaron ${cop(sobra)} de saldo a favor` : ''));
         } catch (e: any) {
-            setError(explicarErrorDeAplicar(e?.body ?? e?.data ?? { error: e?.code ?? e?.message }));
+            const cuerpo = e?.body ?? e?.data ?? {};
+            setError(explicarErrorDeRepartir(cuerpo.codigo ?? e?.code ?? cuerpo.error));
         } finally { setEnviando(false); }
     };
 
@@ -466,21 +518,22 @@ function AplicarDialog({ schoolId, fila, onClose, onListo }: {
         <Dialog open onOpenChange={(o) => !o && onClose()}>
             <DialogContent className="max-w-lg">
                 <DialogHeader>
-                    <DialogTitle>Aplicar a uno o varios cobros</DialogTitle>
+                    <DialogTitle>Repartir comprobante</DialogTitle>
                     <DialogDescription>
-                        Comprobante de {cop(monto)}. Busca por el nombre del deportista o el concepto y marca los cobros que paga: si paga varios
-                        (mensualidad, torneos…) márcalos todos y tienen que sumar el comprobante. Queda «En revisión» y tú lo apruebas después.
+                        Comprobante de {cop(monto)}. Busca por el nombre del deportista o el concepto y marca los cobros que paga. Se reparte en orden
+                        (primero lo vencido) y puedes cambiar el orden o el monto de cada cobro. Lo que sobre queda como saldo a favor de la familia.
+                        Queda «En revisión» y tú lo apruebas después.
                     </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-3">
                     <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ej.: Mariana, Mensualidad noviembre, Clínica…" aria-label="Buscar cobro" />
                     {resultados.length > 0 ? (
-                        <div className="max-h-52 space-y-1 overflow-auto rounded border p-1" role="group" aria-label="Cobros abiertos">
+                        <div className="max-h-40 space-y-1 overflow-auto rounded border p-1" role="group" aria-label="Cobros abiertos">
                             {resultados.map((c) => (
                                 <label key={c.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted">
                                     <input type="checkbox" checked={estaElegido(c)} onChange={() => alternar(c)} aria-label={`${c.concepto} ${cop(saldoDe(c))}`} />
                                     <span className="min-w-0 flex-1 truncate">{c.concepto}</span>
-                                    <span className="shrink-0 text-xs text-muted-foreground">{cop(saldoDe(c))}{c.estado === 'partial' ? ' · con abono' : ''}</span>
+                                    <span className="shrink-0 text-xs text-muted-foreground">{cop(saldoDe(c))}{c.estado === 'partial' ? ' · con abono' : ''}{c.estado === 'overdue' ? ' · vencido' : ''}</span>
                                 </label>
                             ))}
                         </div>
@@ -489,33 +542,37 @@ function AplicarDialog({ schoolId, fila, onClose, onListo }: {
                     ) : null}
                     {elegidos.length > 0 && (
                         <div className="rounded border bg-muted/40 p-2 text-sm" data-testid="pc-marcados">
-                            <ul className="space-y-0.5">
-                                {elegidos.map((c) => (
-                                    <li key={c.id} className="flex justify-between gap-2">
-                                        <span className="truncate">{c.concepto}</span>
-                                        <span className="shrink-0">{cop(saldoDe(c))}</span>
+                            <ul className="space-y-1" data-testid="pc-reparto-lista">
+                                {elegidos.map((c, i) => (
+                                    <li key={c.id} className="flex items-center gap-1" data-testid={`pc-reparto-${c.id}`}>
+                                        <span className="min-w-0 flex-1 truncate">{c.concepto}<span className="ml-1 text-xs text-muted-foreground">(saldo {cop(saldoDe(c))})</span></span>
+                                        <Input type="number" min={0} max={saldoDe(c)} step={1000} className="h-8 w-28 shrink-0 px-2 text-right"
+                                            value={montos[c.id] ?? 0} onChange={(e) => editar(c.id, e.target.value)}
+                                            aria-label={`Monto para ${c.concepto}`} data-testid={`pc-reparto-monto-${c.id}`} />
+                                        <Button type="button" size="icon" variant="ghost" className="h-7 w-7" disabled={i === 0} onClick={() => mover(i, -1)} aria-label={`Subir ${c.concepto}`}><ArrowUp className="h-4 w-4" /></Button>
+                                        <Button type="button" size="icon" variant="ghost" className="h-7 w-7" disabled={i === elegidos.length - 1} onClick={() => mover(i, 1)} aria-label={`Bajar ${c.concepto}`}><ArrowDown className="h-4 w-4" /></Button>
+                                        <Button type="button" size="icon" variant="ghost" className="h-7 w-7" onClick={() => quitar(c.id)} aria-label={`Quitar ${c.concepto}`}><X className="h-4 w-4" /></Button>
                                     </li>
                                 ))}
                             </ul>
-                            {varios && (
-                                <p className={`mt-1 border-t pt-1 font-medium ${mezcla || Math.abs(diferencia) > 1 ? 'text-amber-700' : 'text-green-700'}`}>
-                                    {mezcla
-                                        ? 'Son de personas distintas: marca solo los de una persona.'
-                                        : Math.abs(diferencia) <= 1
-                                            ? `Suman ${cop(suma)}: cuadra con el comprobante.`
-                                            : diferencia > 0
-                                                ? `Suman ${cop(suma)}; faltan ${cop(diferencia)} para cubrir el comprobante.`
-                                                : `Suman ${cop(suma)}; sobran ${cop(-diferencia)}: quita algún cobro.`}
-                                </p>
-                            )}
+                            <p className={`mt-1 border-t pt-1 font-medium ${!resumen.valido ? 'text-amber-700' : 'text-green-700'}`} data-testid="pc-reparto-contador">
+                                {mezcla
+                                    ? 'Son de personas distintas: marca solo los de una persona.'
+                                    : resumen.excedeSaldo
+                                        ? 'Un monto pasa del saldo de su cobro: bájalo.'
+                                        : resumen.excedeComprobante
+                                            ? `Repartido ${cop(resumen.repartido)} de ${cop(monto)}: te pasaste del comprobante.`
+                                            : `Repartido ${cop(resumen.repartido)} de ${cop(monto)} · Sobrante ${cop(resumen.sobrante)}${resumen.sobrante > 0 ? ' → saldo a favor de la familia' : ''}`}
+                            </p>
                         </div>
                     )}
                     {error && <p role="alert" className="rounded border border-red-300 bg-red-50 p-2 text-sm text-red-700">{error}</p>}
                 </div>
                 <DialogFooter>
                     <Button variant="ghost" onClick={onClose} disabled={enviando}>Cancelar</Button>
-                    <Button onClick={confirmar} disabled={!puedeAplicar || enviando}>
-                        {enviando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{varios ? `Aplicar a ${elegidos.length} cobros y dejar en revisión` : 'Aplicar y dejar en revisión'}
+                    <Button onClick={confirmar} disabled={!resumen.valido || enviando} data-testid="pc-reparto-confirmar">
+                        {enviando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                        {resumen.asignaciones.length > 1 ? `Repartir en ${resumen.asignaciones.length} cobros y dejar en revisión` : 'Aplicar y dejar en revisión'}
                     </Button>
                 </DialogFooter>
             </DialogContent>

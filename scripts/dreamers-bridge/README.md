@@ -186,3 +186,98 @@ Unregister-ScheduledTask -TaskName "SportMaps-DreamersBridge" -Confirm:$false
   allowlist de IP.
 - Detección de reloj del lector desajustado (comparar `get_time()` del equipo con el de la PC y avisar).
 - El bloqueo por mora está sin probar con una huella real en el MB360 — ver sección de arriba.
+
+## Entorno de la PC de Dreamers (qué hay y qué necesita cada pieza)
+
+**No dar por sabido qué Python tiene la PC: verificarlo.** Corre como administrador, sin parar el bridge y sin cambiar nada:
+
+    powershell -ExecutionPolicy Bypass -File C:\SportMaps\dreamers_bridge\verificar_entorno_dreamers.ps1
+
+Imprime qué `python.exe` está corriendo hoy el bridge (y si es de 32 o 64 bits), los paquetes (`pyzk`, `requests`,
+`websockets`, `tzdata`), la tarea programada y su cuenta, la versión de `dreamers_bridge.py` desplegada, si la llave
+`SPORTMAPS_BRIDGE_API_KEY` está definida a nivel de equipo (sin mostrarla) y si están los requisitos del bloqueo.
+
+Lo único que se sabía hasta ahora (2026-10-23, `py -0p`): **un solo Python, 3.14 de 64 bits, instalado por usuario en
+`C:\Users\dream\AppData\Local\Programs\Python\Python314\`.** Ojo: la tarea programada corre como **SYSTEM** y toma
+`python` del PATH del *equipo* (`run_supervised.ps1`); un Python por usuario solo sirve a SYSTEM si ese PATH lo incluye.
+
+| Pieza | Necesita | Notas |
+|---|---|---|
+| `dreamers_bridge.py` (tarea `SportMaps-DreamersBridge`) | Python 64 bits del PATH del equipo + `pyzk`, `requests`, `websockets`, `tzdata` + `SPORTMAPS_BRIDGE_API_KEY` a nivel de equipo | Corre como SYSTEM al arrancar la PC |
+| `bloqueo_lector_sdk.ps1` (bloquear/restaurar) | **PowerShell de 32 bits** (`SysWOW64`) + `zkemkeeper.dll` registrada como COM (`regsvr32`, ProgID `zkemkeeper.ZKEM.1`) + DPAPI | **No necesita un Python de 32 bits**: el bridge (64 bits) lo invocará como proceso aparte y leerá su salida JSON |
+| `sincronizar_usuarios_lector.py` | Python + `pyzk` + `requests` | Solo lectura en los lectores; envía solo con `--enviar` |
+
+**Una sola conexión por lector:** el MB360 atiende una sesión SDK a la vez. El bridge cede el equipo a cada comando, pero
+ZKAccess (o cualquier programa de ZKTeco abierto en esa PC) compite con él: tenerlo cerrado cuando se bloquea.
+
+## Bloqueo físico por «borrar y restaurar» — `bloqueo_lector_sdk.ps1`
+
+Herramienta de producción del bloqueo (la técnica probada el 2026-10-31). **Ejecutar como administrador**, con el PowerShell
+de 32 bits. Acciones separadas, ensayo por defecto y una línea JSON con `-Json` (para que el bridge la lea):
+
+    C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File .\bloqueo_lector_sdk.ps1 -Accion estado -Pin 4
+    ... -Accion bloquear  -Pin 4              # ensayo: no toca nada
+    ... -Accion bloquear  -Pin 4 -Confirmar   # respalda (cifrado) + borra del lector de ENTRADA
+    ... -Accion restaurar -Pin 4 -Confirmar   # escribe de vuelta y verifica
+    ... -Accion bloqueados                     # quién está bloqueado ahora
+
+Reglas que no se saltan (salida 2): solo el lector de **entrada**, solo privilegio **0** (nunca administradores), solo si hay
+credenciales que respaldar; el respaldo cifrado se **relee y compara antes de borrar**; no se bloquea dos veces ni se restaura
+encima de un usuario que ya existe. Respaldos **solo en esta PC** (`C:\SportMaps\respaldos_acceso`, DPAPI de equipo, carpeta
+restringida a SYSTEM y Administradores); el índice `bloqueados.json` no lleva biometría ni nombres.
+
+## Llave del bridge en las marcaciones (INF-16) — `dreamers-ws-2026-12-11.1`
+
+Desde esta versión el bridge manda `X-Bridge-Api-Key` (la misma `SPORTMAPS_BRIDGE_API_KEY` del WebSocket) en `POST /iclock/cdata`
+y en el latido `GET /iclock/getrequest`. El backend la acepta **sin mirar la IP pública de la sede** si el lector tiene
+`has_local_bridge`. Antes, un cambio de IP del proveedor de internet daba 403 a todo (2026-12-02: 9 días de marcaciones perdidas).
+Si el backend responde 403 a las marcaciones, el log del bridge lo dice (`ALERTA: el backend respondio 403…`).
+
+Orden de despliegue (el bridge nuevo es inofensivo contra un BFF viejo: solo envía un header que se ignora):
+1. Desplegar el BFF (Render) con `bff/src/routes/access-adms.ts` y `bff/src/utils/bridgeApiKey.ts`.
+2. Copiar `dreamers_bridge.py` a `C:\SportMaps\dreamers_bridge\` y reiniciar la tarea (como administrador):
+
+       Stop-ScheduledTask -TaskName SportMaps-DreamersBridge; Start-Sleep 5; Start-ScheduledTask -TaskName SportMaps-DreamersBridge
+
+3. Comprobar con `verificar_entorno_dreamers.ps1` que la versión desplegada es `dreamers-ws-2026-12-11.1`.
+4. Prueba de que la llave (y no la IP) es lo que deja pasar: con `ip_check_mode='off'` en los lectores (cae al filtro global de IP),
+   una petición **con** llave responde 200 y **sin** llave responde 403.
+
+El archivo que reemplaza es el del commit `16edd9d5` (8-oct) que corría hoy; la versión nueva incluye además lo del `2e183cbb` (23-oct):
+patch de privilegio de `disable_user`/`enable_user`, no deshabilita administradores y la versión viaja en `auth`/latido/ack. Nada de eso
+se usa hoy (el auto-bloqueo está apagado y el bloqueo real va por `bloqueo_lector_sdk.ps1`).
+
+**Estado (2026-12-13):** BFF y bridge `dreamers-ws-2026-12-11.1` desplegados en Dreamers. Prueba en vivo con el lector de salida en `ip_check_mode='off'`: sin llave 403, con llave 200. Los lectores quedaron en `enforce` con la IP pública vigente (inofensivo con la llave, y sigue protegiendo a quien no la trae).
+
+## Lista de usuarios del lector, automática (2026-12-13)
+
+El bridge (`dreamers-ws-2026-12-13.1`) sincroniza solo la pantalla «IDs del lector»: a los 3 min de arrancar y
+luego cada 6 h lee de cada lector los usuarios (PIN, nombre, si tiene clave/huella) y los manda a
+`POST /bridge/device-users`. No hay nada que correr a mano. **No envía huellas ni plantillas**: la huella se lee
+solo para saber si existe. Cada ciclo deja en `bridge_supervisor.log` una línea `roster: N usuarios leidos, guardados=…`.
+
+- **Interruptor de la escuela (servidor):** `school_settings.access_roster_enabled`. Apagado, el servidor responde
+  `403 ROSTER_DISABLED`, no guarda nada y el bridge lo anota y reintenta en el siguiente ciclo. Es el punto donde
+  la dueña decide si SportMaps conserva los nombres.
+- **Interruptor de la PC:** `SPORTMAPS_BRIDGE_ROSTER_SYNC=0` lo apaga en la PC. Ajustes: `..._ROSTER_SYNC_INTERVAL_SECONDS`
+  (21600), `..._ROSTER_SYNC_FIRST_DELAY_SECONDS` (180), `..._ROSTER_FINGERPRINTS=0` (no leer huellas; más rápido).
+- Mientras lee un lector (segundos), la captura en vivo de ese lector se pausa, igual que con cualquier comando.
+- `sincronizar_usuarios_lector.py` queda solo para pruebas manuales; ya no hace falta correrlo.
+
+## Bloqueo desde la plataforma: mecanismo `delete_restore` (`dreamers-ws-2026-12-13.2`)
+
+Los botones **Bloquear / Restaurar** de «Vencidos» (Control de acceso) dejan de mover bits y pasan a usar `bloqueo_lector_sdk.ps1`:
+
+    Vencidos → POST /api/v1/access/set-access-group → device_commands (block_user_sdk | restore_user_sdk, SOLO lector de entrada)
+            → WebSocket → bridge → bloqueo_lector_sdk.ps1 -Confirmar -Json → ack (executed | failed + motivo)
+
+- Se activa por escuela: `school_settings.access_block_mechanism = 'delete_restore'` (migración `20261213113034`). **Dreamers sigue en
+  `disable` hasta que se cambie a mano**, después de desplegar BFF y bridge y de probar con un usuario de prueba.
+- El script tiene que estar junto al bridge (`C:\SportMaps\dreamers_bridge\bloqueo_lector_sdk.ps1`; otra ruta con
+  `SPORTMAPS_BRIDGE_BLOCK_SCRIPT`). Usa PowerShell de 32 bits (`SPORTMAPS_BRIDGE_POWERSHELL32`) y tiene un tope de 150 s
+  (`SPORTMAPS_BRIDGE_BLOCK_TIMEOUT_SECONDS`).
+- Solo el lector con `"can_block": True` (entrada) acepta estas órdenes. Un tipo de orden desconocido ya NO abre la puerta: se rechaza.
+- Mientras corre, la captura en vivo de ese lector se pausa (la herramienta abre su propia conexión).
+- «Bloqueado» en Vencidos = la última orden **ejecutada** en el lector de entrada fue `block_user_sdk`.
+- El bloqueo automático por mora NO actúa con este mecanismo salvo `ACCESS_AUTO_BLOCK_DELETE_RESTORE=true` en Render, y antes hay que
+  extender el índice `uq_device_commands_bloqueo_job_pendiente` a los dos tipos nuevos.

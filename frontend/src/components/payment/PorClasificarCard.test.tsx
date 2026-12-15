@@ -7,7 +7,7 @@ vi.mock('@/lib/api/bffClient', () => ({ bffClient: bff }));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => toastEstable }));
 
 const bffClient = bff;
-import { PorClasificarCard, explicarErrorDeCreacion, explicarErrorDeAplicar, explicarErrorDeVincular, diasEsperando, quienEnvio } from './PorClasificarCard';
+import { PorClasificarCard, explicarErrorDeCreacion, explicarErrorDeAplicar, explicarErrorDeRepartir, explicarErrorDeVincular, diasEsperando, quienEnvio } from './PorClasificarCard';
 
 const fila = (o: Record<string, unknown> = {}) => ({
     id: 'f1', contacto: '573001234567', contacto_nombre: 'Isaac Zaidman', monto: 150000, referencia: 'M20540656',
@@ -82,39 +82,53 @@ describe('helpers', () => {
     });
 });
 
-describe('Aplicar a varios cobros', () => {
+describe('Repartir comprobante entre cobros', () => {
     const cobros = [
-        { id: 'p1', concepto: 'Mensualidad 12/2026', monto: 165000, saldo: 165000, estado: 'pending', vence: null, dueno: 'child:a' },
-        { id: 'p2', concepto: 'Copa Navidad U17', monto: 85000, saldo: 85000, estado: 'pending', vence: null, dueno: 'child:a' },
-        { id: 'p3', concepto: 'Copa Navidad mixto', monto: 85000, saldo: 85000, estado: 'pending', vence: null, dueno: 'child:a' },
+        { id: 'p1', concepto: 'Mensualidad 12/2026', monto: 165000, saldo: 165000, estado: 'pending', vence: '2026-12-30', dueno: 'child:a' },
+        { id: 'p2', concepto: 'Copa Navidad U17', monto: 85000, saldo: 85000, estado: 'overdue', vence: '2026-11-01', dueno: 'child:a' },
+        { id: 'p3', concepto: 'Copa Navidad mixto', monto: 85000, saldo: 85000, estado: 'pending', vence: '2026-12-01', dueno: 'child:a' },
         { id: 'p4', concepto: 'Mensualidad 12/2026 otra', monto: 100000, saldo: 100000, estado: 'pending', vence: null, dueno: 'child:b' },
     ];
-    const abrir = async () => {
+    const abrir = async (montoComprobante = 335000) => {
         (bffClient.get as any).mockReset(); (bffClient.post as any).mockReset();
         (bffClient.get as any).mockImplementation(async (url: string) =>
-            url.includes('cobros-abiertos') ? { resultados: cobros } : { filas: [fila({ monto: 335000 })], servicios: [] });
-        (bffClient.post as any).mockResolvedValue({});
+            url.includes('cobros-abiertos') ? { resultados: cobros } : { filas: [fila({ monto: montoComprobante })], servicios: [] });
+        (bffClient.post as any).mockResolvedValue({ ok: true, aplicados: [], sobrante: 0 });
         render(<PorClasificarCard schoolId="s1" />);
         fireEvent.click(await screen.findByRole('button', { name: 'Aplicar a un cobro' }));
         fireEvent.change(screen.getByLabelText('Buscar cobro'), { target: { value: 'shara' } });
         await screen.findByLabelText(/Mensualidad 12\/2026 \$/);
     };
     const marcar = (re: RegExp) => fireEvent.click(screen.getAllByRole('checkbox').find((c) => re.test(c.getAttribute('aria-label') ?? ''))!);
-    const boton = () => screen.getByRole('button', { name: /Aplicar (a \d+ cobros|y dejar)/ }) as HTMLButtonElement;
+    const boton = () => screen.getByTestId('pc-reparto-confirmar') as HTMLButtonElement;
+    const monto = (id: string) => (screen.getByTestId(`pc-reparto-monto-${id}`) as HTMLInputElement).value;
 
-    it('suma lo marcado y solo deja aplicar cuando cuadra con el comprobante', async () => {
-        await abrir();
-        marcar(/^Mensualidad 12\/2026 \$/); marcar(/Copa Navidad U17/);
-        expect(screen.getByTestId('pc-marcados').textContent).toMatch(/faltan/);
-        expect(boton().disabled).toBe(true);
-        marcar(/Copa Navidad mixto/);
-        expect(screen.getByTestId('pc-marcados').textContent).toMatch(/cuadra/);
+    it('ya no exige suma exacta: reparte en orden (vencido primero) y muestra el sobrante', async () => {
+        await abrir(300000);
+        marcar(/^Mensualidad 12\/2026 \$/); marcar(/Copa Navidad U17/); marcar(/Copa Navidad mixto/);
+        // orden: p2 (vencido), p3, p1 → 85.000 + 85.000 + 130.000
+        const ids = Array.from(screen.getByTestId('pc-reparto-lista').children).map((li) => li.getAttribute('data-testid'));
+        expect(ids).toEqual(['pc-reparto-p2', 'pc-reparto-p3', 'pc-reparto-p1']);
+        expect([monto('p2'), monto('p3'), monto('p1')]).toEqual(['85000', '85000', '130000']);
+        expect(screen.getByTestId('pc-reparto-contador').textContent).toMatch(/Sobrante\s*\$\s*0/);
         expect(boton().disabled).toBe(false);
         fireEvent.click(boton());
         await waitFor(() => expect(bffClient.post).toHaveBeenCalled());
         const [url, body] = (bffClient.post as any).mock.calls[0];
-        expect(url).toContain('/aplicar');
-        expect(body).toEqual({ payment_ids: ['p1', 'p2', 'p3'] });
+        expect(url).toContain('/repartir');
+        expect(body).toEqual({ allocations: [{ payment_id: 'p2', monto: 85000 }, { payment_id: 'p3', monto: 85000 }, { payment_id: 'p1', monto: 130000 }] });
+    });
+
+    it('un monto editado a mano se respeta y el sobrante pasa a saldo a favor', async () => {
+        await abrir(335000);
+        marcar(/Copa Navidad U17/); marcar(/^Mensualidad 12\/2026 \$/);
+        expect(screen.getByTestId('pc-reparto-contador').textContent).toMatch(/saldo a favor/);
+        fireEvent.change(screen.getByTestId('pc-reparto-monto-p1'), { target: { value: '100000' } });
+        expect(monto('p1')).toBe('100000');
+        expect(monto('p2')).toBe('85000');
+        expect(boton().disabled).toBe(false);
+        fireEvent.change(screen.getByTestId('pc-reparto-monto-p1'), { target: { value: '200000' } });
+        expect(boton().disabled).toBe(true); // pasa del saldo del cobro
     });
 
     it('no deja mezclar cobros de personas distintas', async () => {
@@ -124,17 +138,29 @@ describe('Aplicar a varios cobros', () => {
         expect(boton().disabled).toBe(true);
     });
 
-    it('con un solo cobro manda payment_id como siempre', async () => {
-        await abrir();
+    it('con un solo cobro que cubre justo el comprobante usa /aplicar como siempre', async () => {
+        await abrir(85000);
         marcar(/Copa Navidad U17/);
         fireEvent.click(boton());
         await waitFor(() => expect(bffClient.post).toHaveBeenCalled());
-        expect((bffClient.post as any).mock.calls[0][1]).toEqual({ payment_id: 'p2' });
+        const [url, body] = (bffClient.post as any).mock.calls[0];
+        expect(url).toContain('/aplicar');
+        expect(body).toEqual({ payment_id: 'p2' });
     });
 
-    it('explica la suma que no cuadra con los números', () => {
+    it('si el backend rechaza, explica el código en español', async () => {
+        await abrir(335000);
+        (bffClient.post as any).mockResolvedValue({ ok: false, codigo: 'pago_cambio' });
+        marcar(/Copa Navidad U17/);
+        fireEvent.click(boton());
+        expect((await screen.findByRole('alert')).textContent).toMatch(/cambió/);
+    });
+
+    it('explica cada código de /repartir', () => {
+        expect(explicarErrorDeRepartir('varios_duenos')).toMatch(/misma persona/);
+        expect(explicarErrorDeRepartir('suma_excede')).toMatch(/pasa del valor/);
+        expect(explicarErrorDeRepartir('xyz')).toMatch(/No se pudo repartir/);
         expect(explicarErrorDeAplicar({ error: 'suma_no_cuadra', suma: 250000, monto: 335000, diferencia: 85000 })).toMatch(/faltan.*85\.000/);
-        expect(explicarErrorDeAplicar({ error: 'varios_duenos' })).toMatch(/misma persona/);
     });
 });
 

@@ -734,3 +734,35 @@ solo corría en `awaiting_approval → paid`, y `payment_audit_logs.changed_by` 
   última de un lote lleno se saltaban para siempre.
 - **«Este pago ya estaba registrado» solo con la MISMA referencia (o la misma imagen).** Por monto y fecha puede ser el
   adelanto del mes siguiente: va a la bandeja como acción, nunca cerrado como informativo.
+
+### Dreamers: marcaciones perdidas 3→11-dic-2026 y trampas de la herramienta de bloqueo (2026-12-11)
+
+- **Un latido sano NO prueba que lleguen marcaciones.** El bridge manda el latido por WebSocket (autenticado por llave) pero
+  las marcaciones por HTTP `/iclock/cdata`, que pasa por el filtro de IP. Dreamers tenía `ip_check_mode='off'` con IPs
+  *privadas* (192.168.1.x) en `ip_address`, así que caía al filtro global `ACCESS_DEVICE_IP_ALLOWLIST`; al cambiar la IP pública
+  de la sede, todo `/iclock/*` dio **403 con cuerpo vacío** y nada avisó durante 9 días. Arreglo: `ip_address` = IP pública +
+  `ip_check_mode='enforce'` (la caché del dispositivo tarda hasta 5 min). Frágil si el proveedor vuelve a cambiar la IP:
+  la solución de fondo es `INF-16` (ingesta autenticada por llave) y una alarma de «latido sin marcaciones».
+- Esas marcaciones se dieron **por perdidas** (decisión del usuario): el servidor descarta ATTLOG de más de 3 h
+  (`ADMS_BACKLOG_SKIP_HOURS`) y el bridge viejo de la PC (archivo del 6-oct, sin `BRIDGE_VERSION`) salta lotes de >20 eventos.
+- **PowerShell no distingue mayúsculas en variables:** `$json` pisó al parámetro `-Json` (switch) y `$indice` a `$Indice`.
+  No reutilizar un nombre que difiera de un parámetro solo en mayúsculas.
+- **PowerShell 5.1 devuelve un arreglo JSON como UN solo objeto** (`$raw | ConvertFrom-Json`): aplanar con
+  `$obj | ForEach-Object { $_ }` antes de leer/editar registros; con 0 elementos no se nota y con 1 revienta.
+- **`icacls` con nombres de grupo falla en Windows en español** («Administrators» no existe, es «Administradores»): usar SID
+  (`*S-1-5-18` SYSTEM, `*S-1-5-32-544` Administradores).
+
+### Alarma «latido sano pero sin marcaciones» (2026-12-13)
+
+`bff/src/jobs/silencio-marcaciones.job.ts` (cron cada 30 min, 06:00–21:30 COT, solo lectura, solo producción; kill-switch
+`DISABLE_SILENCIO_MARCACIONES=true`; `SILENCIO_MARCACIONES_FUERA_DE_PROD=true` para probarla). Avisa por **correo al equipo
+SportMaps** (`correosDeSoporte()`), no a la dueña de la escuela. Dispara si: (1) la escuela tiene un lector activo con latido
+de ≤ 15 min (si todos están caídos ya avisan `alert_offline_access_devices` y `bridge-heartbeat-check`), (2) no hay ninguna
+fila en `access_events` en las últimas 3 h y (3) en esa misma franja, el mismo día de la semana, las 4 semanas anteriores
+promediaron ≥ 5 marcaciones con ≥ 2 semanas con actividad (la noche, el domingo muerto o una sede nueva no disparan). Un correo
+por escuela y por bloque de 6 h mientras dure (reserva en `email_sends`, idempotente entre los 3 BFF).
+
+**Límite conocido:** depende de la base histórica. Con los datos de dic-2026, el apagón de Dreamers (3→11-dic) habría saltado
+el **domingo 6-dic** (base 27–39 marcaciones por franja contra 0), pero no entre semana (martes/jueves promediaban < 5).
+Para Dreamers mejorará solo al acumular semanas con tráfico. Subir la sensibilidad (`ESPERADO_MIN` 5 → 3) multiplica las
+falsas alarmas: con un promedio de 3, el 5 % de las franjas normales tiene cero marcaciones.

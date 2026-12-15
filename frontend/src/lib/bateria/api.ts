@@ -350,6 +350,9 @@ const MENSAJES: Array<[string, string]> = [
   ['sin_permiso', 'No tienes permiso sobre este deportista.'],
   ['solo_metodologo_o_admin', 'Esto lo hace el metodólogo o un administrador.'],
   ['solo_admin', 'Esto lo hace un administrador de la escuela.'],
+  ['aspirante_de_otra_jornada', 'Ese aspirante es de otra jornada.'],
+  ['deportista_de_otra_escuela', 'Esa persona no es de esta escuela.'],
+  ['demasiadas_filas', 'Son demasiadas personas de una vez.'],
   ['jornada_cerrada', 'La jornada está cerrada: ya no se puede anotar.'],
   ['resultado_cerrado', 'El resultado ya está cerrado. El metodólogo lo puede reabrir.'],
   ['falta_posicion', 'Primero elige la posición del deportista: esta prueba depende de ella.'],
@@ -384,4 +387,54 @@ export function mensajeDeError(e: unknown): string {
 export function esErrorDeRed(e: unknown): boolean {
   const texto = e instanceof Error ? e.message : String(e ?? '');
   return /failed to fetch|network|fetch|timeout|5\d\d/i.test(texto) && !MENSAJES.some(([c]) => texto.includes(c));
+}
+
+// ------------------------------------------------- asistencia a la jornada
+
+/** Una persona marcada en la jornada (bateria_asistencias; el personal de la escuela la lee). */
+export interface AsistenciaJornada {
+  subject_type: SubjectType;
+  subject_id: string;
+  asistio: boolean;
+  marcado_por: string | null;
+  marcado_en: string;
+}
+
+export async function listarAsistencias(jornadaId: string): Promise<AsistenciaJornada[]> {
+  const { data, error } = await db
+    .from('bateria_asistencias')
+    .select('subject_type, subject_id, asistio, marcado_por, marcado_en')
+    .eq('jornada_id', jornadaId);
+  lanzar(error);
+  return (data ?? []) as AsistenciaJornada[];
+}
+
+/** Marca (o corrige) la asistencia de una o varias personas. Cualquier personal de la escuela. */
+export async function marcarAsistencia(
+  jornadaId: string,
+  filas: Array<{ subject_type: SubjectType; subject_id: string; asistio: boolean }>,
+): Promise<number> {
+  const { data, error } = await db.rpc('bateria_marcar_asistencia', { p_jornada_id: jornadaId, p_filas: filas });
+  lanzar(error);
+  return Number((data as { marcadas?: number } | null)?.marcadas ?? 0);
+}
+
+/** Lo que el admin ve de la jornada: totales, qué hizo cada entrenador y cada persona. Solo admin o metodólogo. */
+export interface InformeJornadaData {
+  jornada: { id: string; nombre: string; tipo: string; estado: string; fecha_inicio: string; fecha_fin: string | null };
+  totales: { aspirantes: number; asistieron: number; no_asistieron: number; evaluados: number; cerrados: number; decididos: number };
+  entrenadores: Array<{
+    profile_id: string; nombre: string | null; asistencias_marcadas: number; asistieron: number;
+    mediciones: number; cerrados: number; ultima_actividad: string | null;
+  }>;
+  personas: Array<{
+    subject_type: SubjectType; subject_id: string; nombre: string | null; asistio: boolean;
+    marcado_por: string | null; marcado_en: string; evaluado: boolean;
+  }>;
+}
+
+export async function informeJornada(jornadaId: string): Promise<InformeJornadaData> {
+  const { data, error } = await db.rpc('bateria_informe_jornada', { p_jornada_id: jornadaId });
+  lanzar(error);
+  return data as InformeJornadaData;
 }

@@ -112,3 +112,7 @@ vacía la foto con una lista vacía. **Rostro: pyzk no lo lee → viaja `null` (
 6. Después (no hecho): botón «Actualizar desde el lector» que dispare la sincronización por el WebSocket del bridge, y
    las fases F2–F4 del bloqueo.
 
+**2026-12-13 — interruptor encendido en Dreamers** (`school_settings.access_roster_enabled = true`). Cumplidos: la migración
+`20261107180500` ya estaba aplicada (columnas `has_face`/`has_fingerprint` admiten NULL) y BFF/frontend desplegados. **La lista
+queda vacía a propósito**: no se ha cargado ningún usuario del lector (el diálogo dice «Todavía no hay usuarios del lector»).
+Sigue pendiente la decisión de la dueña sobre guardar los ~600 nombres antes de correr `sincronizar_usuarios_lector.py --enviar`.
