@@ -27,9 +27,10 @@ export default defineConfig(({ mode }) => ({
     }
   },
   server: {
-    host: "0.0.0.0",
+    // Solo loopback: CVE-2026-140097 (dev server de Vite expuesto por red = RCE).
+    // Para probar desde el celular, `npm run dev -- --host` solo en red de confianza.
+    host: "localhost",
     port: 3001,
-    allowedHosts: true,
     proxy: {
       '/api/nominatim': {
         target: 'https://nominatim.openstreetmap.org',
