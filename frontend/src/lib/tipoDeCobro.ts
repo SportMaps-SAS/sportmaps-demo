@@ -234,6 +234,22 @@ export function nombreDeQuienAsiste(p: CobroParaNombre): { nombre: string | null
     return { nombre: partirConcepto(p.concept).despues, externo };
 }
 
+/**
+ * Respaldo para el atleta ADULTO que paga con su propia cuenta (`user_id`, sin `child_id`) cuando su perfil
+ * trae `full_name` vacío: el nombre queda en el último tramo del concepto
+ * («Torneo copa navidad - u17 femenino — Yenny Quintero»). Monster 2026-12-15: la cola de aprobación decía
+ * «Sin nombre» y el diálogo de aprobar sí traía el nombre (venía del concepto).
+ * Si ese último tramo es el equipo («Mensualidad Nov — U13 MIXTO») NO es un nombre: null.
+ */
+export function nombreDesdeConceptoDeCuenta(concept: string | null | undefined, equipo?: string | null): string | null {
+    const partes = String(concept ?? '').split(SEPARADOR);
+    if (partes.length < 2) return null;
+    const ultimo = partes[partes.length - 1].trim();
+    if (!ultimo) return null;
+    if (equipo && normalizar(ultimo) === normalizar(equipo)) return null;
+    return ultimo;
+}
+
 /** Conteo por clave, en el orden del filtro, sin las que no aparecen. */
 export function contarPorTipo<T extends CobroParaTipo>(cobros: readonly T[]): Partial<Record<ClaveTipoDeCobro, number>> {
     const acc: Partial<Record<ClaveTipoDeCobro, number>> = {};

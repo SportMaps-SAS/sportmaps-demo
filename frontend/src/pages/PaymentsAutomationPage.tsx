@@ -19,7 +19,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { formatCurrency, maskSensitive } from '@/lib/utils';
 import { chargeLabel, isOneOffCharge } from '@/lib/payment-accounts';
-import { contarPorTipo, contarSedesDeConvocatoria, nombreDeQuienAsiste, sedeDeConvocatoria, textoDeTipo, tipoDeCobro } from '@/lib/tipoDeCobro';
+import { contarPorTipo, contarSedesDeConvocatoria, nombreDeQuienAsiste, nombreDesdeConceptoDeCuenta, sedeDeConvocatoria, textoDeTipo, tipoDeCobro } from '@/lib/tipoDeCobro';
 import { ExternoBadge, TipoDeCobroBadge } from '@/components/payments/TipoDeCobroBadge'; import { MontoRecibido } from '@/components/payments/MontoRecibido';
 import { FiltroSedeConvocatoria, FiltroTipoDeCobro, TODAS_LAS_SEDES, TODOS_LOS_TIPOS } from '@/components/payments/FiltroTipoDeCobro';
 import { normalizeReceiptUrl } from '@/lib/normalizeReceiptUrl';
@@ -1109,7 +1109,9 @@ export default function PaymentsAutomationPage() {
           settledPeriods.has(`${p.child_id}|${p.period_year}|${p.period_month}`),
         // Nombre del atleta (ver `asiste` arriba). La tabla del prospecto no se
         // lee desde el navegador: para él, el nombre sale del concepto.
-        athlete_name: asiste.nombre,
+        // Adulto con cuenta propia y perfil sin nombre: respaldo por el concepto (no sale «Sin nombre»).
+        athlete_name: asiste.nombre
+          || (p.user_id && !p.child_id && !p.unregistered_athlete_id ? nombreDesdeConceptoDeCuenta(p.concept, p.team?.name) : null),
         asiste_externo: asiste.externo,
         signup_lead_id: p.signup_lead_id ?? null,
         // Padre/responsable solo si es diferente al atleta (menores)
