@@ -6,7 +6,7 @@ vi.mock('../services/avisos-correo.service', () => ({
     escaparHtml: (s: string) => s,
     fechaColombia: () => '2026-12-09',
 }));
-import { clasificarErrorProveedor, agruparErrores, resumirPorEscuela, runCentinelaNegocio, centinelaNegocioActivo, evaluarUsoEscuelas, esLunesColombia } from './centinela-negocio.job';
+import { clasificarErrorProveedor, agruparErrores, resumirPorEscuela, runCentinelaNegocio, centinelaNegocioActivo, evaluarUsoEscuelas, esLunesColombia, evaluarFallosWhatsapp, causaFalloWhatsapp } from './centinela-negocio.job';
 
 const AHORA = Date.parse('2026-12-09T13:00:00Z');
 const hace = (d: number) => new Date(AHORA - d * 86400_000).toISOString();
@@ -14,6 +14,7 @@ const vacio = async () => [] as any[];
 const base = {
     asistencia90d: vacio,
     sinLectura: vacio,
+    mensajesSalientes: vacio,
     erroresDeProveedor: vacio, solicitudesUnion: vacio, porClasificar: vacio, pagosPorValidar: vacio,
     nombresDeEscuelas: async () => new Map([['s1', 'Monster']]),
 };
@@ -75,5 +76,27 @@ describe('centinela de negocio', () => {
             sinLectura: async () => [{ school_id: 's1', created_at: hace(1) }] } });
         expect(r.hallazgos).toBe(1);
         expect(enviar.mock.calls[0][0].html).toContain('sin lectura automática');
+    });
+    it('avisa si Meta rechaza muchos mensajes salientes (pago #131042)', async () => {
+        const nombres = new Map([['s1', 'Monster']]);
+        const mk = (n: number, status: string, err: string | null) => Array.from({ length: n }, () => ({ school_id: 's1', status, error_detail: err }));
+        const filas = [...mk(6, 'failed', '(#131042) Business eligibility payment issue'), ...mk(20, 'sent', null)];
+        const r = evaluarFallosWhatsapp(filas, nombres);
+        expect(r).toHaveLength(1);
+        expect(r[0]).toMatch(/Monster: 6 de 26/);
+        expect(r[0]).toMatch(/problema de pago/);
+        // pocos fallos o proporción baja: no avisa
+        expect(evaluarFallosWhatsapp([...mk(3, 'failed', '(#131042)'), ...mk(5, 'sent', null)], nombres)).toEqual([]);
+        expect(evaluarFallosWhatsapp([...mk(5, 'failed', '(#131042)'), ...mk(200, 'sent', null)], nombres)).toEqual([]);
+        // escuela no real (fuera de nombres): ignorada
+        expect(evaluarFallosWhatsapp(mk(10, 'failed', '(#131042)').map((x) => ({ ...x, school_id: 'demo' })), nombres)).toEqual([]);
+        expect(causaFalloWhatsapp('(#131047) Re-engagement')).toMatch(/24 h/);
+    });
+    it('el correo del centinela incluye el hallazgo de WhatsApp', async () => {
+        const enviar = vi.fn().mockResolvedValue('enviado');
+        const salientes = [...Array.from({ length: 6 }, () => ({ school_id: 's1', status: 'failed', error_detail: '(#131042) x' })), ...Array.from({ length: 10 }, () => ({ school_id: 's1', status: 'sent', error_detail: null }))];
+        const r = await runCentinelaNegocio({ ahora: AHORA, deps: { ...base, enviar, mensajesSalientes: async () => salientes } });
+        expect(r.hallazgos).toBe(1);
+        expect(enviar.mock.calls[0][0].html).toContain('rechazados por Meta');
     });
 });
