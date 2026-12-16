@@ -67,8 +67,8 @@ interface AuthContextType {
   isPersonalTrainer: boolean;
   trainerSchoolId: string | null;
   trainerOnboardingStatus: string | null;
-  signUp: (email: string, password: string, userData: Partial<UserProfile>) => Promise<void>;
-  signIn: (email: string, password: string) => Promise<void>;
+  signUp: (email: string, password: string, userData: Partial<UserProfile>, captchaToken?: string) => Promise<void>;
+  signIn: (email: string, password: string, captchaToken?: string) => Promise<void>;
   signInWithGoogle: (redirectTo?: string) => Promise<void>;
   signOut: () => Promise<void>;
   updateProfile: (updates: Partial<UserProfile>, options?: { silent?: boolean }) => Promise<void>;
@@ -466,7 +466,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('online', alVolverLaRed);
   }, [user?.id, fetchProfile, fetchTrainerContext, loadRoleContexts]);
 
-  const signUp = async (email: string, password: string, userData: Partial<UserProfile> & { invitation_code?: string, school_name?: string, sport_id?: string | number, sport_name?: string, whatsapp_consent?: boolean }) => {
+  const signUp = async (email: string, password: string, userData: Partial<UserProfile> & { invitation_code?: string, school_name?: string, sport_id?: string | number, sport_name?: string, whatsapp_consent?: boolean }, captchaToken?: string) => {
     try {
       const redirectUrl = `${window.location.origin}/`;
 
@@ -475,6 +475,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         password,
         options: {
           emailRedirectTo: redirectUrl,
+          captchaToken,
           // Antes era un literal con 6 campos y el deporte de la academia se
           // perdía acá (hallazgo A del análisis de onboarding).
           data: buildSignupMetadata(userData as SignupUserData),
@@ -504,11 +505,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const signIn = async (email: string, password: string) => {
+  const signIn = async (email: string, password: string, captchaToken?: string) => {
     try {
       const { error } = await supabase.auth.signInWithPassword({
         email,
         password,
+        options: { captchaToken },
       });
 
       if (error) throw error;

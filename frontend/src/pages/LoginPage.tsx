@@ -17,6 +17,8 @@ import { getUserFriendlyError } from '@/lib/error-translator';
 import { cn } from '@/lib/utils';
 import { GoogleSignInButton, AuthDivider } from '@/components/auth/GoogleSignInButton';
 
+import { useTurnstile } from '@/components/auth/TurnstileCaptcha';
+
 const loginSchema = z.object({
   email: z.string().email('Email inválido'),
   password: z.string().min(6, 'La contraseña debe tener al menos 6 caracteres'),
@@ -25,6 +27,7 @@ const loginSchema = z.object({
 type LoginFormData = z.infer<typeof loginSchema>;
 
 export default function LoginPage() {
+  const { captchaToken, captchaWidget, resetCaptcha, captchaPendiente } = useTurnstile();
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
@@ -97,11 +100,12 @@ export default function LoginPage() {
   const onSubmit = async (data: LoginFormData) => {
     setIsLoading(true);
     try {
-      await signIn(data.email, data.password);
+      await signIn(data.email, data.password, captchaToken);
     } catch (error) {
       // Error is handled in the context OR show toast here if preferred
       console.error("Login component error:", error);
     } finally {
+      resetCaptcha(); // el token es de un solo uso
       setIsLoading(false);
     }
   };
@@ -121,6 +125,7 @@ export default function LoginPage() {
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(resetEmail, {
         redirectTo: `${window.location.origin}/reset-password`,
+        captchaToken,
       });
 
       if (error) throw error;
@@ -138,6 +143,7 @@ export default function LoginPage() {
         variant: 'destructive',
       });
     } finally {
+      resetCaptcha();
       setResetSending(false);
     }
   };
@@ -327,6 +333,8 @@ export default function LoginPage() {
                   </div>
                 </div>
 
+                {captchaWidget}
+
                 <Button 
                   type="submit" 
                   // Con tenant el color del boton sale de la escuela por estilo
@@ -334,7 +342,7 @@ export default function LoginPage() {
                   // clases para valores que no conoce en tiempo de build.
                   style={colorMarca ? { backgroundColor: colorMarca } : undefined}
                   className={`w-full ${colorMarca ? 'text-white hover:opacity-90' : 'bg-[#248223] hover:bg-[#2ea82d] text-white shadow-xl shadow-[#248223]/15'} py-8 rounded-2xl text-base font-bold syne tracking-wide transition-all group`}
-                  disabled={isLoading}
+                  disabled={isLoading || captchaPendiente}
                 >
                   {isLoading ? <Loader2 className="w-5 h-5 animate-spin mr-2" /> : <ArrowRight className="w-5 h-5 mr-1 group-hover:translate-x-1 transition-transform" />}
                   Entrar ahora
@@ -405,10 +413,12 @@ export default function LoginPage() {
                     </div>
                   </div>
 
+                  {captchaWidget}
+
                   <Button 
                     type="submit" 
                     className="w-full bg-[#FB9F1E] hover:bg-[#e8911b] text-black py-8 rounded-2xl text-base font-bold syne tracking-wide shadow-xl shadow-[#FB9F1E]/15 transition-all"
-                    disabled={resetSending}
+                    disabled={resetSending || captchaPendiente}
                   >
                     {resetSending ? <Loader2 className="w-5 h-5 animate-spin" /> : "Enviar instrucciones"}
                   </Button>
