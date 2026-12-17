@@ -11,6 +11,7 @@ import { GoogleSignInButton, AuthDivider } from '@/components/auth/GoogleSignInB
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { supabase } from '@/integrations/supabase/client';
+import { useTurnstile } from '@/components/auth/TurnstileCaptcha';
 
 type LandingData = {
   found: boolean;
@@ -103,6 +104,7 @@ export default function JoinSchoolPublicPage() {
   // Auth
   const [authTab, setAuthTab] = useState<'login' | 'register'>('register');
   const [authLoading, setAuthLoading] = useState(false);
+  const { captchaToken, captchaWidget, resetCaptcha, captchaPendiente } = useTurnstile();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [parentName, setParentName] = useState('');
@@ -298,7 +300,8 @@ export default function JoinSchoolPublicPage() {
       return toast({ title: 'Completa email y contraseña', variant: 'destructive' });
     }
     setAuthLoading(true);
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const { error } = await supabase.auth.signInWithPassword({ email, password, options: { captchaToken } });
+    resetCaptcha();
     setAuthLoading(false);
     if (error) {
       return toast({ title: 'No pudimos iniciar sesión', description: error.message, variant: 'destructive' });
@@ -322,7 +325,7 @@ export default function JoinSchoolPublicPage() {
     try {
       const { data: signUp, error } = await supabase.auth.signUp({
         email, password,
-        options: { data: { full_name: parentName, role: 'parent', phone: parentPhone || null } },
+        options: { captchaToken, data: { full_name: parentName, role: 'parent', phone: parentPhone || null } },
       });
       if (error) throw error;
       // Si la confirmación de email es opcional, ya hay session. Si no, intentamos signIn.
@@ -342,6 +345,7 @@ export default function JoinSchoolPublicPage() {
     } catch (e: any) {
       toast({ title: 'Error', description: e?.message || 'No se pudo registrar', variant: 'destructive' });
     } finally {
+      resetCaptcha();
       setAuthLoading(false);
     }
   }
@@ -800,7 +804,8 @@ export default function JoinSchoolPublicPage() {
                     <Label>Contraseña *</Label>
                     <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
                   </div>
-                  <Button onClick={handleRegister} disabled={authLoading} className="w-full gap-2" style={{ backgroundColor: accent }}>
+                  {captchaWidget}
+                  <Button onClick={handleRegister} disabled={authLoading || captchaPendiente} className="w-full gap-2" style={{ backgroundColor: accent }}>
                     {authLoading && <Loader2 className="h-4 w-4 animate-spin" />}
                     Crear cuenta de acudiente y continuar
                   </Button>
@@ -818,7 +823,8 @@ export default function JoinSchoolPublicPage() {
                     <Label>Contraseña</Label>
                     <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
                   </div>
-                  <Button onClick={handleLogin} disabled={authLoading} className="w-full gap-2" style={{ backgroundColor: accent }}>
+                  {captchaWidget}
+                  <Button onClick={handleLogin} disabled={authLoading || captchaPendiente} className="w-full gap-2" style={{ backgroundColor: accent }}>
                     {authLoading && <Loader2 className="h-4 w-4 animate-spin" />}
                     Iniciar sesión y continuar
                   </Button>

@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { toast } from 'sonner';
 import type { Empleado, Liquidacion } from './nominaModel';
 
-const estado = vi.hoisted(() => ({ hook: {} as Record<string, unknown>, programar: vi.fn() }));
+const estado = vi.hoisted(() => ({ hook: {} as Record<string, unknown> }));
 vi.mock('./useNomina', () => ({ useNomina: () => estado.hook }));
-vi.mock('../useDeshacerDinero', () => ({ useDeshacerDinero: () => ({ programar: estado.programar, hayPendiente: vi.fn(), ejecutarYa: vi.fn() }) }));
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 vi.mock('@/lib/dateUtils', async (orig) => ({ ...(await orig<typeof import('@/lib/dateUtils')>()), todayColombia: () => '2026-12-04' }));
 
 import { NominaTab } from './NominaTab';
@@ -23,13 +24,14 @@ const armar = (over: Record<string, unknown> = {}, canManage = true) => {
   estado.hook = {
     schoolId: 'sch', canManage,
     empleados: q({ data: [emp] }), liquidaciones: q({ data: [run] }), items: q({ data: [] }), configAnios: q({ data: [2026] }),
-    guardarEmpleado: mut(), calcular: mut(), pagar: mut(), inactivarEmpleado: vi.fn().mockResolvedValue(undefined),
+    guardarEmpleado: mut(), calcular: mut(), pagar: mut(),
+    inactivarEmpleado: vi.fn().mockResolvedValue(undefined), reactivarEmpleado: vi.fn().mockResolvedValue(undefined),
     ...over,
   };
 };
 
 beforeEach(() => {
-  estado.programar.mockClear();
+  vi.mocked(toast).mockClear();
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
   window.matchMedia = ((qq: string) => ({ matches: qq.includes('max-width: 767px'), media: qq, addEventListener: vi.fn(), removeEventListener: vi.fn() })) as unknown as typeof window.matchMedia;
 });
@@ -58,18 +60,21 @@ describe('NominaTab', () => {
     expect(screen.getByText('Faltan los parámetros de nómina de 2027')).toBeInTheDocument();
   });
 
-  it('inactivar empleado se programa con Deshacer y lo oculta al instante', () => {
+  it('inactivar empleado se aplica al instante, lo oculta y Deshacer lo reactiva', async () => {
     armar();
     render(<NominaTab />);
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Empleados' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Empleados' }));
     fireEvent.click(screen.getByRole('button', { name: 'Inactivar a Ana Pérez' }));
-    expect(estado.programar).toHaveBeenCalledWith(expect.objectContaining({ id: 'inactivar-empleado-e1', mensaje: expect.stringContaining('Ana Pérez') }));
+    const h = estado.hook as { inactivarEmpleado: ReturnType<typeof vi.fn>; reactivarEmpleado: ReturnType<typeof vi.fn> };
+    expect(h.inactivarEmpleado).toHaveBeenCalledWith('e1');
     expect(screen.queryByText('Ana Pérez')).toBeNull();
-    // Deshacer lo devuelve.
-    const { onDeshacer } = estado.programar.mock.calls[0][0] as { onDeshacer: () => void };
-    fireEvent.click(document.body);
-    onDeshacer();
+    // El aviso con Deshacer sale cuando la inactivación se confirma.
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining('Ana Pérez'), expect.objectContaining({ action: expect.objectContaining({ label: 'Deshacer' }) })));
+    const { action } = vi.mocked(toast).mock.calls[0][1] as unknown as { action: { onClick: () => void } };
+    action.onClick();
+    expect(h.reactivarEmpleado).toHaveBeenCalledWith('e1');
+    expect(await screen.findByText('Ana Pérez')).toBeInTheDocument();
   });
 
   it('solo lectura: sin Calcular, Pagar ni acciones de empleado', () => {

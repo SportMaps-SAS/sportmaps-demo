@@ -14,6 +14,7 @@ import { maskPrivateCardData, slugifyFileName } from '@/lib/cards/cardLayout';
 import { useAuth } from '@/contexts/AuthContext';
 import { bffClient, BFFError } from '@/lib/api/bffClient';
 import { type CheckInResponse, resolveOutcomeInfo, MARKED_PRESENT } from '@/lib/attendanceCheckInOutcomes';
+import { useTurnstile } from '@/components/auth/TurnstileCaptcha';
 
 // Fase 4 — panel de acciones para staff (docs/specs/asistencia-rapida-checkin.md
 // §3.2, decisión D2). Esta página es pública (cualquiera con el link ve el
@@ -53,6 +54,7 @@ export default function AthleteCardPublicPage() {
   const [staffEmail, setStaffEmail] = useState('');
   const [staffPassword, setStaffPassword] = useState('');
   const [signingIn, setSigningIn] = useState(false);
+  const { captchaToken, captchaWidget, resetCaptcha, captchaPendiente } = useTurnstile();
   const [checkingIn, setCheckingIn] = useState(false);
   const [checkInResult, setCheckInResult] = useState<{ athleteName: string; label: string; tone: 'ok' | 'warn' | 'err' } | null>(null);
 
@@ -109,11 +111,12 @@ export default function AthleteCardPublicPage() {
     e.preventDefault();
     setSigningIn(true);
     try {
-      await signIn(staffEmail, staffPassword);
+      await signIn(staffEmail, staffPassword, captchaToken);
       setStaffPassword('');
     } catch {
       // signIn ya muestra su propio toast de error
     } finally {
+      resetCaptcha();
       setSigningIn(false);
     }
   }
@@ -292,7 +295,8 @@ export default function AthleteCardPublicPage() {
                   onChange={(e) => setStaffPassword(e.target.value)}
                   required
                 />
-                <Button type="submit" disabled={signingIn} className="w-full">
+                {captchaWidget}
+                <Button type="submit" disabled={signingIn || captchaPendiente} className="w-full">
                   {signingIn ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Ingresar'}
                 </Button>
               </form>

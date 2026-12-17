@@ -8,6 +8,8 @@
  *  3. comprobantes por clasificar con más de 3 días.
  *  4. pagos «awaiting_approval» con más de 7 días.
  *  5. comprobantes por validar SIN lectura automática (proveedores caídos); la relectura los recoge sola.
+ *  7. WhatsApp: respuestas SALIENTES que Meta rechazó en las últimas 24 h (p. ej. #131042, problema de pago
+ *     de la cuenta). Avisa si hay al menos WA_FALLOS_MIN fallos y son >= WA_FALLOS_PROPORCION de lo enviado.
  *  6. (solo los lunes) escuelas cuyo uso baja: asistencia de los últimos 30 días vs los 30 anteriores,
  *     o sin asistencia hace más de 14 días habiendo tenido volumen.
  *
@@ -27,6 +29,44 @@ export function centinelaNegocioActivo(env: NodeJS.ProcessEnv = process.env): bo
     if (env.DISABLE_CENTINELA_NEGOCIO === 'true') return false;
     if (env.NODE_ENV === 'production') return true;
     return env.CENTINELA_NEGOCIO_FUERA_DE_PROD === 'true';
+}
+
+export const WA_FALLOS_MIN = 5;
+export const WA_FALLOS_PROPORCION = 0.1;
+
+export interface MensajeSaliente { school_id: string | null; status: string | null; error_detail: string | null }
+
+/** Causa legible de un fallo de envío de WhatsApp (código de Meta). Pura. */
+export function causaFalloWhatsapp(detalle: string | null | undefined): string {
+    const d = String(detalle ?? '');
+    if (d.includes('131042')) return 'Meta rechaza por problema de pago de la cuenta (#131042)';
+    if (d.includes('131047') || d.includes('131026')) return 'Fuera de la ventana de 24 h o número sin WhatsApp (#131047/#131026)';
+    if (d.includes('131056') || d.includes('130429')) return 'Límite de envío de Meta (#131056/#130429)';
+    const m = d.match(/\(#(\d+)\)/);
+    return m ? `Meta rechazó el envío (#${m[1]})` : 'Envío rechazado (otra causa)';
+}
+
+/** Por escuela: fallos de envío de las últimas 24 h si pasan el umbral (cantidad y proporción). Pura. */
+export function evaluarFallosWhatsapp(filas: MensajeSaliente[], nombres: Map<string, string>): string[] {
+    const por = new Map<string, { total: number; fallos: number; causas: Map<string, number> }>();
+    for (const f of filas) {
+        if (!f.school_id || !nombres.has(f.school_id)) continue;
+        const cur = por.get(f.school_id) ?? { total: 0, fallos: 0, causas: new Map() };
+        cur.total++;
+        if (f.status === 'failed') {
+            cur.fallos++;
+            const c = causaFalloWhatsapp(f.error_detail);
+            cur.causas.set(c, (cur.causas.get(c) ?? 0) + 1);
+        }
+        por.set(f.school_id, cur);
+    }
+    const out: string[] = [];
+    for (const [id, v] of [...por.entries()].sort((a, b) => b[1].fallos - a[1].fallos)) {
+        if (v.fallos < WA_FALLOS_MIN || v.fallos / v.total < WA_FALLOS_PROPORCION) continue;
+        const causas = [...v.causas.entries()].sort((a, b) => b[1] - a[1]).map(([c, n]) => `${c}: ${n}`).join('; ');
+        out.push(`${nombres.get(id)}: ${v.fallos} de ${v.total} mensajes salientes fallaron (${Math.round((v.fallos / v.total) * 100)} %). ${causas}`);
+    }
+    return out;
 }
 
 export const USO_MIN_VOLUMEN = 100;
@@ -110,6 +150,7 @@ export interface DepsCentinela {
     porClasificar(antesDeIso: string): Promise<Array<{ school_id: string; created_at: string }>>;
     pagosPorValidar(antesDeIso: string): Promise<Array<{ school_id: string; created_at: string }>>;
     sinLectura(): Promise<Array<{ school_id: string; created_at: string }>>;
+    mensajesSalientes(desdeIso: string): Promise<MensajeSaliente[]>;
     asistencia90d(desdeIso: string): Promise<Array<{ school_id: string; created_at: string }>>;
     nombresDeEscuelas(ids: string[]): Promise<Map<string, string>>;
     enviar(p: { clave: string; asunto: string; html: string; texto: string[] }): Promise<'enviado' | 'duplicado' | 'fallo'>;
@@ -141,6 +182,12 @@ const DEPS: DepsCentinela = {
         supabase.from('payments').select('school_id, created_at')
             .eq('status', 'awaiting_approval').eq('receipt_verdict', 'amarillo')
             .contains('receipt_verdict_reasons', [{ code: 'LECTURA_FALLIDA' }]).limit(LIMITE), 'comprobantes sin lectura'),
+    async mensajesSalientes(desdeIso) {
+        const f = await leer<{ status: string | null; error_detail: string | null; whatsapp_conversations: { school_id: string | null } | null }>(
+            supabase.from('whatsapp_messages').select('status, error_detail, whatsapp_conversations(school_id)')
+                .eq('direction', 'outbound').gte('created_at', desdeIso).limit(LIMITE), 'mensajes salientes');
+        return f.map((x) => ({ school_id: x.whatsapp_conversations?.school_id ?? null, status: x.status, error_detail: x.error_detail }));
+    },
     async asistencia90d(desdeIso) {
         // Una vez por semana; páginas de 1000 (tope de PostgREST) y tope duro para no quemar IO.
         const out: Array<{ school_id: string; created_at: string }> = [];
@@ -193,17 +240,18 @@ export async function runCentinelaNegocio(
     const d = { ...DEPS, ...(opts.deps ?? {}) };
     const iso = (dias: number) => new Date(ahora - dias * DIA_MS).toISOString();
 
-    const [errores, union0, clasif0, validar0, sinLec0] = await Promise.all([
+    const [errores, union0, clasif0, validar0, sinLec0, salientes] = await Promise.all([
         d.erroresDeProveedor(iso(1)),
         d.solicitudesUnion(iso(UMBRAL_UNION_DIAS)),
         d.porClasificar(iso(UMBRAL_POR_CLASIFICAR_DIAS)),
         d.pagosPorValidar(iso(UMBRAL_POR_VALIDAR_DIAS)),
         d.sinLectura(),
+        d.mensajesSalientes(iso(1)),
     ]);
 
     const usoBruto = esLunesColombia(ahora) ? evaluarUsoEscuelas(await d.asistencia90d(iso(90)), ahora) : [];
 
-    const ids = [...new Set([...union0, ...clasif0, ...validar0, ...sinLec0].map((f) => f.school_id).concat(usoBruto.map((u) => u.schoolId)))];
+    const ids = [...new Set([...union0, ...clasif0, ...validar0, ...sinLec0].map((f) => f.school_id).concat(usoBruto.map((u) => u.schoolId)).concat(salientes.filter((m) => m.status === 'failed' && m.school_id).map((m) => m.school_id as string)))];
     const nombres = ids.length ? await d.nombresDeEscuelas(ids) : new Map<string, string>();
     const reales = <T extends { school_id: string }>(l: T[]) => l.filter((f) => nombres.has(f.school_id));
     const union = reales(union0), clasif = reales(clasif0), validar = reales(validar0), sinLec = reales(sinLec0);
@@ -222,6 +270,8 @@ export async function runCentinelaNegocio(
     if (validar.length) hallazgos.push({ regla: 'por_validar', titulo: `Pagos por validar (más de ${UMBRAL_POR_VALIDAR_DIAS} días)`, detalle: resumirPorEscuela(validar, nombres, ahora) });
 
     if (sinLec.length) hallazgos.push({ regla: 'sin_lectura', titulo: 'Comprobantes por validar sin lectura automática (se releen solos cuando el lector responda)', detalle: resumirPorEscuela(sinLec, nombres, ahora) });
+    const fallosWa = evaluarFallosWhatsapp(salientes, nombres);
+    if (fallosWa.length) hallazgos.push({ regla: 'whatsapp_fallos', titulo: 'WhatsApp: mensajes salientes rechazados por Meta en las últimas 24 h (el bot responde pero no llega)', detalle: fallosWa });
     if (uso.length) hallazgos.push({ regla: 'uso', titulo: 'Escuelas cuyo uso baja (asistencia)', detalle: uso.map((u) => `${nombres.get(u.schoolId) ?? u.schoolId.slice(0, 8)}: ${u.motivo}`) });
 
     if (hallazgos.length === 0) return { hallazgos: 0, resultado: 'nada' };

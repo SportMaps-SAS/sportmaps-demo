@@ -8,6 +8,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { useToast } from '@/hooks/use-toast';
 import { Eye, EyeOff, Lock, Mail, User } from 'lucide-react';
+import { useTurnstile } from '@/components/auth/TurnstileCaptcha';
 
 interface AuthModalProps {
   open: boolean;
@@ -21,6 +22,7 @@ export function AuthModal({ open, onOpenChange, redirectPath, teamId }: AuthModa
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const { signIn, signUp } = useAuth();
+  const { captchaToken, captchaWidget, resetCaptcha, captchaPendiente } = useTurnstile();
   const { toast } = useToast();
   const navigate = useNavigate();
 
@@ -39,7 +41,7 @@ export function AuthModal({ open, onOpenChange, redirectPath, teamId }: AuthModa
     setLoading(true);
 
     try {
-      await signIn(loginEmail, loginPassword);
+      await signIn(loginEmail, loginPassword, captchaToken);
 
       toast({
         title: '¡Bienvenido!',
@@ -63,6 +65,7 @@ export function AuthModal({ open, onOpenChange, redirectPath, teamId }: AuthModa
         variant: 'destructive',
       });
     } finally {
+      resetCaptcha();
       setLoading(false);
     }
   };
@@ -94,7 +97,7 @@ export function AuthModal({ open, onOpenChange, redirectPath, teamId }: AuthModa
       await signUp(registerEmail, registerPassword, {
         full_name: registerName,
         role: 'parent'
-      });
+      }, captchaToken);
 
       toast({
         title: '¡Registro exitoso!',
@@ -118,6 +121,7 @@ export function AuthModal({ open, onOpenChange, redirectPath, teamId }: AuthModa
         variant: 'destructive',
       });
     } finally {
+      resetCaptcha();
       setLoading(false);
     }
   };
@@ -181,7 +185,9 @@ export function AuthModal({ open, onOpenChange, redirectPath, teamId }: AuthModa
                 </div>
               </div>
 
-              <Button type="submit" className="w-full" disabled={loading}>
+              {captchaWidget}
+
+              <Button type="submit" className="w-full" disabled={loading || captchaPendiente}>
                 {loading ? 'Iniciando sesión...' : 'Iniciar Sesión'}
               </Button>
             </form>
@@ -259,7 +265,9 @@ export function AuthModal({ open, onOpenChange, redirectPath, teamId }: AuthModa
                 </div>
               </div>
 
-              <Button type="submit" className="w-full" disabled={loading}>
+              {captchaWidget}
+
+              <Button type="submit" className="w-full" disabled={loading || captchaPendiente}>
                 {loading ? 'Creando cuenta...' : 'Crear Cuenta'}
               </Button>
             </form>

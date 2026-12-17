@@ -2511,8 +2511,13 @@ export default function PaymentsAutomationPage() {
                       aria-label="Pagos desde"
                       title="Desde — fecha en que entró el pago"
                       value={historyFrom}
-                      max={historyTo || todayColombia()}
-                      onChange={(e) => setHistoryFrom(e.target.value)}
+                      onChange={(e) => {
+                        // Sin tope en «Desde»: un pago con vencimiento/fecha de 2027 tiene que poder buscarse.
+                        // Si «Desde» pasa a «Hasta», «Hasta» lo acompaña (no deja el rango vacío).
+                        const v = e.target.value;
+                        setHistoryFrom(v);
+                        if (v && historyTo && v > historyTo) setHistoryTo(v);
+                      }}
                       className="h-9 w-full sm:w-36"
                     />
                     <span className="text-xs text-muted-foreground shrink-0">a</span>

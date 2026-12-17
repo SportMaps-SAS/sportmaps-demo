@@ -29,6 +29,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem } from '
 import { useSportsCatalog } from '@/hooks/useSportsCatalog';
 import { SCHOOL_TYPE_OPTIONS, isSchoolTypeValue } from '@/lib/schoolTypes';
 import { GoogleSignInButton, AuthDivider } from '@/components/auth/GoogleSignInButton';
+import { useTurnstile } from '@/components/auth/TurnstileCaptcha';
 
 // Roles que representan instituciones/negocios (no personas físicas)
 // 'facility_manager' = dueño de espacios («Club / Canchas»): una escuela-venue
@@ -208,6 +209,7 @@ export default function RegisterPage() {
     : null;
 
   const { signUp, user } = useAuth();
+  const { captchaToken, captchaWidget, resetCaptcha, captchaPendiente } = useTurnstile();
 
   const {
     register,
@@ -392,7 +394,7 @@ export default function RegisterPage() {
         metadata.suggested_categories = defaultCategories.slice(0, 10);
       }
 
-      await signUp(data.email, data.password, metadata);
+      await signUp(data.email, data.password, metadata, captchaToken);
       setIsSubmitted(true);
 
       if (data.role === 'personal_trainer') {
@@ -417,6 +419,7 @@ export default function RegisterPage() {
         description: getUserFriendlyError(error),
       });
     } finally {
+      resetCaptcha();
       setIsLoading(false);
     }
   };
@@ -1018,13 +1021,15 @@ export default function RegisterPage() {
             </div>
             {errors.acceptTerms && <p className="text-[10px] text-red-500 font-medium px-1 -mt-4">{errors.acceptTerms.message}</p>}
 
+            {captchaWidget}
+
             <Button 
               type="submit"
               // Color de la escuela por estilo inline: es un hex arbitrario y
               // Tailwind no genera clases para valores que no conoce en build.
               style={colorMarca ? { backgroundColor: colorMarca } : undefined}
               className={`w-full ${colorMarca ? 'text-white hover:opacity-90' : 'bg-[#248223] hover:bg-[#2ea82d] text-white shadow-xl shadow-[#248223]/15'} py-8 rounded-2xl text-base font-bold syne tracking-wide transition-all group`}
-              disabled={isLoading}
+              disabled={isLoading || captchaPendiente}
             >
               {isLoading ? <Loader2 className="w-5 h-5 animate-spin mr-2" /> : <ArrowRight className="w-5 h-5 mr-1 group-hover:translate-x-1 transition-transform" />}
               Crear mi cuenta
