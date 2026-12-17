@@ -167,10 +167,10 @@ export async function listarEvaluados(jornada: Jornada, teamIds?: string[]): Pro
   const grupos = teamIds?.length ? teamIds : jornada.team_ids ?? null;
   let q = db
     .from('school_athletes')
-    .select('id, full_name, avatar_url, athlete_type, team_id, team_name, date_of_birth, is_active')
+    .select('id, full_name, avatar_url, athlete_type, team_id, enrolled_team_id, team_name, date_of_birth, is_active')
     .eq('school_id', jornada.school_id)
     .eq('is_active', true);
-  if (grupos?.length) q = q.in('team_id', grupos);
+  if (grupos?.length) q = q.or(`team_id.in.(${grupos.join(',')}),enrolled_team_id.in.(${grupos.join(',')})`);
   const [{ data: atletas, error: e1 }, { data: asp, error: e2 }] = await Promise.all([
     q,
     db.from('bateria_aspirantes').select('*').eq('jornada_id', jornada.id).is('convertido_a', null),
@@ -188,7 +188,7 @@ export async function listarEvaluados(jornada: Jornada, teamIds?: string[]): Pro
     vistos.add(id);
     lista.push({
       subject_type: tipo(a.athlete_type), subject_id: id, nombre: a.full_name ?? 'Sin nombre',
-      avatar_url: a.avatar_url, team_id: a.team_id, team_name: a.team_name, fecha_nacimiento: a.date_of_birth,
+      avatar_url: a.avatar_url, team_id: a.enrolled_team_id ?? a.team_id, team_name: a.team_name, fecha_nacimiento: a.date_of_birth,
     });
   }
   for (const a of (asp ?? []) as Aspirante[]) {
