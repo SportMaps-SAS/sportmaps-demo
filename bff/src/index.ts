@@ -49,6 +49,7 @@ import adminSupportRouter from './routes/admin-support.routes';
 import adminTacticalAiRouter from './routes/admin-tactical-ai.routes';
 import supportRouter from './routes/support.routes';
 import mapiAgenteRouter from './routes/mapi-agente.routes';
+import { mcpPublicRouter, mcpAdminRouter } from './routes/mcp.routes';
 import platformInvoicingRouter from './routes/platform-invoicing.routes';
 import paymentTokensRouter from './routes/payment-tokens.routes';
 import { vendorPayoutsRouter, adminPayoutsRouter } from './routes/vendor-payouts.routes';
@@ -259,6 +260,10 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Surrogate-Control', 'no-store');
     next();
 });
+
+// Conector MCP (docs/specs/mcp-sportmaps.md): descubrimiento OAuth, /oauth/* y POST /mcp. ANTES del CORS
+// global a propósito: lleva su propio CORS abierto sin credenciales (clientes de IA) y sus límites. Nace apagado (MCP_ENABLED).
+app.use(mcpPublicRouter);
 
 // CORS: allowlist explicito en lugar de wildcards amplios.
 //
@@ -585,6 +590,7 @@ app.use('/api/v1/admin/support', generalLimiter, adminSupportRouter);
 app.use('/api/v1/admin/tactical-ai', generalLimiter, adminTacticalAiRouter);
 app.use('/api/v1/support', generalLimiter, supportRouter);
 app.use('/api/v1/mapi', generalLimiter, mapiAgenteRouter);
+app.use('/api/v1/mcp', generalLimiter, mcpAdminRouter);
 // Facturación SaaS SportMaps → escuelas (super_admin).
 app.use('/api/v1/platform/invoices', generalLimiter, platformInvoicingRouter);
 

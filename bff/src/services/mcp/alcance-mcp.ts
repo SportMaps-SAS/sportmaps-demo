@@ -1,0 +1,87 @@
+/**
+ * alcance-mcp — de un token de acceso a «quién habla y de qué escuela» (spec §2, §8.2).
+ *
+ * Capas, todas en CADA llamada (nada se cachea entre llamadas):
+ *   1. Apagado global: el conector solo funciona con MCP_ENABLED=true (nace apagado).
+ *   2. Token de acceso vigente, con la audiencia de este servidor.
+ *   3. Grant sin revocar: de ahí salen persona y ESCUELA (el cliente no manda ninguna).
+ *   4. Interruptor de la escuela: school_settings.mcp_enabled (independiente de Mapi, D3).
+ *   5. La persona sigue siendo admin ACTIVO de ESA escuela (si la sacaron, el grant no sirve).
+ *   6. El super admin de plataforma no usa el conector.
+ *
+ * El Alcance resultante lleva la escuela del grant; ninguna herramienta recibe escuela,
+ * usuario ni rol de parte del modelo.
+ */
+
+import { supabase } from '../../config/supabase';
+import { fechaColombia } from '../avisos-correo.service';
+import { autenticarAcceso, urlDelMcp, type Grant } from './oauth';
+
+const ROLES_ADMIN = new Set(['owner', 'admin', 'school_admin']);
+
+export interface AlcanceMcp {
+    schoolId: string;
+    userId: string;
+    grantId: string;
+    clientId: string;
+    /** Fecha de hoy en America/Bogota (YYYY-MM-DD). */
+    hoy: string;
+}
+
+export type MotivoRechazo =
+    | 'apagado_global' | 'token' | 'interruptor_escuela' | 'sin_rol_admin' | 'super_admin' | 'version_herramientas';
+
+export type ResultadoAlcance =
+    | { ok: true; alcance: AlcanceMcp; grant: Grant }
+    | { ok: false; motivo: MotivoRechazo };
+
+/** El conector solo se prende con MCP_ENABLED=true; cualquier otro valor (o ausente) lo apaga. */
+export function mcpApagadoGlobal(): boolean {
+    return process.env.MCP_ENABLED !== 'true';
+}
+
+export async function resolverAlcance(token: string, resourceEsperado: string = urlDelMcp()): Promise<ResultadoAlcance> {
+    if (mcpApagadoGlobal()) return { ok: false, motivo: 'apagado_global' };
+
+    const grant = await autenticarAcceso(token, resourceEsperado);
+    if (!grant) return { ok: false, motivo: 'token' };
+
+    const [{ data: ajustes, error: errAjustes }, { data: miembros }, { data: perfil }] = await Promise.all([
+        supabase.from('school_settings').select('mcp_enabled').eq('school_id', grant.school_id).maybeSingle(),
+        supabase.from('school_members').select('role').eq('profile_id', grant.profile_id).eq('school_id', grant.school_id).eq('status', 'active'),
+        supabase.from('profiles').select('role').eq('id', grant.profile_id).maybeSingle(),
+    ]);
+    // Sin la columna (migración sin aplicar) o sin fila: cerrado.
+    if (errAjustes || (ajustes as any)?.mcp_enabled !== true) return { ok: false, motivo: 'interruptor_escuela' };
+    if ((perfil as any)?.role === 'super_admin') return { ok: false, motivo: 'super_admin' };
+    const esAdmin = ((miembros as any[]) ?? []).some((m) => ROLES_ADMIN.has(String(m.role)));
+    if (!esAdmin) return { ok: false, motivo: 'sin_rol_admin' };
+
+    return {
+        ok: true,
+        grant,
+        alcance: {
+            schoolId: grant.school_id,
+            userId: grant.profile_id,
+            grantId: grant.id,
+            clientId: grant.client_id,
+            hoy: fechaColombia(),
+        },
+    };
+}
+
+/** ¿Puede esta persona administrar el conector de ESTA escuela? (consentir, revocar, ver auditoría). */
+export async function esAdminDeEscuela(userId: string, schoolId: string): Promise<boolean> {
+    const { data } = await supabase.from('school_members').select('role')
+        .eq('profile_id', userId).eq('school_id', schoolId).eq('status', 'active');
+    return ((data as any[]) ?? []).some((m) => ROLES_ADMIN.has(String(m.role)));
+}
+
+/** Escuelas que esta persona administra (para la pantalla de consentimiento). */
+export async function escuelasQueAdministra(userId: string): Promise<{ id: string; name: string }[]> {
+    const { data: m } = await supabase.from('school_members').select('school_id, role').eq('profile_id', userId).eq('status', 'active');
+    const ids = [...new Set(((m as any[]) ?? []).filter((x) => ROLES_ADMIN.has(String(x.role))).map((x) => String(x.school_id)))];
+    if (!ids.length) return [];
+    const { data: s } = await supabase.from('schools').select('id, name').in('id', ids);
+    return ((s as any[]) ?? []).map((x) => ({ id: String(x.id), name: String(x.name ?? 'Escuela') }));
+}

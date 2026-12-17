@@ -14,6 +14,7 @@ import { SchoolInfoSection } from '@/components/settings/SchoolInfoSection';
 import { SchoolMetricsSettings } from '@/components/settings/SchoolMetricsSettings';
 import { DuracionPartidoCategorias } from '@/components/settings/DuracionPartidoCategorias';
 import { PartidoEnVivoInterruptor } from '@/components/settings/PartidoEnVivoInterruptor';
+import { McpConectorSection } from '@/components/settings/McpConectorSection';
 import { Skeleton } from '@/components/ui/skeleton';
 import { CuentaAcudienteV2 } from '@/components/settings/v2/CuentaAcudienteV2';
 import { esAcudienteV2 } from '@/lib/vistaAcudiente';
@@ -28,7 +29,8 @@ import {
   Settings as SettingsIcon,
   ChevronRight,
   Sparkles,
-  ClipboardCheck
+  ClipboardCheck,
+  Bot
 } from 'lucide-react';
 
 
@@ -200,6 +202,15 @@ export default function SettingsPage() {
                     <span>Métricas de evaluación</span>
                     <ChevronRight className={`ml-auto h-4 w-4 transition-transform ${activeTab === 'evaluation-metrics' ? 'rotate-90' : ''}`} />
                   </TabsTrigger>
+
+                  <TabsTrigger
+                    value="ai-assistants"
+                    className="justify-start gap-3 h-12 px-4 rounded-xl data-[state=active]:bg-white data-[state=active]:shadow-md data-[state=active]:text-primary transition-all duration-200"
+                  >
+                    <Bot className="h-4 w-4" />
+                    <span>Asistentes de IA</span>
+                    <ChevronRight className={`ml-auto h-4 w-4 transition-transform ${activeTab === 'ai-assistants' ? 'rotate-90' : ''}`} />
+                  </TabsTrigger>
                 </>
               )}
 
@@ -291,6 +302,11 @@ export default function SettingsPage() {
                   <DuracionPartidoCategorias />
                   {/* Video F0: la administración enciende el partido en vivo de SU escuela. */}
                   <PartidoEnVivoInterruptor />
+                </TabsContent>
+
+                {/* Conector MCP: el admin conecta/desconecta asistentes de IA y ve la auditoría. */}
+                <TabsContent value="ai-assistants" className="mt-0">
+                  <McpConectorSection />
                 </TabsContent>
               </>
             )}

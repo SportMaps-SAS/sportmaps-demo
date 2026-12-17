@@ -16,6 +16,7 @@ import { HERRAMIENTAS_ENTRENADOR } from './herramientas/entrenador';
 import { HERRAMIENTAS_ESCUELA } from './herramientas/escuela';
 import { HERRAMIENTAS_INFORMES } from './herramientas/informes';
 import { HERRAMIENTAS_OPERACION } from './herramientas/operacion';
+import { HERRAMIENTAS_ANALITICA } from './herramientas/analitica';
 import { enviarRecordatorioPago } from './herramientas/recordatorio';
 import type { Alcance, Herramienta } from './tipos';
 
@@ -41,6 +42,8 @@ export const CATALOGO: Herramienta[] = [
     ...HERRAMIENTAS_ESCUELA,
     ...HERRAMIENTAS_INFORMES,
     ...HERRAMIENTAS_OPERACION,
+    // Consultas agregadas compartidas con el conector MCP (spec mcp-sportmaps §5.1).
+    ...HERRAMIENTAS_ANALITICA,
 ];
 
 // Un nombre repetido haría que el modelo llame una y el servidor ejecute otra.
