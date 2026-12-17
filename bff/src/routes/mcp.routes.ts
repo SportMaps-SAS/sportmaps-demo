@@ -302,6 +302,8 @@ mcpAdminRouter.post('/consent', express.json({ limit: '20kb' }), async (req, res
 mcpAdminRouter.get('/schools/:schoolId/estado', async (req, res) => {
     const schoolId = String(req.params.schoolId);
     if (!(await exigirAdminDe(req, res, schoolId))) return;
+    // Conector apagado globalmente (o migración sin aplicar): no se toca la base, la pantalla dice «no disponible».
+    if (mcpApagadoGlobal()) return res.json({ disponible: false, activo: false, version_herramientas: TOOLS_VERSION, herramientas: [], conexiones: [] });
     const [{ data: aj }, { data: grants }] = await Promise.all([
         supabase.from('school_settings').select('mcp_enabled').eq('school_id', schoolId).maybeSingle(),
         supabase.from('mcp_grants').select('id, profile_id, client_id, created_at, last_used_at, tools_version').eq('school_id', schoolId).is('revoked_at', null).order('created_at', { ascending: false }).limit(50),
@@ -360,6 +362,7 @@ mcpAdminRouter.delete('/schools/:schoolId/conexiones/:grantId', async (req, res)
 mcpAdminRouter.get('/schools/:schoolId/auditoria', async (req, res) => {
     const schoolId = String(req.params.schoolId);
     if (!(await exigirAdminDe(req, res, schoolId))) return;
+    if (mcpApagadoGlobal()) return res.json({ registros: [] });
     const limite = Math.min(200, Math.max(1, Number(req.query.limite) || 50));
     const { data, error } = await supabase.from('security_audit_log')
         .select('id, ts, action, user_id, metadata')

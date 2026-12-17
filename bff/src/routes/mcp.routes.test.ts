@@ -339,6 +339,15 @@ describe('administración desde la app', () => {
         expect((await rpc(t.access_token, 'ping')).status).toBe(401);
     });
 
+    it('con el conector apagado globalmente, estado y auditoría responden «no disponible» sin tocar la base', async () => {
+        delete process.env.MCP_ENABLED;
+        h.bd.consultas.length = 0;
+        const e = await (await json(`/api/v1/mcp/schools/${A}/estado`, { token: 'sesion-A' })).json();
+        expect(e).toMatchObject({ disponible: false, activo: false, conexiones: [] });
+        expect((await (await json(`/api/v1/mcp/schools/${A}/auditoria`, { token: 'sesion-A' })).json()).registros).toEqual([]);
+        expect(h.bd.consultas.filter((c: any) => c.tabla.startsWith('mcp_') || c.tabla === 'security_audit_log')).toEqual([]);
+    });
+
     it('el interruptor exige un booleano', async () => {
         expect((await json(`/api/v1/mcp/schools/${A}/interruptor`, { token: 'sesion-A', método: 'PUT', cuerpo: { activo: 'si' } })).status).toBe(400);
     });
