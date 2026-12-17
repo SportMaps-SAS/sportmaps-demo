@@ -57,6 +57,15 @@ describe('valores sueltos', () => {
     expect(posicionDeTexto(null, POSICIONES)).toBeNull();
   });
 
+  it('«No aplica» (los más chicos sin posición) solo si el club tiene esa posición', () => {
+    const conNoAplica = [...POSICIONES, { position_key: 'sin_posicion', sigla: 'N/A', nombre: 'No aplica', orden: 9 }];
+    expect(posicionDeTexto('No aplica', conNoAplica)).toBe('sin_posicion');
+    expect(posicionDeTexto('N/A', conNoAplica)).toBe('sin_posicion');
+    expect(posicionDeTexto('Aún no tengo posición', conNoAplica)).toBe('sin_posicion');
+    expect(posicionDeTexto('No aplica', POSICIONES)).toBeNull();
+    expect(posicionDeTexto('N/A', POSICIONES)).toBeNull();
+  });
+
   it('posición en femenino, con «/a» y con nombres comunes', () => {
     const VOLEY: Posicion[] = [
       { position_key: 'armador', sigla: 'ARM', nombre: 'Armador', orden: 1 },

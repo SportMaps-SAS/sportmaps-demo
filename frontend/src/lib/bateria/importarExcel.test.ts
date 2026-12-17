@@ -199,6 +199,8 @@ describe('leerExcelBateria', () => {
     expect(posicionDesdeExcel('Opuesto')).toBe('opuesto');
     expect(posicionDesdeExcel('Líbero')).toBe('libero');
     expect(posicionDesdeExcel('Libero')).toBe('libero');
+    expect(posicionDesdeExcel('No aplica')).toBe('sin_posicion');
+    expect(posicionDesdeExcel('N/A')).toBe('sin_posicion');
     expect(posicionDesdeExcel('Arquero')).toBeNull();
   });
 });

@@ -146,6 +146,8 @@ const SINONIMOS_POSICION: Record<string, string> = {
   colocador: 'armador', levantador: 'armador', 'armador pasador': 'armador',
   'central bloqueador': 'central', bloqueador: 'central', 'bloqueador central': 'central',
   'atacante opuesto': 'opuesto', 'universal': 'opuesto',
+  'n a': 'sin_posicion', na: 'sin_posicion', ninguna: 'sin_posicion', 'no tiene': 'sin_posicion',
+  'aun no tengo posicion': 'sin_posicion', 'sin definir': 'sin_posicion',
 };
 
 /**
@@ -160,7 +162,8 @@ export function posicionDeTexto(v: string | null, posiciones: Posicion[]): strin
   const t = crudo.replace(/ (a|o|as|os)$/, '');
   if (!t) return null;
   const masc = t.split(' ').map(aMasculino).join(' ');
-  const candidatos = [...new Set([t, masc])];
+  // El texto crudo también: «N/A» queda «n a» y el recorte de arriba lo dejaría en «n».
+  const candidatos = [...new Set([t, masc, crudo])];
   const coincide = (x: string) => posiciones.find((p) =>
     p.position_key === x.replace(/ /g, '_') || norm(p.nombre) === x || (p.sigla && norm(p.sigla) === x));
   for (const x of candidatos) {
