@@ -18,6 +18,7 @@ export interface InfoConsentimiento {
 export interface ParamsOAuth {
   client_id: string;
   redirect_uri: string;
+  /** Opcional: con PKCE obligatorio el cliente puede omitirlo; si viene se devuelve igual. */
   state: string;
   code_challenge: string;
   code_challenge_method: string;
@@ -51,7 +52,7 @@ export function leerParamsOAuth(search: string): ParamsOAuth | null {
     code_challenge: q.get('code_challenge') ?? '',
     code_challenge_method: q.get('code_challenge_method') ?? '',
   };
-  if (!p.client_id || !p.redirect_uri || !p.state || !p.code_challenge || p.code_challenge_method !== 'S256') return null;
+  if (!p.client_id || !p.redirect_uri || !p.code_challenge || p.code_challenge_method !== 'S256') return null;
   return p;
 }
 
@@ -82,6 +83,6 @@ export function urlDeNegacion(p: ParamsOAuth): string {
   const u = new URL(p.redirect_uri);
   u.searchParams.set('error', 'access_denied');
   u.searchParams.set('error_description', 'El administrador no autorizó la conexión.');
-  u.searchParams.set('state', p.state);
+  if (p.state) u.searchParams.set('state', p.state);
   return u.toString();
 }

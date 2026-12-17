@@ -131,13 +131,15 @@ mcpPublicRouter.get('/oauth/authorize', limitePorIp(60), async (req, res) => {
         return res.redirect(302, u.toString());
     };
     if (q.response_type !== 'code') return volver('unsupported_response_type', 'Solo response_type=code.');
-    if (!q.state || q.state.length > 500) return volver('invalid_request', 'Falta state.');
+    // state es opcional: con PKCE obligatorio ya protege contra CSRF (RFC 9700 §2.1.7); si viene, se devuelve tal cual.
+    if (q.state && q.state.length > 500) return volver('invalid_request', 'state demasiado largo.');
     if (q.code_challenge_method !== 'S256' || !esChallengeValido(q.code_challenge)) return volver('invalid_request', 'PKCE S256 es obligatorio.');
     const recurso = urlDelMcp(req);
     if (q.resource && q.resource.replace(/\/+$/, '') !== recurso) return volver('invalid_target', 'resource no es este servidor MCP.');
 
     const destino = new URL(`${frontendUrl()}/oauth/consent`);
-    for (const k of ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method'] as const) destino.searchParams.set(k, q[k]!);
+    for (const k of ['client_id', 'redirect_uri', 'code_challenge', 'code_challenge_method'] as const) destino.searchParams.set(k, q[k]!);
+    if (q.state) destino.searchParams.set('state', q.state);
     return res.redirect(302, destino.toString());
 });
 
@@ -264,7 +266,7 @@ mcpAdminRouter.post('/consent', express.json({ limit: '20kb' }), async (req, res
     try {
         const cliente = await obtenerCliente(b.client_id);
         if (!cliente || typeof b.redirect_uri !== 'string' || !cliente.redirect_uris.includes(b.redirect_uri)) return res.status(400).json({ error: 'La solicitud de conexión no es válida.' });
-        if (b.code_challenge_method !== 'S256' || !esChallengeValido(b.code_challenge) || !b.state || String(b.state).length > 500) return res.status(400).json({ error: 'La solicitud de conexión no es válida.' });
+        if (b.code_challenge_method !== 'S256' || !esChallengeValido(b.code_challenge) || String(b.state ?? '').length > 500) return res.status(400).json({ error: 'La solicitud de conexión no es válida.' });
         if (b.version_herramientas !== TOOLS_VERSION) return res.status(409).json({ error: 'La lista de herramientas cambió. Recarga la pantalla y revisa lo que verá el asistente.' });
         const schoolId = String(b.school_id ?? '');
         if (!(await exigirAdminDe(req, res, schoolId))) return;
@@ -290,7 +292,7 @@ mcpAdminRouter.post('/consent', express.json({ limit: '20kb' }), async (req, res
         }
         const u = new URL(b.redirect_uri);
         u.searchParams.set('code', codigo);
-        u.searchParams.set('state', String(b.state));
+        if (b.state) u.searchParams.set('state', String(b.state));
         return res.json({ redirect_to: u.toString() });
     } catch (e: any) {
         req.log?.error({ err: e?.message }, 'mcp consent falló');

@@ -159,6 +159,18 @@ describe('authorize', () => {
         expect(r.status).toBe(302);
         expect(new URL(r.headers.get('location')!).searchParams.get('error')).toBe('invalid_request');
     });
+    it('sin state (clientes como el SDK oficial) sigue funcionando: PKCE protege; no se inventa un state', async () => {
+        const clientId = await registrar();
+        const q = new URLSearchParams({ client_id: clientId, redirect_uri: REDIRECT, response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256' });
+        const r = await json(`/oauth/authorize?${q}`);
+        expect(r.status).toBe(302);
+        const u = new URL(r.headers.get('location')!);
+        expect(u.pathname).toBe('/oauth/consent');
+        expect(u.searchParams.has('state')).toBe(false);
+        const ok = await json('/api/v1/mcp/consent', { token: 'sesion-A', cuerpo: { client_id: clientId, redirect_uri: REDIRECT, code_challenge: challenge, code_challenge_method: 'S256', school_id: A, version_herramientas: TOOLS_VERSION, activar_escuela: true } });
+        expect(ok.status).toBe(200);
+        expect(new URL((await ok.json()).redirect_to).searchParams.has('state')).toBe(false);
+    });
     it('solicitud válida: manda a la pantalla de consentimiento de la app con los mismos parámetros', async () => {
         const clientId = await registrar();
         const q = new URLSearchParams({ client_id: clientId, redirect_uri: REDIRECT, response_type: 'code', state: 'abc', code_challenge: challenge, code_challenge_method: 'S256' });
