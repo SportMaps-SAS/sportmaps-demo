@@ -119,3 +119,25 @@ describe('registro', () => {
         expect(planesDeLaEscuela.tipo).toBe('consulta');
     });
 });
+
+describe('plata por escuela (MAPI_PLATA_ESCUELAS)', () => {
+    const DYN = '2d509571-3238-4c04-ac3f-6dfe20539226';
+    const conEnv = async (env: Record<string, string | undefined>, f: () => void) => {
+        const ant = { ...process.env };
+        Object.assign(process.env, env);
+        for (const k of Object.keys(env)) if (env[k] === undefined) delete process.env[k];
+        try { f(); } finally { process.env = ant; }
+    };
+    it('sin interruptor global, solo la escuela de la lista ve las acciones con plata', async () => {
+        await conEnv({ MAPI_PLATA_POR: 'false', MAPI_PLATA_ESCUELAS: DYN, MAPI_PAGOS_ACCIONES: 'true', MAPI_CAMBIAR_PLAN: 'true' }, () => {
+            const ven = (id: string) => herramientasPara({ ...A(), schoolId: id }).filter((x) => x.tipo === 'accion' && x.plata).map((x) => x.nombre);
+            expect(ven(DYN)).toEqual(expect.arrayContaining(['aprobar_pago', 'aprobar_verdes', 'registrar_pago_efectivo', 'cambiar_plan']));
+            expect(ven('otra-escuela')).toEqual([]);
+        });
+    });
+    it('MAPI_PLATA_POR=true sigue encendiéndolas para todas', async () => {
+        await conEnv({ MAPI_PLATA_POR: 'true', MAPI_PLATA_ESCUELAS: undefined }, () => {
+            expect(herramientasPara(A()).map((x) => x.nombre)).toContain('aprobar_pago');
+        });
+    });
+});

@@ -53,7 +53,7 @@ import { catalogoServicios } from '../../ventas-servicios.service';
 import { columnaDe, normalizar, resolverDeportista, type Deportista } from '../deportistas';
 import { motivoDeLaPor, rpcPor } from '../rpc-por';
 import { fechaCorta, fechaLarga, sumarDias } from '../fechas';
-import { RechazoHerramienta, type Alcance, type Herramienta, type HerramientaAccion, type HerramientaConsulta } from '../tipos';
+import { RechazoHerramienta, plataPermitida, type Alcance, type Herramienta, type HerramientaAccion, type HerramientaConsulta } from '../tipos';
 
 // ─── Comunes ────────────────────────────────────────────────────────────────
 
@@ -1000,7 +1000,7 @@ export const pedirAclaracion: HerramientaAccion<ArgsAclaracion> = {
 
 const plural = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`;
 
-export const plataPrendida = (a: Alcance): boolean => a.rol === 'admin' && process.env.MAPI_PLATA_POR === 'true';
+export const plataPrendida = (a: Alcance): boolean => a.rol === 'admin' && plataPermitida(a.schoolId);
 
 /** El default de school_settings.mapi_tope_aprobacion (la escuela sin fila de ajustes). */
 export const TOPE_MAPI_POR_DEFECTO = 400_000;
