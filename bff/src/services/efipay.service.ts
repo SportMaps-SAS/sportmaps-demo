@@ -29,18 +29,20 @@ function seguro(msg: string, token: string): string {
     return s.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]').slice(0, 300);
 }
 
-async function llamar(opts: EfipayClientOpts, path: string, body: unknown, extra: Record<string, string> = {}): Promise<EfipayResult<any>> {
+async function llamar(
+    opts: EfipayClientOpts, path: string, body: unknown, extra: Record<string, string> = {}, method: 'POST' | 'GET' = 'POST',
+): Promise<EfipayResult<any>> {
     const f: EfipayFetch = opts.fetchImpl ?? ((url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(opts.timeoutMs ?? 15000) }) as any);
     try {
         const res = await f(`${opts.baseUrl ?? EFIPAY_API_BASE}${path}`, {
-            method: 'POST',
+            method,
             headers: {
                 Authorization: `Bearer ${opts.token}`,
                 Accept: 'application/json',
                 'Content-Type': 'application/json',
                 ...extra,
             },
-            body: body === undefined ? undefined : JSON.stringify(body),
+            body: body === undefined || method === 'GET' ? undefined : JSON.stringify(body),
         });
         if (!res.ok) {
             const t = await res.text().catch(() => '');
@@ -52,6 +54,25 @@ async function llamar(opts: EfipayClientOpts, path: string, body: unknown, extra
     }
 }
 
+export interface EfipaySucursal { id: number; name: string; main: boolean; active: boolean }
+
+/** Sucursales del comercio: GET /offices/get. El `id` es el `office` que piden los cobros. */
+export async function listarSucursales(opts: EfipayClientOpts): Promise<EfipayResult<EfipaySucursal[]>> {
+    const r = await llamar(opts, '/offices/get', undefined, {}, 'GET');
+    if (!r.ok) return r;
+    const lista = Array.isArray(r.data) ? r.data : Array.isArray(r.data?.data) ? r.data.data : null;
+    if (!lista) return { ok: false, error: 'efipay_respuesta_inesperada' };
+    return {
+        ok: true,
+        data: lista
+            .filter((o: any) => o && Number.isFinite(Number(o.id)))
+            .map((o: any) => ({ id: Number(o.id), name: String(o.name ?? ''), main: !!o.main, active: o.active !== false && o.active !== 0 })),
+    };
+}
+
+/** advanced_options.result_urls: el webhook se configura POR COBRO, no en el panel. */
+export interface EfipayResultUrls { approved?: string; rejected?: string; pending?: string; webhook?: string }
+
 export interface CrearCobroArgs {
     office: number;
     amountCop: number;
@@ -61,6 +82,7 @@ export interface CrearCobroArgs {
     metadata?: Record<string, string | number>;
     /** Activa X-Idempotency-Enabled: reintentos en 24 h devuelven el mismo cobro. */
     idempotent?: boolean;
+    resultUrls?: EfipayResultUrls;
 }
 
 /** generate-payment (checkout_type=redirect). */
@@ -71,6 +93,17 @@ export async function crearCobroRedirect(
     const desc = (a.description ?? '').trim();
     if (desc.length < 4 || desc.length > 191) return { ok: false, error: 'efipay_descripcion_invalida' };
     const refs = a.references.filter(Boolean).slice(0, 3);
+    const urls: Record<string, string> = {};
+    for (const k of ['approved', 'rejected', 'pending', 'webhook'] as const) {
+        const u = a.resultUrls?.[k];
+        if (u === undefined) continue;
+        if (!/^https:\/\/\S+$/.test(u)) return { ok: false, error: 'efipay_url_invalida' };
+        urls[k] = u;
+    }
+    const avanzadas = {
+        ...(refs.length ? { references: refs } : {}),
+        ...(Object.keys(urls).length ? { result_urls: urls } : {}),
+    };
     const body: any = {
         payment: {
             description: desc,
@@ -80,7 +113,7 @@ export async function crearCobroRedirect(
             ...(a.metadata ? { metadata: a.metadata } : {}),
         },
         office: a.office,
-        ...(refs.length ? { advanced_options: { references: refs } } : {}),
+        ...(Object.keys(avanzadas).length ? { advanced_options: avanzadas } : {}),
     };
     const r = await llamar(opts, '/payment/generate-payment', body, a.idempotent && refs.length ? { 'X-Idempotency-Enabled': 'true' } : {});
     if (!r.ok) return r;
@@ -99,7 +132,9 @@ export interface EfipayTransaccion {
     references: string[];
 }
 
-function normalizar(j: any): EfipayTransaccion {
+function normalizar(raw: any): EfipayTransaccion {
+    // Las consultas responden {data:{...}}; el webhook trae {transaction:{...}}. Se toleran ambas y la forma plana.
+    const j = raw?.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? raw.data : raw;
     const t = j?.transaction && typeof j.transaction === 'object' ? j.transaction : j ?? {};
     const sk = typeof t.status_key === 'string' ? t.status_key : typeof j?.status_key === 'string' ? j.status_key : null;
     const amount = Number(t.amount);
@@ -119,7 +154,10 @@ function normalizar(j: any): EfipayTransaccion {
 export async function consultarEstadoCobro(opts: EfipayClientOpts, paymentId: string): Promise<EfipayResult<EfipayTransaccion>> {
     if (!/^[0-9a-fA-F-]{8,64}$/.test(paymentId)) return { ok: false, error: 'efipay_payment_id_invalido' };
     const r = await llamar(opts, `/payment/transaction-status/${paymentId}`, undefined);
-    return r.ok ? { ok: true, data: normalizar(r.data) } : r;
+    if (!r.ok) return r;
+    const t = normalizar(r.data);
+    // Visto en sandbox: cuando ya hay transaccion la respuesta NO trae payment_gateway_id.
+    return { ok: true, data: { ...t, paymentGatewayId: t.paymentGatewayId ?? paymentId } };
 }
 
 /** Una transaccion por su id: POST /payment/transaction/{id}. */

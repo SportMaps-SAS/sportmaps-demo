@@ -19,6 +19,7 @@ import enrollmentsRouter from './routes/enrollments';
 import invitationsRouter from './routes/invitations.routes';
 import reportsRouter from './routes/reports';
 import wompiRouter from './routes/wompi';
+import efipayRouter from './routes/efipay';
 import { webhookRouter as mpWebhookRouter, paymentsRouter as mpPaymentsRouter } from './routes/mercadopago';
 import paymentProvidersRouter from './routes/payment-providers.routes';
 import reconciliationRouter from './routes/reconciliation.routes';
@@ -86,6 +87,8 @@ import referidosRoutes from './routes/referidos.routes';
 import acuerdosDePagoRouter from './routes/acuerdos-de-pago.routes';
 import retiroYPausaRouter from './routes/retiro-y-pausa.routes';
 import soportesRouter from './routes/soportes.routes';
+import firmasRouter from './routes/firmas.routes';
+import firmasPublicoRouter from './routes/firmas-publico.routes';
 import { iniciarReferidosCron } from './jobs/referidos.job';
 import { iniciarSoportesRecordatoriosCron } from './jobs/soportes-recordatorios.job';
 import { iniciarMetaSyncCron } from './jobs/meta-sync.job';
@@ -391,6 +394,8 @@ app.use('/api/v1/enrollments', generalLimiter, enrollmentsRouter);
 app.use('/api/v1/invitations', generalLimiter, invitationsRouter);
 app.use('/api/v1/reports', generalLimiter, reportsRouter);
 app.use('/api/v1/webhooks/wompi', wompiRouter);
+// Efipay: SOLO webhook de pruebas (E0). 404 mientras no exista EFIPAY_SANDBOX_WEBHOOK_TOKEN.
+app.use('/api/v1/webhooks/efipay', efipayRouter);
 // Webhook único multi-tenant de WhatsApp Cloud API (Bloque 6). Sin generalLimiter:
 // Meta puede ráfagar; el control real es la firma HMAC + idempotencia por wa_message_id.
 app.use('/api/v1/webhooks/whatsapp', whatsappWebhookRouter);
@@ -489,6 +494,10 @@ app.use('/api/v1/referidos', generalLimiter, referidosRoutes);
 app.use('/api/v1/payment-agreements', generalLimiter, acuerdosDePagoRouter);
 app.use('/api/v1/plan-requests', generalLimiter, retiroYPausaRouter);
 app.use('/api/v1/soportes', generalLimiter, soportesRouter);
+// Firma electrónica de documentos (migración 20261217132828). El panel exige administración de la
+// escuela; la página pública va sin sesión (el token es la credencial) y trae sus límites por IP.
+app.use('/api/v1/firmas', generalLimiter, firmasRouter);
+app.use('/api/v1/public/firma', firmasPublicoRouter);
 app.use('/api/v1/public/reservations', publicReservationsRouter);
 // Glosas: montado ANTES de /api/v1/payments para que la ruta más específica gane.
 app.use('/api/v1/payments/glosas', paymentLimiter, glosasRouter);

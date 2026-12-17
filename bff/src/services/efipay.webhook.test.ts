@@ -4,7 +4,7 @@ import {
     verifyEfipaySignature, mapEfipayStatus, mapEfipayPaymentMethod, parseEfipayWebhook, buildEfipayDedupKey,
 } from './efipay.webhook';
 import {
-    crearCobroRedirect, consultarEstadoCobro, reembolsarTransaccion, type EfipayFetch,
+    crearCobroRedirect, consultarEstadoCobro, reembolsarTransaccion, listarSucursales, type EfipayFetch,
 } from './efipay.service';
 
 const TOKEN = 'tok_webhook_TEST';
@@ -132,6 +132,31 @@ describe('cliente HTTP (fetch inyectado)', () => {
         const r = await consultarEstadoCobro({ token: T, fetchImpl: f }, 'abcdef12-3456');
         expect(r.ok && r.data).toMatchObject({ transactionId: '5', internalStatus: 'paid', amount: 1000 });
         expect((await consultarEstadoCobro({ token: T, fetchImpl: f }, '../x')).ok).toBe(false);
+    });
+    it('consultarEstadoCobro entiende el sobre {data:{...}}', async () => {
+        const f = (async () => resp(200, { data: { transaction_id: 9, status: 'Aprobada', status_key: 'approved', amount: '20000.00', reference_1: 'SCH-1' } })) as unknown as EfipayFetch;
+        const r = await consultarEstadoCobro({ token: T, fetchImpl: f }, 'abcdef12-3456');
+        expect(r.ok && r.data).toMatchObject({ transactionId: '9', internalStatus: 'paid', amount: 20000, references: ['SCH-1'] });
+    });
+    it('crearCobroRedirect manda result_urls y rechaza las que no son https', async () => {
+        const f = vi.fn(async () => resp(200, { saved: true, payment_id: 'p-1', url: 'https://sag.efipay.co/x' })) as unknown as EfipayFetch;
+        const base = { office: 1, amountCop: 5000, description: 'Prueba', references: ['SCH-1'] };
+        await crearCobroRedirect({ token: T, fetchImpl: f }, { ...base, resultUrls: { webhook: 'https://bff.example/api/v1/webhooks/efipay/sandbox' } });
+        expect(JSON.parse((f as any).mock.calls[0][1].body).advanced_options).toEqual({
+            references: ['SCH-1'], result_urls: { webhook: 'https://bff.example/api/v1/webhooks/efipay/sandbox' },
+        });
+        const r = await crearCobroRedirect({ token: T, fetchImpl: f }, { ...base, resultUrls: { webhook: 'http://localhost:3000/x' } });
+        expect(r).toEqual({ ok: false, error: 'efipay_url_invalida' });
+        expect(f).toHaveBeenCalledTimes(1);
+    });
+    it('listarSucursales usa GET sin cuerpo y normaliza', async () => {
+        const f = vi.fn(async () => resp(200, [{ id: 7, name: 'Principal', main: true, active: true }, { name: 'sin id' }])) as unknown as EfipayFetch;
+        const r = await listarSucursales({ token: T, fetchImpl: f });
+        expect(r).toEqual({ ok: true, data: [{ id: 7, name: 'Principal', main: true, active: true }] });
+        const [url, init] = (f as any).mock.calls[0];
+        expect(url).toBe('https://sag.efipay.co/api/v1/offices/get');
+        expect(init.method).toBe('GET');
+        expect(init.body).toBeUndefined();
     });
     it('reembolso: comentario obligatorio y respuesta', async () => {
         const f = (async () => resp(200, { reversed: true, message: 'ok' })) as unknown as EfipayFetch;
