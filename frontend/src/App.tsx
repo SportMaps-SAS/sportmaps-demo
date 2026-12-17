@@ -58,6 +58,7 @@ const JoinTeamPage = lazy(() => import("./pages/JoinTeamPage"));
 const JoinPlanPage = lazy(() => import("./pages/JoinPlanPage"));
 const TermsPage = lazy(() => import("./pages/TermsPage"));
 const PrivacyPage = lazy(() => import("./pages/PrivacyPage"));
+const OAuthConsentPage = lazy(() => import("./pages/OAuthConsentPage"));
 const AccountDeletionPage = lazy(() => import("./pages/AccountDeletionPage"));
 const SchoolDetailPage = lazy(() => import("./pages/SchoolDetailPage"));
 const UnauthorizedPage = lazy(() => import("./pages/UnauthorizedPage"));
@@ -409,6 +410,8 @@ const App = () => (
                     <Route path="/reservar/:slug" element={<ReservarPage />} />
                     <Route path="/r/:token" element={<ReservaEstadoPage />} />
                     <Route path="/agendar-clase/:slug" element={<PublicTrialClassBookingPage />} />
+                    {/* Consentimiento del conector MCP: /oauth/authorize del BFF redirige aquí. Con sesión; sin ella pasa por el login y vuelve. */}
+                    <Route path="/oauth/consent" element={<ProtectedRoute><OAuthConsentPage /></ProtectedRoute>} />
                     <Route path="/terminos-y-condiciones" element={<TermsPage />} />
                     <Route path="/terms" element={<Navigate to="/terminos-y-condiciones" replace />} />
                     <Route path="/politica-de-privacidad" element={<PrivacyPage />} />
