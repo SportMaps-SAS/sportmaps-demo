@@ -119,6 +119,7 @@ import ogPreviewRouter from './routes/og-preview.routes';
 import certificatesRouter from './routes/certificates';
 import athleteReportsPdfRouter from './routes/athlete-reports-pdf';
 import bateriaRouter from './routes/bateria.routes';
+import bateriaEnviosRouter from './routes/bateria-envios.routes';
 import bateriaIaRouter from './routes/bateria-ia.routes';
 import equipmentActaRouter from './routes/equipment.route';
 import joinQrRouter from './routes/join-qr';
@@ -574,6 +575,8 @@ app.use('/api/v1/certificates', generalLimiter, certificatesRouter);
 app.use('/api/v1/athlete-reports', generalLimiter, athleteReportsPdfRouter);
 // Batería F6: documentos e IA (spec bateria-de-pruebas §9b). Antes del de PDFs: prefijo más específico.
 app.use('/api/v1/bateria/ia', generalLimiter, bateriaIaRouter);
+// Informe por WhatsApp a quien no tiene cuenta (aspirantes).
+app.use('/api/v1/bateria', generalLimiter, bateriaEnviosRouter);
 app.use('/api/v1/bateria', generalLimiter, bateriaRouter);
 app.use('/api/v1/join-qr', generalLimiter, joinQrRouter);
 app.use('/api/v1/access', generalLimiter, accessApiRouter);
