@@ -18,7 +18,7 @@ import { HERRAMIENTAS_INFORMES } from './herramientas/informes';
 import { HERRAMIENTAS_OPERACION } from './herramientas/operacion';
 import { HERRAMIENTAS_ANALITICA } from './herramientas/analitica';
 import { enviarRecordatorioPago } from './herramientas/recordatorio';
-import type { Alcance, Herramienta } from './tipos';
+import { plataPermitida, type Alcance, type Herramienta } from './tipos';
 
 /**
  * Oleada 1. `enviar_recordatorio_pago` se ofrece solo con MAPI_RECORDATORIO_MANUAL=true:
@@ -56,6 +56,8 @@ export const CATALOGO: Herramienta[] = [
 }
 
 export function disponiblePara(h: Herramienta, a: Alcance): boolean {
+    // Toda acción con plata exige además que la escuela esté en el piloto (MAPI_PLATA_POR o MAPI_PLATA_ESCUELAS).
+    if (h.tipo === 'accion' && h.plata && !plataPermitida(a.schoolId)) return false;
     return h.roles.includes(a.rol) && (h.habilitada ? h.habilitada(a) : true);
 }
 

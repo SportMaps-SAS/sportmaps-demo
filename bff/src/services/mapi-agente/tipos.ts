@@ -132,3 +132,16 @@ export interface HerramientaAccion<A = any> extends HerramientaBase<A> {
 }
 
 export type Herramienta = HerramientaConsulta | HerramientaAccion;
+
+/**
+ * ¿Esta escuela puede usar las acciones con plata de Mapi? (aprobar, registrar efectivo,
+ * cobros, cambio de plan…). Dos puertas:
+ *   · MAPI_PLATA_POR=true  → todas las escuelas con Mapi (el interruptor global de siempre).
+ *   · MAPI_PLATA_ESCUELAS  → lista de school_id separados por coma: solo esas (piloto por escuela).
+ * Sin ninguna de las dos, Mapi solo consulta. Pura.
+ */
+export function plataPermitida(schoolId: string, env: NodeJS.ProcessEnv = process.env): boolean {
+    if (env.MAPI_PLATA_POR === 'true') return true;
+    const lista = String(env.MAPI_PLATA_ESCUELAS ?? '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+    return lista.includes(String(schoolId).toLowerCase());
+}
