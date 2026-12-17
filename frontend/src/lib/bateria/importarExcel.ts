@@ -101,6 +101,8 @@ const POSICIONES: Record<string, string> = {
   central: 'central',
   opuesto: 'opuesto',
   libero: 'libero',
+  // Los más chicos aún no tienen posición (Monster, 2026-12-17).
+  'no aplica': 'sin_posicion', 'sin posicion': 'sin_posicion', 'n a': 'sin_posicion', 'n/a': 'sin_posicion', na: 'sin_posicion',
 };
 
 export function posicionDesdeExcel(texto: string | null | undefined): string | null {
@@ -299,7 +301,7 @@ export function leerLibro(libro: LibroLeible): LecturaExcel {
     const posicionTexto = textoDeCelda(dep.getCell(`G${r}`).value);
     const posicionKey = posicionDesdeExcel(posicionTexto);
     if (posicionTexto && !posicionKey) {
-      avisos.push({ hoja: 'Deportistas', celda: `G${r}`, fila: r, mensaje: `Posición «${posicionTexto}» no reconocida (Pasador, Auxiliar, Central, Opuesto o Líbero).` });
+      avisos.push({ hoja: 'Deportistas', celda: `G${r}`, fila: r, mensaje: `Posición «${posicionTexto}» no reconocida (Pasador, Auxiliar, Central, Opuesto, Líbero o No aplica).` });
     }
 
     const capturas: Record<string, Valores> = {};
