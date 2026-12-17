@@ -1,0 +1,16 @@
+{
+  "name": "informe_pruebas_listo",
+  "language": "es_CO",
+  "category": "UTILITY",
+  "components": [
+    {
+      "type": "HEADER",
+      "format": "DOCUMENT"
+    },
+    {
+      "type": "BODY",
+      "text": "Hola. Te compartimos el informe de {{1}} en las pruebas de {{2}} ({{3}}). Va adjunto en PDF en este mensaje. Si tienes alguna duda, responde por aquí.",
+      "example": { "body_text": [["Mariana Gómez", "Monster´s Volley Club", "Convocatoria Sede Suba"]] }
+    }
+  ]
+}

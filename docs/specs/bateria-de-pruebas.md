@@ -26,7 +26,7 @@ Una **batería de pruebas** es el conjunto de pruebas que un club aplica igual a
 | **Metodólogo** (nuevo, §5) | Ve y anota en **todos los grupos** de la escuela. Revisa, corrige y **cierra** cada resultado. En una convocatoria, además decide si el aspirante es admitido y en qué categoría. No es admin: no otorga permisos y no toca cobros. |
 | **Admin del club** | Activa la batería, ajusta el baremo y los cortes, abre y cierra jornadas, y ve todo. |
 | **Familia / deportista** | Ve el **informe de su hijo** (o el suyo, si es adulto) cuando el resultado está **cerrado**, y lo descarga en PDF. Así lo decidiste el 2026-11-30, al revés de Carmel. |
-| **Aspirante de convocatoria** (sin cuenta) | No entra a la app. El club le entrega el PDF por WhatsApp, o le llega con la invitación si lo admiten (§4.6). |
+| **Aspirante de convocatoria** (sin cuenta) | No entra a la app. El metodólogo o un admin le envía el PDF desde Pruebas › Aspirantes («Enviar informe por WhatsApp», §8.4), o le llega con la invitación si lo admiten (§4.6). |
 | **Community manager** | Nada. |
 
 **Qué NO es:**
@@ -321,6 +321,12 @@ Lo mismo que la tabla de §7.2, en un PDF horizontal para Jeffrey, con un tope d
 ### 8.3 La batería en la ficha técnica global
 
 Cuando la ficha F2 exista, su bloque «Pruebas físicas» lee el último resultado cerrado de la batería en lugar de `performance_entries`, y muestra el nivel de la batería. El trabajo de integración va en esa fase de la ficha, no aquí. Aquí solo se deja `bateria_puede_ver` y el armador `bateria.service.ts`, para que la ficha los reutilice.
+
+### 8.4 Cómo le llega el informe a cada quien (2026-12-17)
+
+- **Familia y deportista con cuenta:** al pasar un resultado a `cerrado`, un disparador (`trg_bateria_avisar_cierre`, migración `20261217154018`) les deja **una** notificación (campana + push) con enlace a `/children` o `/stats`. Una sola vez por resultado (`aviso_familia_en`): reabrir y volver a cerrar no repite. Sin aviso si la batería no es `visible_familia` o si la ficha de ese deportista está apagada para la familia.
+- **Aspirante sin cuenta:** `POST /api/v1/bateria/aspirantes/:id/whatsapp` (admin o metodólogo; solo resultados cerrados y batería visible para la familia). El PDF se sube a Meta y viaja como archivo, nunca como enlace público. Vías, en orden: **ventana** (escribió al canal en las últimas 24 h → documento), **plantilla** (`informe_pruebas_listo`, UTILITY con encabezado DOCUMENTO, aprobada en la WABA de la escuela y con consentimiento vigente) y **manual** (nada de lo anterior: no se envía; la pantalla deja el PDF y el chat `wa.me` para mandarlo desde el WhatsApp de la persona del club, y «Ya lo envié» deja constancia).
+- **Registro:** `bateria_envios` (vía, estado, id de Meta; **sin teléfono**). La escribe solo el BFF; la leen el admin y el metodólogo. Un segundo envío exige `reenviar: true`.
 
 ## 9. Importar el Excel de Jeffrey
 

@@ -23,6 +23,7 @@ import { EmptyNote } from '@/components/parent/v2/hijos/parts';
 import { NivelBadge } from '../informe/NivelBadge';
 import { SubirListaAspirantes } from '../aspirantes/SubirListaAspirantes';
 import { TraerInscritos } from '../aspirantes/TraerInscritos';
+import { EnviarATodos, EnvioDeAspirante, useEnviosInforme } from '../aspirantes/EnviarInforme';
 import { ETIQUETA_DECISION, admitibles, type FilaAspirante } from './revisionModel';
 import type { RolBateria } from './useRevisionData';
 
@@ -50,6 +51,8 @@ export function AspirantesPanel({ lista, rol, categorias, equipos, onCambio, onV
   const [seleccion, setSeleccion] = useState<Set<string>>(new Set());
   const [admitiendo, setAdmitiendo] = useState<{ hechos: number; total: number } | null>(null);
   const [resultados, setResultados] = useState<ResultadoAdmision[]>([]);
+  // Informe por WhatsApp a quien no tiene cuenta: lo envían el metodólogo o un admin.
+  const envios = useEnviosInforme(jornada?.id ?? lista[0]?.aspirante.jornada_id, puede);
 
   const candidatos = useMemo(() => admitibles(lista), [lista]);
   // La selección solo guarda a quien todavía se puede admitir.
@@ -160,6 +163,8 @@ export function AspirantesPanel({ lista, rol, categorias, equipos, onCambio, onV
         <p className="text-sm text-muted-foreground">La decisión de los aspirantes la toman el metodólogo o un admin.</p>
       )}
 
+      {puede && <EnviarATodos lista={lista} envios={envios} />}
+
       {puede && candidatos.length > 0 && (
         <div className="flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-sm">
@@ -269,6 +274,8 @@ export function AspirantesPanel({ lista, rol, categorias, equipos, onCambio, onV
                   {x.aspirante.categoria_asignada ? ` · ${x.aspirante.categoria_asignada}` : ''}
                 </p>
               )}
+
+              {puede && <EnvioDeAspirante x={x} envios={envios} />}
             </li>
           );
         })}

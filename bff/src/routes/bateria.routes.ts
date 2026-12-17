@@ -37,7 +37,7 @@ const Id = z.string().uuid();
 const Pagina = z.coerce.number().int().min(1).max(1000);
 
 /** Sesión válida o 401. */
-function requireSesion(req: Request, res: Response, next: NextFunction) {
+export function requireSesion(req: Request, res: Response, next: NextFunction) {
     optionalAuth(req, res, () => {
         if (!(req as any).user?.id) return res.status(401).json({ error: 'Token de autorización requerido.' });
         next();
@@ -47,12 +47,12 @@ function requireSesion(req: Request, res: Response, next: NextFunction) {
 const noEncontrado = (res: Response) => res.status(404).json({ error: 'no_encontrado' });
 
 /** Nombre de archivo ASCII (sin tildes ni símbolos) para Content-Disposition. */
-function archivo(...partes: string[]): string {
+export function archivo(...partes: string[]): string {
     return partes.join('-').normalize('NFD').replace(/[̀-ͯ]/g, '')
         .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'informe';
 }
 
-async function marcaDe(schoolId: string): Promise<MarcaBateriaPdf> {
+export async function marcaDe(schoolId: string): Promise<MarcaBateriaPdf> {
     const b = await resolveSchoolBranding(schoolId);
     return {
         // resolveSchoolBranding lo escapa para HTML; en el PDF va el texto tal cual.
