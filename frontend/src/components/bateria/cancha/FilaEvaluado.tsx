@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils';
 import type { Baremo, Bateria, Evaluado, Posicion, Prueba, Sexo, Valores } from '@/lib/bateria/types';
 import {
   CHIPS_OBSERVACION, ajustarContador, alternarChip, aplicabilidad, conOtra, iniciales, nombrePosicion,
+  posicionesElegibles,
   otraDe, partesObservacion, puedeSumar, textoContador, textoPorPosicion, TONO_SEMAFORO, usaContadores, vistaPrueba,
   type CapturaFila, type DatosPersona,
 } from './canchaModel';
@@ -246,7 +247,7 @@ function FilaEvaluadoBase(p: FilaEvaluadoProps) {
 
       {eligiendo === 'posicion' && (
         <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Posición">
-          {p.posiciones.map((pos) => (
+          {posicionesElegibles(p.posiciones, e.team_id).map((pos) => (
             <button
               key={pos.position_key}
               type="button"

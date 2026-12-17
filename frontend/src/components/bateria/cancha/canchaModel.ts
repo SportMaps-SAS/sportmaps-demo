@@ -72,6 +72,23 @@ export function aplicabilidad(prueba: Prueba, posicionKey: string | null): Aplic
   return prueba.aplica_a.includes(posicionKey) ? 'aplica' : 'no_aplica';
 }
 
+/**
+ * Posición que el grupo toma solo cuando la persona no tiene otra («No aplica» en los
+ * más chicos). La misma regla que _bateria_posicion_auto en la base.
+ */
+export function posicionAutomatica(posiciones: Posicion[], teamId: string | null | undefined): string | null {
+  if (!teamId) return null;
+  return posiciones.find((p) => p.auto_team_ids?.includes(teamId))?.position_key ?? null;
+}
+
+/**
+ * Posiciones que se ofrecen para elegir. Una posición automática de ciertos grupos solo
+ * se ofrece a esos grupos y a quien no tiene grupo (aspirantes).
+ */
+export function posicionesElegibles(posiciones: Posicion[], teamId: string | null | undefined): Posicion[] {
+  return posiciones.filter((p) => !p.auto_team_ids?.length || !teamId || p.auto_team_ids.includes(teamId));
+}
+
 /** ¿Hay al menos un número anotado? (sin números = prueba vacía, nunca 0 %). */
 export function tieneDato(valores: Valores | null | undefined): boolean {
   return !!valores && Object.values(valores).some((v) => typeof v === 'number' && Number.isFinite(v));
@@ -426,15 +443,17 @@ export function datosDe(
   persona: { posicionKey: string | null; sexo: Sexo | null } | undefined,
   fechaNacimiento: string | null,
   hoy: string,
+  /** Posición automática de su grupo: solo llena el vacío, nunca pisa la que ya tiene. */
+  posicionAuto: string | null = null,
 ): DatosPersona {
   if (resultado) {
     return {
-      posicionKey: resultado.posicionKey,
+      posicionKey: resultado.posicionKey ?? posicionAuto,
       sexo: resultado.sexo ?? persona?.sexo ?? null,
       edad: resultado.edad ?? edadA(fechaNacimiento, hoy),
     };
   }
-  return { posicionKey: persona?.posicionKey ?? null, sexo: persona?.sexo ?? null, edad: edadA(fechaNacimiento, hoy) };
+  return { posicionKey: persona?.posicionKey ?? posicionAuto, sexo: persona?.sexo ?? null, edad: edadA(fechaNacimiento, hoy) };
 }
 
 export function filaLote(e: Pick<Evaluado, 'subject_type' | 'subject_id' | 'team_id'>, prueba: Prueba, c: CapturaFila): FilaLote {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Baremo, Evaluado, Posicion, Prueba } from '@/lib/bateria/types';
-import { evaluadosPropios, puedeAnotar } from './canchaModel';
+import { evaluadosPropios, posicionAutomatica, posicionesElegibles, puedeAnotar } from './canchaModel';
 import {
   agruparPruebas, ajustarContador, alternarChip, aplicabilidad, capturasDesde, claveSujeto, conOtra,
   datosAspiranteValidos, datosDe, filaLote, filtrarEvaluados, GRUPO_CONVOCATORIA, GRUPO_MIOS, grupoInicial, gruposDe, leerNumero, otraDe, progresoPrueba,
@@ -298,6 +298,24 @@ describe('lista: filtro, grupos y armado desde lo guardado', () => {
     expect(datosDe(undefined, persona, '2014-12-05', '2026-12-04')).toEqual({ posicionKey: 'punta', sexo: 'F', edad: 11 });
     expect(datosDe({ id: 'r', version: 1, estado: 'borrador', posicionKey: null, sexo: null, edad: 12 }, persona, '2014-12-05', '2026-12-04'))
       .toEqual({ posicionKey: null, sexo: 'F', edad: 12 });
+  });
+  it('posición automática del grupo: llena el vacío y no pisa la que ya tiene', () => {
+    const pos: Posicion[] = [
+      { position_key: 'punta', sigla: 'AUX', nombre: 'Auxiliar', orden: 2 },
+      { position_key: 'sin_posicion', sigla: 'N/A', nombre: 'No aplica', orden: 6, auto_team_ids: ['u9', 'u13'] },
+    ];
+    expect(posicionAutomatica(pos, 'u13')).toBe('sin_posicion');
+    expect(posicionAutomatica(pos, 'u17')).toBeNull();
+    expect(posicionAutomatica(pos, null)).toBeNull();
+    // En su grupo y sin grupo (aspirante) se ofrece; en otro grupo no.
+    expect(posicionesElegibles(pos, 'u9').map((p) => p.position_key)).toEqual(['punta', 'sin_posicion']);
+    expect(posicionesElegibles(pos, null).map((p) => p.position_key)).toEqual(['punta', 'sin_posicion']);
+    expect(posicionesElegibles(pos, 'u17').map((p) => p.position_key)).toEqual(['punta']);
+    const auto = posicionAutomatica(pos, 'u13');
+    expect(datosDe(undefined, undefined, null, '2026-12-04', auto).posicionKey).toBe('sin_posicion');
+    expect(datosDe(undefined, { posicionKey: 'punta', sexo: null }, null, '2026-12-04', auto).posicionKey).toBe('punta');
+    expect(datosDe({ id: 'r', version: 1, estado: 'borrador', posicionKey: null, sexo: null, edad: 12 }, undefined, null, '2026-12-04', auto).posicionKey)
+      .toBe('sin_posicion');
   });
 });
 
