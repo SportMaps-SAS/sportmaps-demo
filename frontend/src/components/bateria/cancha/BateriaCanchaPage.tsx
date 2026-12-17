@@ -28,7 +28,7 @@ import { mensajeDeError } from '@/lib/bateria/api';
 import type { Evaluado, GrupoPrueba, Jornada, Prueba, Sexo } from '@/lib/bateria/types';
 import {
   agruparPruebas, claveDe, datosDe, evaluadosPropios, filtrarEvaluados, grupoInicial, gruposDe, hoyBogota, progresoPrueba,
-  puedeAnotar, quienLaHace,
+  posicionAutomatica, puedeAnotar, quienLaHace,
   textoProgreso, textoSinEnviar, type CapturaFila, type DatosPersona,
 } from './canchaModel';
 import {
@@ -307,7 +307,7 @@ function datosPorPersona(d: DatosJornada, captura: Captura, hoy: string): Record
   const out: Record<string, DatosPersona> = {};
   for (const e of d.evaluados) {
     const k = claveDe(e);
-    out[k] = datosDe(captura.resultados[k], captura.personas[k], e.fecha_nacimiento, hoy);
+    out[k] = datosDe(captura.resultados[k], captura.personas[k], e.fecha_nacimiento, hoy, posicionAutomatica(d.posiciones, e.team_id));
   }
   return out;
 }

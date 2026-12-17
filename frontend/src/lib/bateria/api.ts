@@ -86,7 +86,7 @@ export async function obtenerJornada(jornadaId: string): Promise<Jornada | null>
 export async function listarPosiciones(schoolId: string, sportKey = 'voleibol'): Promise<Posicion[]> {
   const { data, error } = await db
     .from('ficha_jugador_posiciones')
-    .select('school_id, position_key, sigla, nombre, orden')
+    .select('school_id, position_key, sigla, nombre, orden, auto_team_ids')
     .eq('sport_key', sportKey)
     .eq('activo', true)
     .or(`school_id.is.null,school_id.eq.${schoolId}`);
@@ -96,12 +96,15 @@ export async function listarPosiciones(schoolId: string, sportKey = 'voleibol'):
     const delClub = p.school_id === schoolId;
     const previa = porClave.get(p.position_key);
     if (!previa || (delClub && !previa.delClub)) {
-      porClave.set(p.position_key, { position_key: p.position_key, sigla: p.sigla, nombre: p.nombre, orden: p.orden, delClub });
+      porClave.set(p.position_key, {
+        position_key: p.position_key, sigla: p.sigla, nombre: p.nombre, orden: p.orden,
+        auto_team_ids: p.auto_team_ids ?? null, delClub,
+      });
     }
   }
   return [...porClave.values()]
     .sort((a, b) => a.orden - b.orden)
-    .map((p) => ({ position_key: p.position_key, sigla: p.sigla, nombre: p.nombre, orden: p.orden }));
+    .map((p) => ({ position_key: p.position_key, sigla: p.sigla, nombre: p.nombre, orden: p.orden, auto_team_ids: p.auto_team_ids ?? null }));
 }
 
 /**

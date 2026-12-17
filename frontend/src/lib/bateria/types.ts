@@ -216,6 +216,8 @@ export interface Posicion {
   sigla: string;
   nombre: string;
   orden: number;
+  /** Grupos cuyos deportistas toman esta posición solos cuando no tienen otra («No aplica» en los más chicos). */
+  auto_team_ids?: string[] | null;
 }
 
 export interface FilaLote {
