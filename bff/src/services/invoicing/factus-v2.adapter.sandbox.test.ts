@@ -30,10 +30,17 @@ import type { CreditNoteRequest, InvoiceRequest, ProviderConfig } from './types'
 const HABILITADA = process.env.FACTUS_SANDBOX_TEST === '1';
 
 const SANDBOX_URL = 'https://api-sandbox.factus.com.co';
-/** Rango "Factura de Venta" del sandbox de Dynasty (prefijo SETP). */
-const RANGO_FACTURA_SANDBOX = 5224;
-/** Rango "Nota Crédito" del sandbox de Dynasty (prefijo NC). Verificado por API: en PRODUCCIÓN este rango NO existe todavía. */
-const RANGO_NOTA_CREDITO_SANDBOX = 5225;
+/**
+ * Rango "Factura de Venta" del sandbox (prefijo SETP). Por defecto el de Dynasty;
+ * para otra escuela, FACTUS_SANDBOX_RANGO_FACTURA (ej. Monster = 7997).
+ */
+const RANGO_FACTURA_SANDBOX = Number(process.env.FACTUS_SANDBOX_RANGO_FACTURA ?? 5224);
+/**
+ * Rango "Nota Crédito" del sandbox (prefijo NC). Por defecto el de Dynasty
+ * (en PRODUCCIÓN ese rango NO existe todavía); FACTUS_SANDBOX_RANGO_NC lo cambia
+ * (Monster = 7998).
+ */
+const RANGO_NOTA_CREDITO_SANDBOX = Number(process.env.FACTUS_SANDBOX_RANGO_NC ?? 5225);
 /** client_id de PRODUCCIÓN. Si aparece, se aborta: emitiría contra la resolución DIAN real. */
 const CLIENT_ID_PRODUCCION_PREFIJO = 'a2b28e28';
 
