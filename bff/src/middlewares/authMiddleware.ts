@@ -3,6 +3,7 @@ import { supabase } from '../config/supabase';
 import { writeAudit, ctxFromReq, type AuditOptions } from '../utils/auditWrite';
 import { getCachedUser, getCachedMembership, type CachedUser } from '../utils/authCache';
 import { esAdminDePlataforma } from './requirePlatformAdmin';
+import { rechazarPorMoraSaas } from './moraSaas';
 
 /**
  * Valida el Bearer token contra Supabase, con cache de TTL corto.
@@ -215,6 +216,11 @@ export const requireAuth = async (
         req.schoolId = membership.schoolId;
         req.branchId = membership.branchId;
         req.role = membership.role as Request['role'];
+
+        // Mora de la suscripción SaaS (apagado salvo BLOQUEO_MORA_SAAS=true).
+        // Aquí y no en un middleware previo: ya está resuelta la escuela real,
+        // aunque el cliente haya omitido x-school-id.
+        if (await rechazarPorMoraSaas(req, res)) return;
 
         next();
     } catch (err) {
