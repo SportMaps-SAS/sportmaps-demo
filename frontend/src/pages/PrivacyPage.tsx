@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, Shield } from 'lucide-react';
 import { SALES_PHONE_TEL, SALES_PHONE_DISPLAY } from '@/lib/salesContact';
+import { LEGAL_VERSIONS, LEGAL_FECHAS } from '@/lib/legalVersions';
 
 /**
  * Política de Tratamiento de Datos Personales — v3.0 (2026-12-16).
@@ -28,8 +29,8 @@ import { SALES_PHONE_TEL, SALES_PHONE_DISPLAY } from '@/lib/salesContact';
  *  [ ] Que SportMaps no entrene modelos propios con datos personales (se afirma en 8.2).
  */
 
-const VERSION = '3.0';
-const FECHA = '16 de diciembre de 2026';
+const VERSION = LEGAL_VERSIONS.privacy;
+const FECHA = LEGAL_FECHAS.privacy;
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (

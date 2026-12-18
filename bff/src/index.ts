@@ -33,6 +33,7 @@ import billingEventsRouter from './routes/billing-events';
 import explorarRoutes from './routes/explorar.routes';
 import helpRoutes from './routes/help.routes';
 import favoritosRoutes from './routes/favoritos.routes';
+import legalAcceptancesRoutes from './routes/legal-acceptances.routes';
 import schoolStaffRouter from './routes/school-staff';
 import facilitiesRouter from './routes/facilities';
 import trialClassesRouter from './routes/trial-classes';
@@ -482,6 +483,9 @@ app.use('/api/v1/billing-events', generalLimiter, billingEventsRouter);
 app.use('/api/explorar',  generalLimiter, explorarRoutes);
 app.use('/api/v1/help', generalLimiter, helpRoutes);
 app.use('/api/favoritos', generalLimiter, favoritosRoutes);
+// Aceptación de Términos/Política (0.2). Fuera de /api/v1 a propósito: requireOperationalSchool
+// exige escuela y un atleta o acudiente recién registrado no la tiene. Ver legal-acceptances.routes.ts.
+app.use('/api/legal', generalLimiter, legalAcceptancesRoutes);
 app.use('/api/v1/school-staff', generalLimiter, schoolStaffRouter);
 app.use('/api/v1/facilities', generalLimiter, facilitiesRouter);
 app.use('/api/v1/trial-classes', generalLimiter, trialClassesRouter);

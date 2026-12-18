@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, FileText } from 'lucide-react';
 import { SALES_PHONE_TEL, SALES_PHONE_DISPLAY } from '@/lib/salesContact';
+import { LEGAL_VERSIONS, LEGAL_FECHAS } from '@/lib/legalVersions';
 
 /**
  * Términos y Condiciones — v3.0 (2026-12-16).
@@ -22,8 +23,8 @@ import { SALES_PHONE_TEL, SALES_PHONE_DISPLAY } from '@/lib/salesContact';
  *  [ ] Que la landing (sportmaps.co) enlace a ESTA versión: hoy hay otra copia de 742 líneas.
  */
 
-const VERSION = '3.0';
-const FECHA = '16 de diciembre de 2026';
+const VERSION = LEGAL_VERSIONS.terms;
+const FECHA = LEGAL_FECHAS.terms;
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
