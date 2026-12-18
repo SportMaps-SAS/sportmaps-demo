@@ -53,7 +53,7 @@ export function redirectUriValida(uri: unknown): uri is string {
     if (typeof uri !== 'string' || uri.length > 500) return false;
     let u: URL;
     try { u = new URL(uri); } catch { return false; }
-    if (u.hash) return false;
+    if (u.hash || u.username || u.password || u.hostname.includes('*')) return false;
     if (u.protocol === 'https:') return true;
     return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]');
 }
@@ -190,7 +190,9 @@ async function emitirPar(grantId: string, resource: string): Promise<ParDeTokens
     if (error) throw new OAuthError('server_error', 'No se pudieron emitir los tokens.', 500);
     // Limpieza ocasional de vencidos (barata, sin job aparte).
     if (Math.random() < 0.02) {
-        void supabase.from('mcp_tokens').delete().lt('expires_at', new Date(Date.now() - 24 * 3600_000).toISOString());
+        // Perezoso: hace falta .then() para que se envíe.
+        supabase.from('mcp_tokens').delete().lt('expires_at', new Date(Date.now() - 24 * 3600_000).toISOString())
+            .then(() => undefined, () => undefined);
     }
     return { access_token: access, token_type: 'Bearer', expires_in: ACCESS_TTL_S, refresh_token: refresh, scope: SCOPE };
 }
@@ -288,7 +290,9 @@ export async function autenticarAcceso(token: string, resourceEsperado: string):
     const ahora = Date.now();
     if (ahora - (ultimoToque.get(grant.id) ?? 0) > 5 * 60_000) {
         ultimoToque.set(grant.id, ahora);
-        void supabase.from('mcp_grants').update({ last_used_at: new Date(ahora).toISOString() }).eq('id', grant.id);
+        // El builder de supabase-js es perezoso: sin .then() la consulta NO se envía (`void` no basta).
+        supabase.from('mcp_grants').update({ last_used_at: new Date(ahora).toISOString() }).eq('id', grant.id)
+            .then(() => undefined, () => undefined);
     }
     return grant;
 }

@@ -66,6 +66,8 @@ describe('primitivas', () => {
         expect(redirectUriValida('http://evil.com/cb')).toBe(false);
         expect(redirectUriValida('https://a.com/cb#frag')).toBe(false);
         expect(redirectUriValida('javascript:alert(1)')).toBe(false);
+        expect(redirectUriValida('https://*.example.com/cb')).toBe(false);
+        expect(redirectUriValida('https://claude.ai@evil.com/cb')).toBe(false);
     });
     it('registrar cliente exige redirect_uris válidas', async () => {
         await expect(registrarCliente({ client_name: 'x', redirect_uris: [] })).rejects.toBeInstanceOf(OAuthError);
