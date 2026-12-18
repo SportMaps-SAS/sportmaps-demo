@@ -22,6 +22,7 @@
 import crypto from 'crypto';
 import { supabase } from '../config/supabase';
 import { enCortafuegos } from '../config/cortafuegos-simulacion';
+import { escuelaBloqueadaPorMora } from '../middlewares/moraSaas';
 import { aLetrasNormales } from './whatsapp-letras-decorativas';
 import { aliasDeBsuid, conDestinatarioDeMeta } from './whatsapp-usuario-meta';
 
@@ -211,6 +212,12 @@ async function postearMensaje(
     // Graph, tampoco por el número de la escuela. La guardia de fetch ya lo
     // corta; esto lo dice explícito y sin red.
     if (enCortafuegos()) return { ok: false, error: 'simulacion' };
+    // Mora SaaS: una escuela bloqueada no INICIA conversaciones (plantillas:
+    // campañas, recordatorios, avisos). Las respuestas dentro de la ventana de
+    // 24 h a quien escribió primero no se tocan. Apagado salvo BLOQUEO_MORA_SAAS=true.
+    if (payload.type === 'template' && await escuelaBloqueadaPorMora(integration.school_id)) {
+        return { ok: false, error: 'escuela_bloqueada_por_mora' };
+    }
     if (!integration.access_token_encrypted) {
         return { ok: false, error: 'integration_without_token' };
     }

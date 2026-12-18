@@ -39,3 +39,9 @@ export function mostrarInterruptorAutoGlosa(glosasHabilitadas: boolean, autoGlos
 // facturación electrónica con asistente. Reversa: VITE_FINANZAS_V2=false en Vercel
 // y redesplegar: vuelven las páginas actuales, intactas.
 export const FINANZAS_V2 = import.meta.env.VITE_FINANZAS_V2 !== 'false';
+
+// Bloqueo por mora de la suscripción SaaS (docs/specs/bloqueo-por-mora-saas.md).
+// Apagado por defecto: se enciende con `VITE_BLOQUEO_MORA_SAAS=true` en Vercel
+// JUNTO con `BLOQUEO_MORA_SAAS=true` en el BFF (si solo uno está encendido, o se
+// ve el muro sin cortar el servidor, o el servidor corta sin explicar).
+export const BLOQUEO_MORA_SAAS = import.meta.env.VITE_BLOQUEO_MORA_SAAS === 'true';

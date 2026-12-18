@@ -16,6 +16,10 @@ import { usePwaTenantSync } from "@/hooks/usePwaTenantSync";
 import { PushPermissionBanner } from "@/components/PushPermissionBanner";
 import { useSincronizarPushSilencioso } from "@/hooks/usePushSubscription";
 import { TrialStatusBanner } from "@/components/entitlements/TrialStatusBanner";
+import { MoraSaasBanner } from "@/components/entitlements/MoraSaasBanner";
+import { MoraSaasWall } from "@/components/entitlements/MoraSaasWall";
+import { useMoraSaas } from "@/hooks/useMoraSaas";
+import { rutaLibreEnMuro } from "@/lib/moraSaas";
 import { SupportChatButton } from "@/components/support/SupportChatButton";
 import { GuiaEscuela } from "@/components/onboarding/GuiaEscuela";
 import { VolverAcudiente } from "@/components/parent/v2/VolverAcudiente";
@@ -36,6 +40,9 @@ export default function AuthLayout() {
   const fabOculto = useFabSoporteOculto();
   const cascaron = clasesCascaronV2({ v2: !!pestanasV2, pathname, fabVisible: !fabOculto });
   const entitlements = useEntitlements();
+  // Mora de la suscripción SaaS: gracia → banner (solo admin); bloqueo → muro.
+  const { estado: mora } = useMoraSaas();
+  const muroMora = mora.state === 'blocked' && !(mora.level === 'admin' && rutaLibreEnMuro(pathname));
   // Registrar device del usuario al loguearse (Fase 6.1).
   // Hoy solo web/PWA; cuando se instale Capacitor (Fase 7) detecta nativo.
   useDeviceContext();
@@ -169,6 +176,7 @@ export default function AuthLayout() {
                   pantalla queda sin el aviso. El componente decide solo si
                   corresponde mostrarlo (rol que decide + escuela en prueba). */}
               <TrialStatusBanner />
+              <MoraSaasBanner estado={mora} />
 
               {/* BrandingScope aplica CSS vars de escuela SOLO si:
                   - ruta esta en allowlist (no admin/marketplace/billing)
@@ -179,9 +187,16 @@ export default function AuthLayout() {
               {/* V2 (acudiente, entrenador, deportista): toda pantalla interna tiene «Volver». */}
               {pestanasV2 && <VolverAcudiente pestanas={pestanasV2} />}
 
-              <BrandingScope>
-                <Outlet />
-              </BrandingScope>
+              {/* Escuela bloqueada por factura SaaS vencida: el muro reemplaza TODO el
+                  contenido (se entra a la app, no se accede a nada). Lo único libre es
+                  la factura que se debe. El corte real lo hace el BFF (402). */}
+              {muroMora ? (
+                <MoraSaasWall estado={mora} schoolName={schoolName} />
+              ) : (
+                <BrandingScope>
+                  <Outlet />
+                </BrandingScope>
+              )}
             </div>
           </main>
         </div>

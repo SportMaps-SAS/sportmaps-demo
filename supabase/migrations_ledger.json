@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
-  "count": 1038,
-  "head": "20261218110210",
+  "count": 1039,
+  "head": "20261218115758",
   "migrations": [
     {"v":"20260217000001","file":"20260217000001_schema_refactored.sql","sha256":"efc763aeafd8e73e55d3800e7211e9a89f32c7bfc29ffaa4eae56e2147e1455c","added":"","by":""},
     {"v":"20260218000002","file":"20260218000002_rls_policies_and_indexes.sql","sha256":"592345d79c471f8282e501f07c92b9eb378974ccf50fd2bbd8c3ed7bd1449981","added":"","by":""},
@@ -1041,6 +1041,7 @@
     {"v":"20261217135126","file":"20261217135126_monster_posicion_no_aplica.sql","sha256":"de793f70d6d5b030dd42443d171fff538c0c5c287488defa470241f3f814947e","added":"2026-12-17","by":"Brayan Steven Lopez"},
     {"v":"20261217154018","file":"20261217154018_bateria_aviso_cierre_y_envios.sql","sha256":"92caa322a308dd20c3e46654b4402b753b7d17cb167dffa5532cae0bc0e14663","added":"2026-12-17","by":"Brayan Steven Lopez"},
     {"v":"20261217154354","file":"20261217154354_bateria_posicion_automatica_por_grupo.sql","sha256":"20c6ee021f6b27131a2784e4748da146a9269a23816ec0cb8e2f0d61f01fc39a","added":"2026-12-17","by":"Brayan Steven Lopez"},
-    {"v":"20261218110210","file":"20261218110210_legal_acceptances.sql","sha256":"64a2519a4d6c01e5aaf0965d505e16ccd35b4571dec27190b563a8aef187d61f","added":"2026-12-18","by":"Brayan Steven Lopez"}
+    {"v":"20261218110210","file":"20261218110210_legal_acceptances.sql","sha256":"64a2519a4d6c01e5aaf0965d505e16ccd35b4571dec27190b563a8aef187d61f","added":"2026-12-18","by":"Brayan Steven Lopez"},
+    {"v":"20261218115758","file":"20261218115758_bloqueo_por_mora_saas.sql","sha256":"e86b74ad5fe264becaa7a8485760878271cb35abf0b78e033e040045feb6fc28","added":"2026-12-18","by":"Brayan Steven Lopez"}
   ]
 }
