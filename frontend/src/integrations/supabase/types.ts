@@ -5535,6 +5535,130 @@ export type Database = {
           },
         ]
       }
+      bateria_envios: {
+        Row: {
+          aspirante_id: string | null
+          canal: string
+          created_at: string
+          detalle: string | null
+          enviado_por: string | null
+          estado: string
+          id: string
+          jornada_id: string
+          resultado_id: string
+          school_id: string
+          via: string
+          wa_message_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          aspirante_id?: string | null
+          canal?: string
+          created_at?: string
+          detalle?: string | null
+          enviado_por?: string | null
+          estado?: string
+          id?: string
+          jornada_id: string
+          resultado_id: string
+          school_id: string
+          via: string
+          wa_message_id?: string | null
+        }
+        Update: {
+          aspirante_id?: string | null
+          canal?: string
+          created_at?: string
+          detalle?: string | null
+          enviado_por?: string | null
+          estado?: string
+          id?: string
+          jornada_id?: string
+          resultado_id?: string
+          school_id?: string
+          via?: string
+          wa_message_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "bateria_envios_aspirante_id_fkey"
+            columns: ["aspirante_id"]
+            isOneToOne: false
+            referencedRelation: "bateria_aspirantes"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_envios_enviado_por_fkey"
+            columns: ["enviado_por"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "bateria_envios_enviado_por_fkey"
+            columns: ["enviado_por"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_envios_jornada_id_fkey"
+            columns: ["jornada_id"]
+            isOneToOne: false
+            referencedRelation: "bateria_jornadas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_envios_resultado_id_fkey"
+            columns: ["resultado_id"]
+            isOneToOne: false
+            referencedRelation: "bateria_resultados"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_envios_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "bateria_envios_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_envios_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_envios_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_envios_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_envios_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+        ]
+      }
       bateria_ia_cache: {
         Row: {
           created_at: string
@@ -5878,6 +6002,7 @@ export type Database = {
       }
       bateria_resultados: {
         Row: {
+          aviso_familia_en: string | null
           calif_fisico: string | null
           calif_tecnico: string | null
           categoria: string | null
@@ -5907,6 +6032,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          aviso_familia_en?: string | null
           calif_fisico?: string | null
           calif_tecnico?: string | null
           categoria?: string | null
@@ -5935,6 +6061,7 @@ export type Database = {
           version?: number
         }
         Update: {
+          aviso_familia_en?: string | null
           calif_fisico?: string | null
           calif_tecnico?: string | null
           categoria?: string | null
@@ -11345,6 +11472,121 @@ export type Database = {
           },
           {
             foreignKeyName: "device_commands_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+        ]
+      }
+      document_templates: {
+        Row: {
+          body_sha256: string
+          body_text: string
+          created_at: string
+          created_by: string | null
+          doc_key: string
+          id: string
+          requires_doc_number: boolean
+          requires_drawn_signature: boolean
+          requires_signer: string
+          school_id: string
+          statement_sha256: string
+          statement_text: string
+          status: string
+          title: string
+          variables: string[]
+          version: number
+        }
+        ComputedFields: never
+        Insert: {
+          body_sha256: string
+          body_text: string
+          created_at?: string
+          created_by?: string | null
+          doc_key: string
+          id?: string
+          requires_doc_number?: boolean
+          requires_drawn_signature?: boolean
+          requires_signer: string
+          school_id: string
+          statement_sha256: string
+          statement_text: string
+          status?: string
+          title: string
+          variables?: string[]
+          version: number
+        }
+        Update: {
+          body_sha256?: string
+          body_text?: string
+          created_at?: string
+          created_by?: string | null
+          doc_key?: string
+          id?: string
+          requires_doc_number?: boolean
+          requires_drawn_signature?: boolean
+          requires_signer?: string
+          school_id?: string
+          statement_sha256?: string
+          statement_text?: string
+          status?: string
+          title?: string
+          variables?: string[]
+          version?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "document_templates_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "document_templates_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "document_templates_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "document_templates_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "document_templates_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "document_templates_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "document_templates_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "document_templates_school_id_fkey"
             columns: ["school_id"]
             isOneToOne: false
             referencedRelation: "v_school_entitlements"
@@ -18069,6 +18311,7 @@ export type Database = {
       ficha_jugador_posiciones: {
         Row: {
           activo: boolean
+          auto_team_ids: string[] | null
           created_at: string
           id: string
           lineup_code: string | null
@@ -18085,6 +18328,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           activo?: boolean
+          auto_team_ids?: string[] | null
           created_at?: string
           id?: string
           lineup_code?: string | null
@@ -18100,6 +18344,7 @@ export type Database = {
         }
         Update: {
           activo?: boolean
+          auto_team_ids?: string[] | null
           created_at?: string
           id?: string
           lineup_code?: string | null
@@ -35689,6 +35934,383 @@ export type Database = {
         }
         Relationships: []
       }
+      signature_events: {
+        Row: {
+          at: string
+          detail: NonNullable<Json>
+          event: string
+          event_hash: string
+          id: number
+          ip: unknown
+          prev_hash: string | null
+          request_id: string
+          school_id: string
+          seq: number
+          signer_id: string | null
+          user_agent: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          at?: string
+          detail?: NonNullable<Json>
+          event: string
+          event_hash: string
+          id?: never
+          ip?: unknown
+          prev_hash?: string | null
+          request_id: string
+          school_id: string
+          seq: number
+          signer_id?: string | null
+          user_agent?: string | null
+        }
+        Update: {
+          at?: string
+          detail?: NonNullable<Json>
+          event?: string
+          event_hash?: string
+          id?: never
+          ip?: unknown
+          prev_hash?: string | null
+          request_id?: string
+          school_id?: string
+          seq?: number
+          signer_id?: string | null
+          user_agent?: string | null
+        }
+        Relationships: []
+      }
+      signature_otp_challenges: {
+        Row: {
+          attempts: number
+          channel: string
+          code_hash: string
+          consumed_at: string | null
+          created_at: string
+          expires_at: string
+          id: string
+          ip: unknown
+          signer_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          attempts?: number
+          channel: string
+          code_hash: string
+          consumed_at?: string | null
+          created_at?: string
+          expires_at: string
+          id?: string
+          ip?: unknown
+          signer_id: string
+        }
+        Update: {
+          attempts?: number
+          channel?: string
+          code_hash?: string
+          consumed_at?: string | null
+          created_at?: string
+          expires_at?: string
+          id?: string
+          ip?: unknown
+          signer_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "signature_otp_challenges_signer_id_fkey"
+            columns: ["signer_id"]
+            isOneToOne: false
+            referencedRelation: "signature_signers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      signature_requests: {
+        Row: {
+          cancel_reason: string | null
+          cancelled_by: string | null
+          child_id: string | null
+          completed_at: string | null
+          created_at: string
+          created_by: string | null
+          expires_at: string
+          final_pdf_path: string | null
+          final_pdf_sha256: string | null
+          id: string
+          rendered_text: string
+          school_id: string
+          sealed_at: string | null
+          snapshot_path: string
+          snapshot_sha256: string
+          status: string
+          subject_is_minor: boolean
+          subject_name: string
+          template_id: string
+          template_sha256: string
+          template_version: number
+          unregistered_athlete_id: string | null
+          user_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          cancel_reason?: string | null
+          cancelled_by?: string | null
+          child_id?: string | null
+          completed_at?: string | null
+          created_at?: string
+          created_by?: string | null
+          expires_at: string
+          final_pdf_path?: string | null
+          final_pdf_sha256?: string | null
+          id: string
+          rendered_text: string
+          school_id: string
+          sealed_at?: string | null
+          snapshot_path: string
+          snapshot_sha256: string
+          status?: string
+          subject_is_minor: boolean
+          subject_name: string
+          template_id: string
+          template_sha256: string
+          template_version: number
+          unregistered_athlete_id?: string | null
+          user_id?: string | null
+        }
+        Update: {
+          cancel_reason?: string | null
+          cancelled_by?: string | null
+          child_id?: string | null
+          completed_at?: string | null
+          created_at?: string
+          created_by?: string | null
+          expires_at?: string
+          final_pdf_path?: string | null
+          final_pdf_sha256?: string | null
+          id?: string
+          rendered_text?: string
+          school_id?: string
+          sealed_at?: string | null
+          snapshot_path?: string
+          snapshot_sha256?: string
+          status?: string
+          subject_is_minor?: boolean
+          subject_name?: string
+          template_id?: string
+          template_sha256?: string
+          template_version?: number
+          unregistered_athlete_id?: string | null
+          user_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "signature_requests_cancelled_by_fkey"
+            columns: ["cancelled_by"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "signature_requests_cancelled_by_fkey"
+            columns: ["cancelled_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "signature_requests_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "signature_requests_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "signature_requests_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "signature_requests_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "signature_requests_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "signature_requests_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "signature_requests_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "signature_requests_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "signature_requests_template_id_fkey"
+            columns: ["template_id"]
+            isOneToOne: false
+            referencedRelation: "document_templates"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      signature_signers: {
+        Row: {
+          accepted_statement_sha256: string | null
+          assisted_by: string | null
+          contact_channel: string
+          contact_email: string | null
+          contact_phone: string | null
+          copy_expires_at: string | null
+          copy_token_hash: string | null
+          created_at: string
+          decline_reason: string | null
+          declined_at: string | null
+          doc_number_enc: string | null
+          doc_number_last4: string | null
+          doc_type: string | null
+          evidence: Json | null
+          full_name: string
+          id: string
+          otp_codes_exhausted: number
+          relationship: string | null
+          request_id: string
+          school_id: string
+          signature_image_path: string | null
+          signature_image_sha256: string | null
+          signed_at: string | null
+          signer_profile_id: string | null
+          signer_role: string
+          status: string
+          token_expires_at: string | null
+          token_hash: string | null
+          verified_at: string | null
+          verified_channel: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          accepted_statement_sha256?: string | null
+          assisted_by?: string | null
+          contact_channel: string
+          contact_email?: string | null
+          contact_phone?: string | null
+          copy_expires_at?: string | null
+          copy_token_hash?: string | null
+          created_at?: string
+          decline_reason?: string | null
+          declined_at?: string | null
+          doc_number_enc?: string | null
+          doc_number_last4?: string | null
+          doc_type?: string | null
+          evidence?: Json | null
+          full_name: string
+          id: string
+          otp_codes_exhausted?: number
+          relationship?: string | null
+          request_id: string
+          school_id: string
+          signature_image_path?: string | null
+          signature_image_sha256?: string | null
+          signed_at?: string | null
+          signer_profile_id?: string | null
+          signer_role: string
+          status?: string
+          token_expires_at?: string | null
+          token_hash?: string | null
+          verified_at?: string | null
+          verified_channel?: string | null
+        }
+        Update: {
+          accepted_statement_sha256?: string | null
+          assisted_by?: string | null
+          contact_channel?: string
+          contact_email?: string | null
+          contact_phone?: string | null
+          copy_expires_at?: string | null
+          copy_token_hash?: string | null
+          created_at?: string
+          decline_reason?: string | null
+          declined_at?: string | null
+          doc_number_enc?: string | null
+          doc_number_last4?: string | null
+          doc_type?: string | null
+          evidence?: Json | null
+          full_name?: string
+          id?: string
+          otp_codes_exhausted?: number
+          relationship?: string | null
+          request_id?: string
+          school_id?: string
+          signature_image_path?: string | null
+          signature_image_sha256?: string | null
+          signed_at?: string | null
+          signer_profile_id?: string | null
+          signer_role?: string
+          status?: string
+          token_expires_at?: string | null
+          token_hash?: string | null
+          verified_at?: string | null
+          verified_channel?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "signature_signers_assisted_by_fkey"
+            columns: ["assisted_by"]
+            isOneToOne: false
+            referencedRelation: "signature_signers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "signature_signers_request_id_fkey"
+            columns: ["request_id"]
+            isOneToOne: false
+            referencedRelation: "signature_requests"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "signature_signers_signer_profile_id_fkey"
+            columns: ["signer_profile_id"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "signature_signers_signer_profile_id_fkey"
+            columns: ["signer_profile_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       skill_biomech_evidence: {
         Row: {
           academic_progress_id: string
@@ -49249,6 +49871,10 @@ export type Database = {
         Args: { p_school: string; p_sid: string; p_st: string }
         Returns: string
       }
+      _bateria_posicion_auto: {
+        Args: { p_school: string; p_sport: string; p_team: string }
+        Returns: string
+      }
       _bateria_posicion_de_texto: {
         Args: { p_school: string; p_sport: string; p_texto: string }
         Returns: string
@@ -49264,6 +49890,7 @@ export type Database = {
           p_team: string
         }
         Returns: {
+          aviso_familia_en: string | null
           calif_fisico: string | null
           calif_tecnico: string | null
           categoria: string | null
@@ -53209,6 +53836,132 @@ export type Database = {
       }
       finish_live_match: {
         Args: { p_match: string; p_score_against: number; p_score_for: number }
+        Returns: Json
+      }
+      firma_abrir__interno: {
+        Args: { p_ip: unknown; p_token_hash: string; p_ua: string }
+        Returns: Json
+      }
+      firma_cadena_ok__interno: {
+        Args: { p_request: string }
+        Returns: boolean
+      }
+      firma_cancelar__interno: {
+        Args: {
+          p_actor: string
+          p_reason: string
+          p_request: string
+          p_school: string
+        }
+        Returns: Json
+      }
+      firma_completar__interno: {
+        Args: { p: Json; p_token_hash: string }
+        Returns: Json
+      }
+      firma_crear_solicitud__interno: { Args: { p: Json }; Returns: Json }
+      firma_firmante_vivo__interno: {
+        Args: { p_token_hash: string }
+        Returns: {
+          accepted_statement_sha256: string | null
+          assisted_by: string | null
+          contact_channel: string
+          contact_email: string | null
+          contact_phone: string | null
+          copy_expires_at: string | null
+          copy_token_hash: string | null
+          created_at: string
+          decline_reason: string | null
+          declined_at: string | null
+          doc_number_enc: string | null
+          doc_number_last4: string | null
+          doc_type: string | null
+          evidence: Json | null
+          full_name: string
+          id: string
+          otp_codes_exhausted: number
+          relationship: string | null
+          request_id: string
+          school_id: string
+          signature_image_path: string | null
+          signature_image_sha256: string | null
+          signed_at: string | null
+          signer_profile_id: string | null
+          signer_role: string
+          status: string
+          token_expires_at: string | null
+          token_hash: string | null
+          verified_at: string | null
+          verified_channel: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "signature_signers"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      firma_hash_evento: {
+        Args: {
+          p_at: string
+          p_detail: Json
+          p_event: string
+          p_ip: unknown
+          p_prev: string
+          p_request: string
+          p_seq: number
+          p_signer: string
+          p_ua: string
+        }
+        Returns: string
+      }
+      firma_otp_emitir__interno: {
+        Args: {
+          p_channel: string
+          p_code_hash: string
+          p_ip: unknown
+          p_token_hash: string
+        }
+        Returns: Json
+      }
+      firma_otp_verificar__interno: {
+        Args: {
+          p_code_hash: string
+          p_ip: unknown
+          p_token_hash: string
+          p_ua: string
+        }
+        Returns: Json
+      }
+      firma_rechazar__interno: {
+        Args: {
+          p_ip: unknown
+          p_reason: string
+          p_token_hash: string
+          p_ua: string
+        }
+        Returns: Json
+      }
+      firma_reenviar__interno: {
+        Args: {
+          p_actor: string
+          p_school: string
+          p_signer: string
+          p_token_hash: string
+        }
+        Returns: Json
+      }
+      firma_sellar__interno: {
+        Args: {
+          p_final_path: string
+          p_final_sha256: string
+          p_request: string
+        }
+        Returns: Json
+      }
+      firma_vencer__interno: { Args: { p_school: string }; Returns: number }
+      firma_verificar_hash__interno: {
+        Args: { p_sha256: string }
         Returns: Json
       }
       flag_payment_for_review: {
