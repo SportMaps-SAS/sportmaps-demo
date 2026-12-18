@@ -6,20 +6,31 @@
  * La persona elige UNA escuela de las que administra, ve qué podrá consultar el asistente y qué NO,
  * y aprueba o niega. La escuela queda fijada en el consentimiento: el asistente nunca la elige.
  * Spec: docs/specs/mcp-sportmaps.md §3.
+ *
+ * Esta pantalla se abre con un enlace que cualquiera puede armar y mandar a alguien con sesión. Lo que venga en
+ * la URL nunca decide a dónde sale la persona: solo se vuelve al asistente con una solicitud que el BFF confirmó
+ * (`/consent/info`) y siempre a través de `irA`, que exige https o loopback.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Loader2, ShieldCheck, Ban, Check } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { mcpApi, leerParamsOAuth, urlDeNegacion, type InfoConsentimiento } from '@/lib/mcp/api';
+import { mcpApi, leerParamsOAuth, urlDeNegacion, type InfoConsentimiento, type ParamsOAuth } from '@/lib/mcp/api';
+import { esLoopback, irA } from '@/lib/mcp/navegar';
+
+/** Identifica una solicitud: el cliente y su URL de retorno, que es lo que el BFF confirma. */
+const huellaDe = (p: ParamsOAuth) => `${p.client_id}\n${p.redirect_uri}`;
 
 export default function OAuthConsentPage() {
   const { search } = useLocation();
+  const navigate = useNavigate();
   const params = useMemo(() => leerParamsOAuth(search), [search]);
-  const [info, setInfo] = useState<InfoConsentimiento | null>(null);
+  const [cargada, setCargada] = useState<{ para: string; datos: InfoConsentimiento } | null>(null);
+  // `info` solo vale para la solicitud con la que se cargó: es la que el BFF confirmó (cliente y URL registrados).
+  const info = params && cargada && cargada.para === huellaDe(params) ? cargada.datos : null;
   const [error, setError] = useState<string | null>(null);
   const [schoolId, setSchoolId] = useState('');
   const [activar, setActivar] = useState(false);
@@ -34,7 +45,7 @@ export default function OAuthConsentPage() {
     mcpApi.infoConsentimiento(params)
       .then((i) => {
         if (!vivo) return;
-        setInfo(i);
+        setCargada({ para: huellaDe(params), datos: i });
         if (i.escuelas.length === 1) setSchoolId(i.escuelas[0].id);
       })
       .catch((e: any) => { if (vivo) setError(e?.message || 'No pudimos cargar la solicitud.'); });
@@ -52,14 +63,23 @@ export default function OAuthConsentPage() {
     setError(null);
     try {
       const r = await mcpApi.aprobar(params, escuela.id, info.version_herramientas, requiereActivar && activar, sitioNoVerificado && reconoce);
-      window.location.assign(r.redirect_to);
+      // La URL la arma el BFF con el redirect_uri registrado; igual se revisa antes de salir de la app.
+      if (irA(r.redirect_to)) return;
+      setError('No pudimos volver a tu asistente. Empieza la conexión de nuevo desde él.');
+      setEnviando(false);
     } catch (e: any) {
       setError(e?.message || 'No pudimos completar la conexión.');
       setEnviando(false);
     }
   };
 
-  const negar = () => { if (params) window.location.assign(urlDeNegacion(params)); };
+  // Solo se vuelve al asistente cuando el BFF confirmó esta solicitud y el destino es un conector conocido o la
+  // propia máquina de la persona (cliente local). En cualquier otro caso la persona se queda en SportMaps.
+  const vuelveAlAsistente = !!params && !!info && (info.cliente.verificado || esLoopback(params.redirect_uri));
+  const negar = () => {
+    if (params && vuelveAlAsistente && irA(urlDeNegacion(params))) return;
+    navigate('/dashboard', { replace: true });
+  };
 
   if (!info && !error) {
     return <div className="min-h-screen flex items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
@@ -152,7 +172,7 @@ export default function OAuthConsentPage() {
         </CardContent>
 
         <CardFooter className="flex flex-col-reverse sm:flex-row gap-2 sm:justify-end">
-          {params && <Button variant="outline" onClick={negar} disabled={enviando}>Cancelar</Button>}
+          <Button variant="outline" onClick={negar} disabled={enviando}>Cancelar</Button>
           {info && info.escuelas.length > 0 && (
             <Button onClick={aprobar} disabled={!puedeAprobar}>
               {enviando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Permitir acceso de lectura
