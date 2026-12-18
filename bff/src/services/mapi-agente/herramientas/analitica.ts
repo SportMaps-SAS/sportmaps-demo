@@ -99,6 +99,9 @@ export async function recaudoDeEscuela(schoolId: string, desde: string, hasta: s
         const bruta = String(r.bucket ?? '');
         const clave = agrupar === 'concepto'
             ? wrapUntrustedForLlm('concepto', bruta, 80)
+            // El método también es texto de la escuela (payments.payment_method no tiene CHECK): va envuelto.
+            // «sin_metodo» lo pone la RPC cuando el pago no trae método.
+            : agrupar === 'metodo' && bruta !== 'sin_metodo' ? wrapUntrustedForLlm('metodo', bruta, 40)
             : agrupar === 'mes' && esMes(bruta) ? nombreDelMes(bruta) : bruta;
         filas.push({ clave, ingreso, ingreso_texto: fmtCop(ingreso), cobros, excedente: Math.round(Number(r.excess_amount ?? 0)) });
     }
