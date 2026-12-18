@@ -109,7 +109,7 @@ export default function RevisionJornadaPage() {
     if (inicial) setFiltros((f) => ({ ...f, teamId: inicial }));
   }, [d.jornada, d.evaluados.data, d.aspirantes.data, d.misGrupos.data, filas, misGrupos]);
   const visibles = useMemo(() => filtrarFilas(filas, filtros, misGrupos), [filas, filtros, misGrupos]);
-  const opciones = useMemo(() => opcionesDeFiltro(filas, misGrupos), [filas, misGrupos]);
+  const opciones = useMemo(() => opcionesDeFiltro(filas, misGrupos, filtros.teamId), [filas, misGrupos, filtros.teamId]);
   // Los filtros especiales no son un grupo: la IA recibe un grupo real o ninguno.
   const grupoReal = filtros.teamId && filtros.teamId !== GRUPO_CONVOCATORIA && filtros.teamId !== GRUPO_MIOS ? filtros.teamId : null;
   const cuenta = useMemo(() => conteo(filas), [filas]);
@@ -182,6 +182,13 @@ export default function RevisionJornadaPage() {
     }
   };
 
+  // Al cambiar de grupo, la categoría se conserva solo si ese grupo la tiene.
+  const cambiarGrupo = (v: string) => {
+    const teamId = v === TODOS ? null : v;
+    const categorias = opcionesDeFiltro(filas, misGrupos, teamId).categorias;
+    setFiltros((f) => ({ ...f, teamId, categoria: f.categoria && categorias.includes(f.categoria) ? f.categoria : null }));
+  };
+
   const filtrosUI = (
     <div className="space-y-3">
       <div className="relative">
@@ -192,7 +199,7 @@ export default function RevisionJornadaPage() {
         />
       </div>
       <div className="grid grid-cols-2 gap-2 md:flex md:flex-wrap md:items-center">
-        <Select value={filtros.teamId ?? TODOS} onValueChange={(v) => setFiltros((f) => ({ ...f, teamId: v === TODOS ? null : v }))}>
+        <Select value={filtros.teamId ?? TODOS} onValueChange={cambiarGrupo}>
           <SelectTrigger className="min-h-touch md:w-48" aria-label="Grupo"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value={TODOS}>Todos los grupos</SelectItem>

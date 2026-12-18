@@ -135,6 +135,9 @@ describe('Resumen: filas', () => {
     expect(o.grupos).toEqual([{ id: GRUPO_CONVOCATORIA, nombre: 'Convocatoria (1)' }, { id: 't1', nombre: 'Sub-15 femenino' }]);
     expect(filtrarFilas(filas, { ...FILTROS_VACIOS, teamId: GRUPO_CONVOCATORIA }).every((f) => f.subjectType === 'aspirante')).toBe(true);
     expect(o.categorias).toEqual(['U15', 'U17']);
+    // Las categorías se acotan al grupo elegido: la aspirante no tiene categoría, su filtro no ofrece ninguna.
+    expect(opcionesDeFiltro(filas, [], GRUPO_CONVOCATORIA).categorias).toEqual([]);
+    expect(opcionesDeFiltro(filas, [], 't1').categorias).toEqual(['U15', 'U17']);
     // Entrenador con un solo grupo en la jornada: sin chip «Mis grupos»; el filtro deja solo su grupo.
     expect(opcionesDeFiltro(filas, ['t1']).grupos.map((g) => g.id)).toEqual([GRUPO_CONVOCATORIA, 't1']);
     const mios = filtrarFilas(filas, { ...FILTROS_VACIOS, teamId: GRUPO_MIOS }, ['t1']);

@@ -220,7 +220,7 @@ export function filtrarFilas(filas: FilaResumen[], f: FiltrosResumen, misGrupos:
 }
 
 export function opcionesDeFiltro(
-  filas: FilaResumen[], misGrupos: readonly string[] = [],
+  filas: FilaResumen[], misGrupos: readonly string[] = [], teamId: string | null = null,
 ): { grupos: { id: string; nombre: string }[]; categorias: string[] } {
   const grupos = new Map<string, string>();
   const categorias = new Set<string>();
@@ -232,7 +232,8 @@ export function opcionesDeFiltro(
       grupos.set(r.teamId, r.teamName ?? 'Grupo');
       if (misGrupos.includes(r.teamId)) enMios += 1;
     }
-    if (r.categoria) categorias.add(r.categoria);
+    // Solo las categorías que existen dentro del grupo elegido: si no, el cruce da una lista vacía.
+    if (r.categoria && enGrupoFiltro({ team_id: r.teamId, subject_type: r.subjectType }, teamId, misGrupos)) categorias.add(r.categoria);
   }
   return {
     grupos: opcionesDeGrupo(grupos, aspirantes, misGrupos, enMios),
