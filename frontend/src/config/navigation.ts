@@ -20,6 +20,7 @@ import {
   MapPin,
   MessageSquare,
   FileText,
+  FileSignature,
   DollarSign,
   Plus,
   Map,
@@ -558,6 +559,7 @@ export function getNavigationByRole(
           { title: 'Matrículas por revisar', href: '/school/enrollment-intake', icon: ClipboardList, moduleKey: 'deportistas_matriculas_por_revisar' },
           { title: 'Entrenadores', href: '/staff', icon: Users },
           { title: 'Invitaciones', href: '/invitations', icon: Send },
+          { title: 'Firmas', href: '/school/firmas', icon: FileSignature },
         ]
       },
       {
@@ -814,6 +816,7 @@ export function getNavigationByRole(
           { title: 'Matrículas por revisar', href: '/school/enrollment-intake', icon: ClipboardList, moduleKey: 'deportistas_matriculas_por_revisar' },
           { title: 'Entrenadores', href: '/staff', icon: Users },
           { title: 'Invitaciones', href: '/invitations', icon: Send },
+          { title: 'Firmas', href: '/school/firmas', icon: FileSignature },
         ]
       },
       {

@@ -235,6 +235,10 @@ const AdminWhatsAppPlataformaPage = lazy(() => import("./pages/admin/AdminWhatsA
 const AthleteCardPublicPage = lazy(() => import("./pages/AthleteCardPublicPage"));
 const VerificarCarnetPage = lazy(() => import("./pages/VerificarCarnetPage"));
 const CobroPublicoPage = lazy(() => import("./pages/CobroPublicoPage"));
+const FirmaPublicaPage = lazy(() => import("./pages/FirmaPublicaPage"));
+const VerificarFirmaPage = lazy(() => import("./pages/VerificarFirmaPage"));
+const CopiaDeFirmaPage = lazy(() => import("./pages/VerificarFirmaPage").then((m) => ({ default: m.CopiaDeFirmaPage })));
+const SchoolFirmasPage = lazy(() => import("./pages/school/SchoolFirmasPage"));
 const EstadoCuentaPublicoPage = lazy(() => import("./pages/EstadoCuentaPublicoPage"));
 // Pizarra: jugada compartida por enlace (pública) y pizarra libre sin sesión.
 const JugadaCompartidaPage = lazy(() => import("./pages/JugadaCompartidaPage"));
@@ -397,6 +401,10 @@ const App = () => (
                     {/* Enlace sin login de UN cobro: botón de las plantillas de cobranza de WhatsApp
                         (sportmaps.co/p/* redirige aquí desde la landing). El token es la credencial. */}
                     <Route path="/p/:token" element={<CobroPublicoPage />} />
+                    {/* Firma electrónica de documentos, sin login: el enlace personal es la credencial y la identidad se confirma con un código. */}
+                    <Route path="/firma/copia/:token" element={<CopiaDeFirmaPage />} />
+                    <Route path="/firma/:token" element={<FirmaPublicaPage />} />
+                    <Route path="/verificar-firma" element={<VerificarFirmaPage />} />
                     {/* Estado de cuenta de una familia, sin login: botón del correo «Ver mi estado de cuenta». El token es la credencial. */}
                     <Route path="/e/:token" element={<EstadoCuentaPublicoPage />} />
                     {/* Jugada de la pizarra compartida por WhatsApp: solo lectura, sin login. */}
@@ -764,6 +772,11 @@ const App = () => (
                       <Route path="school/enroll/:eventId" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin']}>
                           <EventEnrollmentPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="school/firmas" element={
+                        <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin']}>
+                          <SchoolFirmasPage />
                         </ProtectedRoute>
                       } />
                       <Route path="school/delegations" element={

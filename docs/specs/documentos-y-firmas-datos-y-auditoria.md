@@ -1,7 +1,9 @@
 # Documentos y firmas (ROADMAP #30) — diseño de datos y auditoría técnica
 
-**Estado:** borrador para revisión · **Fecha:** 2026-10-23 · **Alcance:** solo datos, seguridad y pruebas. No hay migraciones escritas ni nada aplicado (regla del repo: plan antes de código).
+**Versión:** 0.2 · **Estado:** borrador para revisión · **Fecha:** 2026-12-17 (v0.1: 2026-10-23) · **Alcance:** solo datos, seguridad y pruebas. No hay migraciones escritas ni nada aplicado (regla del repo: plan antes de código).
 **Fuentes medidas en la base viva el 2026-10-23** (consultas puntuales, sin barridos de catálogo, para respetar la regla de Disk IO).
+
+> **Cambios de la v0.2 (2026-12-17).** Se incorporó el borrador «Diseño técnico MVP: firma electrónica propia» con dos decisiones tomadas: **varios firmantes por solicitud** y **OTP obligatorio en la firma por enlace**. Cambia el modelo de firma (§3.2 desde `document_templates`, §3.3, §3.5, §3.6, §3.7, §3.8, §3.10 a §3.14): el token y el OTP salen de `signature_requests` y pasan a dos tablas nuevas, `signature_signers` y `signature_otp_challenges`; `signature_events` se encadena por hash; la solicitud guarda el documento congelado y el PDF final. La auditoría de lo existente (§1 y §2) es del 2026-10-23 y **no se volvió a medir**.
 
 > Corrección a un supuesto del encargo: `is_school_admin()` **sí** incluye `school_admin` en la base viva (`owner`, `admin`, `school_admin`, estado `active`). La nota vieja de `project_coach_permissions_audit` ya no aplica a esta función. Lo que sí es cierto: **no incluye a `coach` ni a `staff`**, y `is_super_admin()` va aparte.
 
@@ -136,55 +138,130 @@ detail jsonb NOT NULL DEFAULT '{}'   -- estado anterior/nuevo, motivo, sha256 de
 
 #### `document_templates` (versiones inmutables)
 ```
-id uuid PK, school_id uuid NOT NULL, doc_key text NOT NULL,
+id uuid PK, school_id uuid NOT NULL → schools(id), doc_key text NOT NULL,
 version int NOT NULL, title text NOT NULL,
-body_text text NOT NULL           -- texto exacto que se acepta y se hashea
+body_text text NOT NULL           -- texto exacto con campos {{…}} de lista cerrada
+variables text[] NOT NULL DEFAULT '{}'   -- campos que usa; validados contra la lista cerrada
+statement_text text NOT NULL      -- declaración que se acepta al firmar («Leí y acepto…»)
 storage_path text NULL            -- PDF base opcional en school-documents
-body_sha256 text NOT NULL,
+body_sha256 text NOT NULL, statement_sha256 text NOT NULL,
 requires_signer text NOT NULL CHECK (requires_signer IN ('guardian','athlete','both')),
-active boolean NOT NULL DEFAULT true, created_by, created_at
+requires_drawn_signature boolean NOT NULL DEFAULT true,
+status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','active','archived')),
+created_by uuid → profiles(id), created_at timestamptz NOT NULL DEFAULT now()
 UNIQUE (school_id, doc_key, version)
 ```
-- Editar una plantilla **crea una versión nueva**. Las solicitudes firmadas apuntan a la versión y guardan su hash: lo firmado no cambia nunca.
+- Editar una plantilla **crea una versión nueva**. Una versión `active` o `archived` no se edita (trigger `BEFORE UPDATE` que solo deja cambiar `status`).
+- **Campos de lista cerrada** (`athlete_name`, `guardian_name`, `school_name`, `date`, `plan_name`…): la RPC rechaza cualquier `{{campo}}` fuera de la lista. El valor se inserta como **texto plano**; `body_text` no es HTML. Eso quita la inyección en variables de raíz, y por eso **no** se usa HTML a PDF (además exigiría un navegador en el BFF, donde la memoria ya es el límite).
+- `status` reemplaza al `active boolean` de la v0.1.
 
-#### `signature_requests`
+#### `signature_requests` (la solicitud y su documento congelado)
 ```
-id uuid PK, school_id uuid NOT NULL, template_id uuid NOT NULL → document_templates(id),
+id uuid PK, school_id uuid NOT NULL → schools(id),
+template_id uuid NOT NULL → document_templates(id), template_version int NOT NULL,
 template_sha256 text NOT NULL,
 child_id / user_id / unregistered_athlete_id (XOR, mismo CHECK que athlete_documents),
-signer_role text NOT NULL CHECK (signer_role IN ('guardian','athlete')),
-signer_profile_id uuid NULL → profiles(id),
-signer_label text NOT NULL,                -- nombre de pila o iniciales para mostrar
-contact_channel text CHECK (contact_channel IN ('whatsapp','email','in_app')),
-token_hash text NOT NULL UNIQUE,           -- SHA-256 del token; el token NO se guarda
+subject_is_minor boolean NOT NULL,          -- fijado al crear; decide los firmantes exigidos
+snapshot_path text NOT NULL,                -- PDF congelado en school-documents
+snapshot_sha256 text NOT NULL,
 status text NOT NULL DEFAULT 'pending'
-   CHECK (status IN ('pending','viewed','signed','declined','expired','revoked')),
-expires_at timestamptz NOT NULL,
-otp_required boolean NOT NULL DEFAULT false,
-otp_hash text NULL, otp_attempts int NOT NULL DEFAULT 0, otp_expires_at timestamptz NULL,
-signed_at timestamptz NULL, signed_document_id uuid NULL → athlete_documents(id),
-evidence jsonb NULL,                        -- ver 3.3
-created_by uuid → profiles(id), created_at
+   CHECK (status IN ('pending','viewed','signed','declined','expired','cancelled')),
+expires_at timestamptz NOT NULL,            -- por defecto now() + 7 días
+final_pdf_path text NULL, final_pdf_sha256 text NULL,
+signed_document_id uuid NULL → athlete_documents(id),
+created_by uuid → profiles(id), created_at timestamptz NOT NULL DEFAULT now(),
+completed_at timestamptz NULL, cancelled_by uuid NULL → profiles(id), cancel_reason text NULL
 ```
-- **El token nunca se persiste en claro** (a diferencia de `payment_public_tokens.token`, que queda como deuda de seguridad aparte). Se entrega **una sola vez** al crear. Token de 32 bytes aleatorios (256 bits), formato base64url.
-- Consulta por `token_hash` con índice único: tiempo constante frente al token; no hace falta comparación segura adicional.
+- **Ya no guarda token, OTP ni firmante**: eso vive por firmante (abajo). `revoked` de la v0.1 pasa a llamarse `cancelled` (lo hace la escuela); `revoked` queda para el enlace de un firmante.
+- **Congelado:** al crear, el BFF arma el texto con los datos reales, lo renderiza con `pdfkit`, lo sube y registra ruta y hash. Lo que se firma no cambia aunque la plantilla tenga versiones nuevas.
+- `signed` solo cuando **todos** los firmantes exigidos están en `signed`. `declined` si cualquiera rechaza.
+- CHECK: `final_pdf_sha256 IS NOT NULL` si y solo si `status = 'signed'` y el sellado terminó (ver 3.10, ventana entre firmar y sellar).
+- Índice único parcial `UNIQUE (final_pdf_sha256) WHERE final_pdf_sha256 IS NOT NULL`: es la búsqueda de la verificación pública.
 
-#### `signature_events` (append-only)
+#### `signature_signers` (un renglón por firmante) — NUEVA en v0.2
+```
+id uuid PK, request_id uuid NOT NULL → signature_requests(id) ON DELETE RESTRICT,
+school_id uuid NOT NULL,                    -- duplicado a propósito: RLS sin join
+signer_role text NOT NULL CHECK (signer_role IN ('guardian','athlete')),
+signer_profile_id uuid NULL → profiles(id), -- si tiene cuenta
+full_name text NOT NULL,
+relationship text NULL,                     -- parentesco declarado; obligatorio si guardian
+doc_type text NULL, doc_number_enc bytea NULL, doc_number_last4 text NULL,
+contact_channel text NOT NULL CHECK (contact_channel IN ('whatsapp','email','in_app')),
+contact_email text NULL, contact_phone text NULL,
+assisted_by uuid NULL → signature_signers(id),   -- firma del menor en la sesión del acudiente
+token_hash text NULL UNIQUE,                -- SHA-256 del token; el token NO se guarda
+token_expires_at timestamptz NULL,
+status text NOT NULL DEFAULT 'pending'
+   CHECK (status IN ('pending','viewed','verified','signed','declined','revoked')),
+otp_codes_exhausted int NOT NULL DEFAULT 0, -- a los 3 el enlace pasa a revoked
+verified_at timestamptz NULL, verified_channel text NULL,
+signed_at timestamptz NULL, declined_at timestamptz NULL, decline_reason text NULL,
+accepted_statement_sha256 text NULL,
+signature_image_path text NULL, signature_image_sha256 text NULL,
+evidence jsonb NULL,                        -- ver 3.3
+created_at timestamptz NOT NULL DEFAULT now()
+UNIQUE (request_id, signer_role)            -- un firmante por calidad; se relaja con #28
+```
+- **El token nunca se persiste en claro** (a diferencia de `payment_public_tokens.token`, que queda como deuda de seguridad aparte). Se entrega **una sola vez** al crear o reenviar. 32 bytes de `crypto.randomBytes` (256 bits), formato base64url. Un token pertenece a **un** firmante de **una** solicitud.
+- Consulta por `token_hash` con índice único: tiempo constante frente al token; no hace falta comparación segura adicional.
+- `token_hash` es nulo en dos casos: firmante con `contact_channel = 'in_app'` (firma con su sesión) y firma asistida del menor (`assisted_by` no nulo, sin enlace ni OTP propios). CHECK: `assisted_by IS NOT NULL` exige `signer_role = 'athlete'` y solicitud de menor.
+- **Reenviar** = nuevo `token_hash` y nuevo vencimiento sobre el mismo renglón; el token anterior deja de existir.
+- **Número de documento** (solo si se decide pedirlo, decisión 6 de 3.14): lo cifra el **BFF** con AES-256-GCM y una llave de entorno (`SIGNATURE_DOC_KEY`), no la base; la base guarda el `bytea` y los últimos 4 dígitos para mostrar `****1234`. Así un volcado de la base no lo expone.
+- CHECK: `signer_role = 'guardian'` exige `relationship`; `contact_channel = 'email'` exige `contact_email`.
+
+#### `signature_otp_challenges` — NUEVA en v0.2
+```
+id uuid PK, signer_id uuid NOT NULL → signature_signers(id),
+channel text NOT NULL CHECK (channel IN ('email','whatsapp')),
+code_hash text NOT NULL,                    -- SHA-256(código || signer_id)
+expires_at timestamptz NOT NULL,            -- now() + 10 minutos
+attempts int NOT NULL DEFAULT 0 CHECK (attempts <= 5),
+consumed_at timestamptz NULL, created_at timestamptz NOT NULL DEFAULT now(),
+ip inet NULL
+```
+- Sin `sms`: no hay proveedor. `whatsapp` es **requisito de salida** (decidido el 2026-12-17) y depende de que Meta apruebe la plantilla de autenticación. El reto se emite por el canal del enlace (`signature_signers.contact_channel`); si la ficha tiene los dos contactos, el firmante puede pedirlo por el otro.
+- El envío por WhatsApp va por la **cola existente** (`whatsapp-queue.job`) con prioridad alta, no por una llamada directa: reutiliza reintentos y rastreo. El código viaja como parámetro de la plantilla y **no se guarda en la cola en claro** más allá del envío; el cuerpo del mensaje se excluye del rastreo y de los registros.
+- **Sin GRANT para `anon` ni `authenticated`** y sin policies: solo el rol de servicio, por RPC.
+- El código se genera en el BFF con `crypto.randomInt(0, 1_000_000)` (el de reservas usa `Math.random()`; deuda anotada, no se copia).
+- Un solo reto vigente por firmante: emitir uno nuevo consume el anterior.
+
+#### `signature_events` (append-only, encadenada)
 ```
 id bigint identity PK, request_id uuid NOT NULL, school_id uuid NOT NULL,
-event text NOT NULL CHECK (event IN ('created','sent','opened','otp_sent','otp_ok','otp_fail','signed','declined','expired','revoked')),
-at timestamptz NOT NULL DEFAULT now(),
-ip inet NULL, user_agent text NULL, detail jsonb NOT NULL DEFAULT '{}'
+signer_id uuid NULL,                        -- nulo en eventos de la solicitud
+event text NOT NULL CHECK (event IN ('created','sent','resent','opened','otp_sent','otp_ok','otp_fail',
+   'signed','declined','expired','cancelled','link_revoked','sealed','copy_sent')),
+at timestamptz NOT NULL DEFAULT now(),      -- hora del servidor, UTC
+ip inet NULL, user_agent text NULL, detail jsonb NOT NULL DEFAULT '{}',
+prev_hash text NULL,                        -- nulo solo en el primer evento de la solicitud
+event_hash text NOT NULL
 ```
 Mismas reglas que `athlete_document_events`. El `ip` lo pone el **BFF** (ver nota de Cloudflare abajo), no el cliente.
 
-> Nota de IP: detrás de Cloudflare, `req.ip` ya costó 20 h de caída (`project_render_cloudflare_req_ip`). Para la evidencia, el BFF debe tomar `CF-Connecting-IP`, guardar también `X-Forwarded-For` en `detail`, y nunca confiar en una IP enviada por el navegador.
+- **Cadena por solicitud.** Un trigger `BEFORE INSERT` (`SECURITY DEFINER`, `search_path` fijo) toma `pg_advisory_xact_lock(hashtextextended(request_id::text, 0))`, lee el `event_hash` del último evento de esa solicitud y calcula
+  `event_hash = encode(pg_catalog.sha256(convert_to(coalesce(prev_hash,'') || canónico, 'UTF8')), 'hex')`,
+  donde *canónico* es `request_id | signer_id | event | at (UTC, ISO) | ip | user_agent | detail::text`. Se usa `pg_catalog.sha256`, que es nativa: no depende de `pgcrypto` ni de su esquema.
+- **Comprobación:** `signature_chain_ok(p_request)` recalcula la cadena y devuelve si está íntegra. La usan el panel de evidencia y el sellado (no se sella una solicitud con la cadena rota).
+- **Inmutable de verdad:** además de no tener policies ni GRANT de escritura, lleva un trigger `BEFORE UPDATE OR DELETE` que lanza error **también para el rol de servicio**. Los permisos solos no alcanzan: `service_role` se los salta.
+- El evento `sealed` guarda en `detail` el `final_pdf_sha256`: el hash del PDF final queda dentro de la cadena.
+- `detail` **nunca** lleva el token, el código ni el número de documento.
+- La cadena prueba que nadie quitó ni cambió eventos intermedios; **no** sustituye a un sello de tiempo de un tercero.
+
+> Nota de IP: detrás de Cloudflare, `req.ip` ya costó 20 h de caída (`project_render_cloudflare_req_ip`). Para la evidencia el BFF usa el helper que ya existe, `storeClientIp` (`bff/src/middlewares/storeRateLimit.ts`, toma `CF-Connecting-IP`), guarda también `X-Forwarded-For` en `detail`, y nunca confía en una IP enviada por el navegador.
 
 ### 3.3 Dos formas de firmar, mismo modelo de evidencia
-- **Firma aparte** (el requisito tiene `requires_signature`, p. ej. `guardian_signature`): la persona dibuja en pantalla; el BFF recibe el PNG, lo sube al bucket nuevo, crea la fila en `athlete_documents` (`source='signature'`) y guarda la evidencia en el evento.
-- **Firmar el documento** (plantilla): enlace de un solo uso; la persona lee `body_text`, acepta y firma. El BFF sella un PDF (`pdf-lib`/`pdfkit`, ya disponibles) con la firma y los datos de evidencia, lo guarda como documento de la ficha y marca la solicitud `signed`.
+- **Firma aparte** (el requisito tiene `requires_signature`, p. ej. `guardian_signature`): la persona, **con su sesión iniciada**, dibuja en pantalla; el BFF recibe el PNG, lo sube al bucket nuevo, crea la fila en `athlete_documents` (`source='signature'`) y guarda la evidencia en el evento. Sin OTP: la cuenta ya la identifica.
+- **Firmar el documento** (plantilla): un enlace de un solo uso **por firmante**. La persona lee el documento congelado, **verifica un código (OTP obligatorio)**, acepta y firma. Cuando firman todos, el BFF sella el PDF final.
+- **Firmar el documento con sesión** (`contact_channel = 'in_app'`): mismo modelo, sin enlace ni OTP; la RPC exige `signer_profile_id = auth.uid()`.
 
-`evidence` (jsonb) guarda: `accepted_text_sha256`, `template_sha256`, `template_version`, `signature_image_sha256`, `signed_at`, `ip`, `user_agent`, `signer_role`, `signer_profile_id` (si hay sesión), `otp_verified` (booleano), `consent_version` (decisión 4).
+**Sesión de firma (enlace).** Tras `otp_ok` el BFF emite una cookie `HttpOnly`, `Secure`, `SameSite=Strict` con un valor firmado (HMAC) que ata `signer_id` y `token_hash`, válida 15 minutos. Es comodidad del BFF, no la defensa: la defensa es que `signature_complete__interno` exige `verified_at > now() - interval '15 minutes'` **dentro del mismo `UPDATE`** que firma.
+
+**Sellado (solo `pdfkit`, ya instalado; no se agrega `pdf-lib`).** Como el documento se genera desde texto, el PDF final se **vuelve a renderizar completo**: documento congelado + un bloque por firmante (nombre, calidad, fecha y hora, método, firma dibujada si la hay) + página de **certificado de evidencias**. El certificado cita `snapshot_sha256`, así que el vínculo con lo que el firmante vio queda en el propio PDF. Luego se calcula `final_pdf_sha256`, se guarda y se registra `sealed`. Si la plantilla trae un PDF base de la escuela (`storage_path`), ese PDF **no se modifica**: el certificado se genera como constancia aparte que cita su hash (opción «constancia aparte» del análisis legal §2.3).
+
+**Certificado de evidencias:** id de la solicitud, `snapshot_sha256`, línea de tiempo por firmante (enviado, visto, código verificado, firmado) en hora de Bogotá y UTC, IP y agente por evento, versión y texto exacto de la declaración aceptada, canal de verificación, datos enmascarados del firmante (`****1234`, correo y teléfono parciales) y el último `event_hash` de la cadena.
+
+`evidence` (jsonb, por firmante) guarda: `accepted_statement_sha256`, `snapshot_sha256`, `template_sha256`, `template_version`, `signature_image_sha256`, `signed_at`, `ip`, `user_agent`, `signer_role`, `signer_profile_id` (si hay sesión), `method` (`link_otp` | `in_app` | `assisted`), `otp_channel`, `otp_destination_masked`, `assisted_by`, `consent_version`.
 
 ### 3.4 Estados y lectura set-based
 ```
@@ -207,13 +284,24 @@ cualquier estado → deleted (borrado lógico, con motivo)
 | `register_athlete_document(p_doc_id, p_sha256, p_mime, p_size)` | quien reservó | Toma `pg_advisory_xact_lock(hashtextextended(sujeto||doc_key,0))`, verifica que el objeto exista con ese tamaño, marca el anterior `replaced`, inserta el nuevo `uploaded`, escribe evento. |
 | `review_athlete_document(p_doc, p_decision, p_reason)` | administración | `UPDATE … WHERE status='uploaded' RETURNING`: un solo ganador. `verified` guarda `sha256` en el evento; `rejected` exige motivo. |
 | `soft_delete_athlete_document(p_doc, p_reason)` | administración; la familia solo si es suyo y está `uploaded` o `rejected` | Pone `deleted_at`; la limpieza de archivo la hace un job por lote. |
-| `create_signature_request(p jsonb)` | staff/administración | Crea la solicitud y devuelve el token **una vez**. |
-| `revoke_signature_request(p_id)` | administración | `UPDATE … WHERE status IN ('pending','viewed')`. |
-| `signature_open__interno(p_token_hash, …)` | `service_role` (BFF) | Devuelve texto y etiqueta del firmante; registra `opened`. |
-| `signature_complete__interno(p_token_hash, p jsonb)` | `service_role` (BFF) | `UPDATE signature_requests SET status='signed' WHERE token_hash=… AND status IN ('pending','viewed') AND expires_at>now() RETURNING`: un solo ganador; crea el documento sellado y el evento. |
+| `upsert_document_template(p_school, p jsonb)` | administración | Crea una versión nueva; valida los campos contra la lista cerrada; calcula los hash. |
+| `create_signature_request(p jsonb)` | staff/administración, vía BFF | En **una transacción**: valida la escuela y el sujeto, deriva los firmantes exigidos (menor ⇒ acudiente obligatorio), inserta la solicitud y sus firmantes, registra `created`. Recibe del BFF los `token_hash` y la ruta y hash del congelado; los tokens en claro nunca llegan a la base. |
+| `resend_signature_link(p_signer, p_token_hash)` | staff/administración, vía BFF | Reemplaza `token_hash` y vencimiento si el firmante está `pending`, `viewed`, `verified` o `revoked`; registra `resent`. |
+| `cancel_signature_request(p_id, p_reason)` | administración | `UPDATE … SET status='cancelled' WHERE status IN ('pending','viewed')`; anula los `token_hash` de sus firmantes; registra `cancelled`. |
+| `signature_open__interno(p_token_hash, …)` | `service_role` (BFF) | Devuelve título, ruta del congelado, nombre de pila del firmante y destino del código **enmascarado**; registra `opened`. No devuelve documento de identidad ni contacto completo. |
+| `signature_otp_issue__interno(p_token_hash, p_code_hash, p_ip)` | `service_role` (BFF) | Rechaza si hubo 3 envíos en la última hora; consume el reto anterior; inserta el nuevo; registra `otp_sent`. |
+| `signature_otp_verify__interno(p_token_hash, p_code_hash, p_ip)` | `service_role` (BFF) | `UPDATE … SET attempts = attempts + 1 WHERE consumed_at IS NULL AND expires_at > now() AND attempts < 5 RETURNING`; si el hash coincide, consume el reto y pone `verified_at`. Devuelve solo verdadero o falso. Al agotar un código suma `otp_codes_exhausted`; al tercero, `status='revoked'`. |
+| `signature_decline__interno(p_token_hash, p_reason, …)` | `service_role` (BFF) | Marca al firmante y a la solicitud `declined` y anula los enlaces de los demás. |
+| `signature_seal__interno(p_request, p_final_path, p_final_sha256)` | `service_role` (BFF) | Exige solicitud `signed`, sin sellar y con `signature_chain_ok`; guarda ruta y hash; crea el documento en `athlete_documents`; registra `sealed`. Idempotente. |
+| `signature_verify_hash__interno(p_sha256)` | `service_role` (BFF) | Devuelve solo `{coincide, sellado_en}`. Nada de escuela, nombres ni rutas. |
+| `sign_request_in_app__interno(p_signer, p_profile, p jsonb)` | `service_role` (BFF, con el JWT del usuario ya validado) | Firma con sesión: exige `signer_profile_id = p_profile` y `contact_channel='in_app'`. Sin OTP. |
+| `signature_chain_ok(p_request)` | administración | Recalcula la cadena de eventos. |
+| `signature_complete__interno(p_token_hash, p jsonb)` | `service_role` (BFF) | `UPDATE signature_signers SET status='signed' WHERE token_hash=… AND status='verified' AND verified_at > now() - interval '15 minutes' AND token_expires_at > now() RETURNING`: un solo ganador. Anula el `token_hash`, guarda evidencia, registra `signed`. Si con `p` viene la firma asistida del menor, firma también ese renglón. Luego, con la solicitud bloqueada (`FOR UPDATE`), si no queda ningún firmante sin firmar la pasa a `signed` y devuelve `sellar = true` para que el BFF selle. |
 
 - **`anon` no ejecuta ninguna RPC del módulo.** El enlace público pasa por el BFF, que usa las variantes `__interno` con `service_role` (mismo patrón que `create_school_join_qr__interno`). Así el límite de tasa y la IP viven en un solo sitio.
-- **Límite de intentos:** `otp_attempts` y un tope por token; el BFF suma un límite por IP. Tras 5 fallos la solicitud pasa a `revoked`.
+- **Límite de intentos (fijado en v0.2):** 5 intentos por código, 10 minutos de vigencia, 3 envíos por hora por firmante; el BFF suma un límite por IP. Un código agotado muere; al tercer código agotado se revoca el **enlace de ese firmante** (no la solicitud) y la escuela lo reenvía. La v0.1 revocaba la solicitud entera al quinto fallo: con varios firmantes eso dejaría que un tercero tumbe la firma de los demás.
+- **Respuestas genéricas:** las rutas públicas responden igual ante token inexistente, vencido, usado o revocado, y ante código errado, vencido o agotado.
+- **Verificación pública:** el navegador calcula el SHA-256 del PDF y envía solo el hash; el archivo no sale del dispositivo. Límite por IP en el BFF.
 
 ### 3.6 Policies línea por línea
 
@@ -245,17 +333,30 @@ INSERT/UPDATE/DELETE: sin policy; solo trigger o RPC
 
 **`document_templates`**
 ```
-SELECT: plataforma OR school_id = ANY(user_school_ids) AND active   -- la familia lee el texto que va a firmar
+SELECT: plataforma OR school_id = ANY(user_admin_school_ids)   -- la familia NO lee plantillas: lee su documento congelado por URL firmada
 INSERT/UPDATE: sin policy (RPC de administración que crea versión nueva)
 ```
 
 **`signature_requests`**
 ```
 SELECT: plataforma OR school_id = ANY(user_admin_school_ids)
-        OR signer_profile_id = auth.uid()
+        OR id IN (SELECT request_id FROM signature_signers WHERE signer_profile_id = auth.uid())   -- vía helper, ver nota
 INSERT/UPDATE/DELETE: sin policy
 ```
-El campo `token_hash` no se expone a la familia por vista (`v_signature_requests_familia` sin esa columna).
+La rama de la familia va por un helper `user_signature_request_ids()` (`SECURITY DEFINER`, `STABLE`, `search_path` fijo, usado envuelto en `(SELECT …)::uuid[]`), no por un subselect directo: así `signature_requests` y `signature_signers` no se consultan entre sí desde sus policies. Como lo usa una policy, lleva `GRANT EXECUTE … TO authenticated`.
+
+**`signature_signers`**
+```
+SELECT: plataforma OR school_id = ANY(user_admin_school_ids)
+        OR signer_profile_id = (SELECT auth.uid())
+INSERT/UPDATE/DELETE: sin policy
+```
+RLS filtra filas, no columnas: la familia y el panel leen por las vistas `v_signature_signers_familia` y `v_signature_signers_escuela` (`security_invoker`), que **omiten** `token_hash`, `doc_number_enc`, `contact_email` y `contact_phone` completos (exponen el enmascarado). Se revoca el `SELECT` de esas columnas sobre la tabla base a `authenticated`.
+
+**`signature_otp_challenges`**
+```
+RLS activa y forzada, sin ninguna policy. REVOKE ALL FROM PUBLIC, anon, authenticated.
+```
 
 ### 3.7 Storage
 
@@ -274,6 +375,13 @@ DELETE : ninguna para API; la limpieza la hace un job con service_role
 ```
 El nombre original se conserva solo en una columna `original_filename` saneada (sin ruta), no en la ruta.
 
+**Archivos de firma (v0.2).** Segunda forma de ruta, también generada por el servidor y aceptada por `storage_doc_path_ok`:
+`<school_id>/firmas/<request_id>/snapshot.pdf | final.pdf | firma-<signer_id>.png`
+- Los escribe **solo el BFF** con el rol de servicio; ninguna policy de `INSERT` los alcanza.
+- Lectura siempre por **URL firmada de 5 minutos** que emite el BFF tras validar: administración de la escuela, firmante con sesión, o firmante con su enlace vigente (para ver el congelado). La **copia del firmante** es un enlace propio de descarga con vencimiento (por defecto 7 días; token guardado como hash en el evento `copy_sent`) que el BFF canjea por una URL firmada corta: nunca se envía por correo una URL firmada larga del almacenamiento.
+- **Sustituto de WORM.** El almacenamiento de Supabase no ofrece bloqueo de objetos ni versionado. Lo suple: bucket sin policies de `UPDATE` ni `DELETE`, escritura solo del BFF sin `upsert`, y los hash guardados en la base y dentro de la cadena. Un reemplazo hecho con el rol de servicio no se impide, pero **se detecta**: el hash deja de coincidir. Un job semanal por lote recalcula el hash de una muestra de PDF finales y reporta diferencias.
+- La firma dibujada llega como PNG, se valida por contenido y se reprocesa con `sharp` (ya instalado); nunca se acepta SVG.
+
 **Bucket legado `identity-documents` — endurecimiento F0 (no necesita decisiones):**
 1. `file_size_limit = 10485760` y lista blanca de MIME. Los 1.010 objetos medidos caben (máximo 5 MB); hay 2 tipos fuera de la lista (`text/plain` y `octet-stream`, los `.bin` de DOCX): se migran con su tipo real o se dejan en una lista de excepciones, **sin tocar los archivos**.
 2. Las policies `identity_docs_authenticated_insert/update/delete` y `identity_docs_owner_read` se restringen a `(storage.foldername(name))[1] = 'children'` y a profundidad exacta. Se quita `UPDATE` y `DELETE` a la familia.
@@ -284,7 +392,9 @@ El nombre original se conserva solo en una columna `original_filename` saneada (
 - `athlete_documents (school_id, document_type)` — cobertura por tipo.
 - Únicos parciales por sujeto y tipo (3.2).
 - `school_document_requirements (school_id) WHERE active`.
-- `signature_requests (school_id, status, expires_at) WHERE status IN ('pending','viewed')` — job de vencimiento. `UNIQUE(token_hash)`.
+- `signature_requests (school_id, status, expires_at) WHERE status IN ('pending','viewed')` — job de vencimiento. `UNIQUE (final_pdf_sha256) WHERE final_pdf_sha256 IS NOT NULL` — verificación pública.
+- `signature_signers (request_id)`, `UNIQUE (token_hash)`, `(signer_profile_id) WHERE signer_profile_id IS NOT NULL`.
+- `signature_otp_challenges (signer_id, created_at DESC)` — reto vigente y conteo de envíos por hora. Un job diario borra por lote los retos de más de 30 días (no son evidencia: la evidencia es el evento).
 - `*_events (document_id, at)` y `(request_id, at)`.
 - **Reglas de costo** (el plan Pro no las relaja, ver CLAUDE.md): ningún endpoint arma la lista de pendientes con una consulta por deportista; todas las listas son una consulta con `LIMIT` y llave; los jobs son idempotentes y por lote (`.in('id', ids)`); el vencimiento es **un** `UPDATE … WHERE status='verified' AND expires_at < current_date` en lotes de 500; los avisos usan el despachador de notificaciones existente; no se lee `storage.objects` como índice (el índice es `athlete_documents`); no se llama a `list_tables`, `get_advisors` ni se lista el catálogo de funciones.
 - Las 1.009 filas de Monster son poco volumen: el riesgo de IO está en los **jobs**, no en la tabla.
@@ -303,6 +413,11 @@ El nombre original se conserva solo en una columna `original_filename` saneada (
 - **Dos administradores revisan a la vez:** `UPDATE … WHERE status='uploaded' RETURNING`; el segundo recibe 0 filas y un error claro, sin pisar el motivo del primero.
 - **Doble firma / doble clic:** `UPDATE … SET status='signed' … WHERE status IN ('pending','viewed') RETURNING`; un solo ganador, el otro recibe «ya firmada» (mismo patrón que el cerrojo anti doble clic de cobros).
 - **Vencimiento mientras alguien firma:** la comprobación de `expires_at > now()` va **dentro del mismo `UPDATE`**, no en una lectura previa.
+- **Dos firmantes terminan a la vez:** cada uno gana su propio `UPDATE` sobre su renglón; el paso «¿ya firmaron todos?» toma la solicitud con `SELECT … FOR UPDATE`, así que solo uno ve «todos firmaron» y solo uno recibe `sellar = true`.
+- **Uno firma mientras otro rechaza o la escuela cancela:** todos pasan por el mismo `FOR UPDATE` de la solicitud y revalidan su estado después de tomarlo; gana el primero y el otro recibe la respuesta genérica.
+- **Códigos en paralelo:** el conteo de intentos es un `UPDATE … WHERE attempts < 5 RETURNING`; veinte peticiones simultáneas no consiguen más de 5 comprobaciones.
+- **Firmada pero sin sellar:** si el BFF cae entre firmar y sellar, la solicitud queda `signed` con `final_pdf_sha256` nulo. `signature_seal__interno` es idempotente y un job por lote reintenta el sellado de las que lleven más de 5 minutos así (una consulta con `.in('id', ids)`, sin N+1).
+- **Eventos concurrentes de la misma solicitud:** el cerrojo consultivo del trigger los serializa; la cadena no se bifurca.
 - **Reemplazo y borrado a la vez:** el borrado exige `status` actual; un reemplazo concurrente lo deja en `replaced` y el borrado falla limpio.
 - **Subida a storage sin fila:** si el cliente sube el archivo pero no llama `register_athlete_document`, el objeto queda sin fila. Un job por lote (diario) lista objetos del bucket nuevo con más de 24 h sin fila **y los reporta**; el borrado queda a decisión del usuario.
 
@@ -311,14 +426,18 @@ Se suman a I1–I4 de la migración `20260814195349`:
 
 | | Qué prohíbe | Crit. |
 |---|---|---|
-| **I8** | Tabla del módulo (`athlete_documents`, `athlete_document_events`, `document_templates`, `school_document_requirements`, `signature_requests`, `signature_events`) con cualquier GRANT a `anon` | CRÍTICA |
+| **I8** | Tabla del módulo (`athlete_documents`, `athlete_document_events`, `document_templates`, `school_document_requirements`, `signature_requests`, `signature_signers`, `signature_otp_challenges`, `signature_events`, `document_consents`) con cualquier GRANT a `anon` | CRÍTICA |
 | **I9** | Bucket de documentos (`identity-documents`, `school-documents`) público, o **sin** `file_size_limit` o **sin** `allowed_mime_types` | ALTA |
 | **I10** | Policy sobre `storage.objects` de esos buckets que condicione solo por `auth.uid()` sin atar un segmento de la ruta a escuela o sujeto | ALTA |
 | **I11** | Tabla `*_events` con `UPDATE` o `DELETE` para `authenticated` o `anon` (append-only roto) | ALTA |
-| **I12** | `signature_requests` con una columna que pueda guardar el token en claro (`token` en vez de `token_hash`) | CRÍTICA |
+| **I12** | `signature_signers` o `signature_requests` con una columna que pueda guardar el token en claro (`token` en vez de `token_hash`), o `signature_otp_challenges` con el código en claro (`code` en vez de `code_hash`) | CRÍTICA |
 | **I13** | RPC del módulo `SECURITY DEFINER` con `EXECUTE` para `anon` | ALTA |
 | **I14** | Documento `verified` sin `verified_by`, sin `verified_at` o sin evento `verified` | MEDIA |
 | **I15** | `athlete_documents` con policy de escritura directa para `authenticated` después del corte a RPC | ALTA |
+| **I16** | `signature_otp_challenges` con cualquier GRANT o policy para `authenticated` o `anon` | CRÍTICA |
+| **I17** | `signature_events` o `athlete_document_events` sin el trigger que rechaza `UPDATE` y `DELETE` (append-only que depende solo de permisos) | ALTA |
+| **I18** | Solicitud `signed` con algún firmante exigido que no esté `signed`, o solicitud de menor sin firmante `guardian` | ALTA |
+| **I19** | `authenticated` con `SELECT` sobre `signature_signers.token_hash` o `doc_number_enc` | ALTA |
 
 Cada uno se afirma contra la base viva con `npm run seguridad:invariantes` (sale con código 1 si hay CRÍTICAS) después de aplicar cada migración.
 
@@ -339,7 +458,7 @@ Patrón ya usado en el repo: `set_config('request.jwt.claims', …)` + `set loca
 | N10 | Subir un `.exe`, un `text/plain` y un archivo de 11 MB | rechazado por el bucket |
 | N11 | `UPDATE` directo de `storage_path` por administración sobre un documento `verified` | bloqueado por trigger |
 | N12 | Reusar un token ya firmado; token vencido; token revocado; token de otra solicitud | segunda firma rechazada en todos |
-| N13 | Firmar como acudiente una solicitud de `athlete` y al revés | rechazado |
+| N13 | Usar el enlace del acudiente para firmar el renglón del deportista adulto y al revés | rechazado: cada token firma solo su renglón |
 | N14 | `UPDATE` y `DELETE` sobre `athlete_document_events` y `signature_events` por cualquier rol | denegado |
 | N15 | `requirement_id` de otra escuela en `register_athlete_document` | `22023` |
 | N16 | Dos cargas del mismo (sujeto, tipo) en paralelo | queda **un** vigente y el otro `replaced` |
@@ -347,6 +466,31 @@ Patrón ya usado en el repo: `set_config('request.jwt.claims', …)` + `set loca
 | N18 | Borrar un menor | filas borradas por cascada; **se reporta** el archivo huérfano (A5); el job nunca borra solo |
 | N19 | Ruta con un segmento que no es UUID en una consulta de listado de administración | 0 filas, sin `22P02` (cierra A9) |
 | N20 | Padre antiguo tras cambiar el acudiente del hijo | ya no lee (depende de #28; hoy queda registrado como riesgo A2) |
+| N21 | `signature_complete__interno` sin `otp_ok` previo | rechazado, respuesta genérica |
+| N22 | Firmar 16 minutos después del `otp_ok` | rechazado; pide otro código |
+| N23 | Sexto intento sobre el mismo código, siendo el correcto | falso |
+| N24 | Cuarto envío de código en una hora; 20 verificaciones en paralelo; intentos repartidos entre varias IP | rechazado; como mucho 5 comprobaciones por código; el tope por firmante no se supera |
+| N25 | Tercer código agotado | el enlace de ese firmante queda `revoked`; el del otro firmante sigue vigente |
+| N26 | Dos firmantes: firma solo uno | solicitud sigue `pending`/`viewed`, sin PDF final |
+| N27 | Dos firmantes terminan en paralelo | solicitud `signed` una vez, un solo sellado, un solo evento `sealed` |
+| N28 | Uno rechaza | solicitud `declined`; el enlace del otro responde genérico |
+| N29 | Crear una solicitud de un menor sin acudiente, o completarla solo con el renglón `athlete` | `22023` al crear; nunca pasa a `signed` |
+| N30 | Firma asistida del menor sin que el acudiente esté verificado | rechazado |
+| N31 | Editar la plantilla después de enviar | nueva versión; `snapshot_sha256` de la solicitud no cambia |
+| N32 | `UPDATE` y `DELETE` sobre `signature_events` con **`service_role`** | error del trigger |
+| N33 | Alterar un evento con el trigger deshabilitado en el gemelo local | `signature_chain_ok` devuelve falso y el sellado se niega |
+| N34 | Cambiar un byte del PDF final y verificarlo | «no coincide» |
+| N35 | Verificación pública de un hash válido | solo `coincide` y fecha; sin escuela, nombres ni rutas |
+| N36 | Nombre del deportista `<script>alert(1)</script>`, con tildes, ñ y 120 caracteres | sale como texto en el PDF y en el panel; el PDF no se rompe |
+| N37 | Plantilla con `{{campo_inexistente}}` | `22023` |
+| N38 | `authenticated` hace `SELECT token_hash` o `doc_number_enc` sobre `signature_signers`, o cualquier cosa sobre `signature_otp_challenges` | permiso denegado |
+| N39 | Administrador de otra escuela: `cancel`, `resend`, ver evidencia, descargar el PDF final | `42501` |
+| N40 | Enlace de copia vencido; enlace de copia usado para pedir otro archivo | rechazado |
+| N41 | BFF cae entre firmar y sellar | el job sella después; un solo `sealed` |
+| N42 | Revisar los registros del BFF tras un flujo completo | ningún token, código ni documento completo |
+| N43 | Código por WhatsApp a un número real: llega, sirve una vez, y no aparece en el rastreo de plantillas ni en la cola después del envío | recibido y limpio |
+| N44 | Plantilla de autenticación pausada o rechazada por Meta | el firmante con correo puede pedir el código por correo; el que no, recibe un mensaje claro y la escuela ve el motivo; nada queda a medias |
+| N45 | Firmante con enlace por WhatsApp pide el código por correo sin tener correo en la ficha | rechazado, respuesta genérica |
 
 Además: pruebas de **regresión positiva** (administración de Monster ve y descarga sus 1.009; el acudiente ve lo suyo por URL firmada; el flujo `UploadChildDocumentsDialog` actual sigue funcionando hasta el corte) y la corrida de `npm run seguridad:invariantes`.
 
@@ -357,21 +501,32 @@ Además: pruebas de **regresión positiva** (administración de Monster ve y des
 | **F0 · Endurecer lo vivo** | Límites y lista blanca del bucket `identity-documents`, policies de storage acotadas, inventario de los 70 y del huérfano, invariantes I9–I10 | No | Hoy: bucket sin límites, 3 policies de escritura sueltas. Después: 0 |
 | **F1 · Datos** | `school_document_requirements`, columnas nuevas, `athlete_document_events`, bucket `school-documents`, RPC de carga, revisión y borrado, helper de acudientes, vista para coaches | Decisión 3 (quién configura) | Documentos con fila: 1.009 → 1.079 |
 | **F2 · Pantallas** | La familia sube todo desde la app; checklist y bandeja «Por revisar» de la administración; corte de la policy `ALL` | No | % de deportistas con checklist completo por escuela |
-| **F3 · Firmas** | `document_templates`, `signature_requests/events`, BFF público, sellado de PDF | **Decisiones 1, 2 y 4** | Firmas con evidencia / firmas sin evidencia |
+| **F3a · Firmas: base** | **Plantilla de autenticación sometida a Meta el primer día.** `document_templates`, `signature_requests`, `signature_signers`, `signature_otp_challenges`, `signature_events` encadenada, rutas de firma en el bucket, invariantes I12 e I16 a I19 | **Decisiones 4, 6 y 7** | Tablas con sus pruebas N32, N33, N37, N38 en verde |
+| **F3b · Firmas: flujo** | BFF público `/firma/<token>`, OTP por correo y por WhatsApp, sesión de 15 min, aceptar y rechazar, varios firmantes, sellado y certificado | Aprobación de Meta | Firmas con evidencia / firmas sin evidencia |
+| **F3c · Firmas: operación** | Panel (quién falta, reenviar, cancelar), firma con sesión, copia al firmante | No | Solicitudes completadas / enviadas; días hasta completar |
+| **F3d · Firmas: endurecimiento** | Límites de tasa, cabeceras y CSRF, registros limpios, verificación pública, job de resellado y de muestra de hash | No | N21 a N42 en verde; invariantes sin críticas |
 | **F4 · Aviso y vencimiento** | Recordatorios por WhatsApp/correo con el despachador, vencimiento del EPS, informe de pendientes | No | Días promedio hasta tener el expediente completo |
 
-F0 y F1 pueden empezar sin esperar las cuatro decisiones del #30.
+F0 y F1 pueden empezar sin esperar las decisiones del #30. F3 depende de F1: el PDF sellado termina en `athlete_documents` y en `school-documents`. Las migraciones de F3a salen en **un solo lote**, las aplica una sola sesión y `types.ts` se regenera una vez al final.
 
-### 3.14 Decisiones abiertas que cambian columnas
-1. **Validez de la firma** (simple con evidencia, o con OTP): decide si `otp_*` se usa o se queda apagado. Las columnas ya están previstas, no cuesta nada dejarlas.
-2. **Quién firma por un menor:** fija `signer_role` válidos y si una plantilla pide `both`.
+### 3.14 Decisiones que cambian columnas
+1. ~~**Validez de la firma.**~~ **DECIDIDO 2026-12-17:** OTP obligatorio en el enlace, sin OTP con sesión. El `otp_required` de la v0.1 desaparece; los retos viven en `signature_otp_challenges`.
+2. ~~**Quién firma por un menor.**~~ **DECIDIDO 2026-12-17:** el acudiente siempre; varios firmantes por solicitud en `signature_signers`; la firma del menor es asistida (`assisted_by`).
 3. **Quién configura los requisitos:** el diseño ya es configurable por la administración; si se decide «fijo», solo se oculta la pantalla.
-4. **Consentimiento de datos sensibles:** exige una tabla `data_processing_consents(profile_id, school_id, version, text_sha256, accepted_at, ip, user_agent)` y que `register_athlete_document` falle sin consentimiento vigente. No está en este borrador de columnas; se agrega con la decisión.
-5. **Retención:** `retention_until` está previsto; falta saber cuántos años guarda cada escuela y quién borra.
+4. **Consentimiento de datos sensibles:** tabla `document_consents(profile_id NULL, signer_id NULL, school_id, sujeto XOR, version, text_sha256, accepted_at, ip, user_agent)`, append-only, y `register_athlete_document` falla sin consentimiento vigente. Nombre único en las tres specs (la v0.1 de este documento la llamaba `data_processing_consents`). **No** se reutiliza `legal_acceptances`: esa registra lo aceptado ante SportMaps como Responsable de la cuenta; aquí la Responsable es la escuela. Falta el texto legal.
+5. **Retención:** `retention_until` está previsto; falta saber cuántos años guarda cada escuela y quién borra. La evidencia de firma (`signature_*` y el PDF final) se conserva aunque se suprima el resto, por el plazo que fije el abogado; por eso `signature_signers.request_id` es `ON DELETE RESTRICT` y las solicitudes **no** se borran en cascada con el menor ni con la escuela (se anonimiza el contacto, no se borra el renglón). **A VALIDAR CON ABOGADO.**
+6. **Número de documento del firmante:** si se pide, se usan `doc_type`, `doc_number_enc` y `doc_number_last4`; si no, las tres columnas no se crean.
+7. ~~**OTP por WhatsApp.**~~ **DECIDIDO 2026-12-17:** es requisito de salida. Bloqueo externo: la aprobación de la plantilla de autenticación por Meta. Sale del **canal de la plataforma** (decidido el mismo día): una plantilla, una aprobación. No cambia columnas de firma: `channel` ya lo admite. Lo construido y sus diferencias con este documento están en «Estado de la construcción» de `documentos-y-firmas.md`, que manda sobre lo de aquí.
+8. **Varios acudientes por menor (#28):** hoy `UNIQUE (request_id, signer_role)`. Con `child_guardians` se cambia por un único que incluya al firmante.
 
 ### 3.15 Riesgos y límites de esta auditoría
 - **No se verificó** el contenido de los archivos (ni antivirus), ni los límites efectivos del plan de Supabase para URLs firmadas, ni cómo se comporta `storage.foldername` con rutas no UUID bajo carga. Todo esto se prueba en F0.
 - **Código del front y del BFF no se auditó** en esta pasada (solo los dos componentes citados). El BFF de firma pública es nuevo y es la superficie de mayor riesgo del módulo: necesita su propia revisión de límites de tasa, CSRF y subida de imágenes.
+- **Memoria del BFF al sellar:** renderizar PDF con firmas en imagen consume memoria en Render, que ya es el límite conocido. Medir en F3b con un documento de 10 páginas y dos firmas antes de abrirlo a todas las escuelas; sellar de a uno (cola), nunca en paralelo.
+- **Enlace y código por el mismo WhatsApp prueban que quien firma tiene ese teléfono, no que sea el acudiente.** Quien recibe el enlace recibe también el código: el OTP frena el reenvío del enlace a otra persona, pero no un teléfono mal digitado en la ficha, que sigue siendo el riesgo principal (amenaza 3 del análisis legal).
+- **Dependencia externa:** la salida de F3 queda atada a una aprobación de Meta cuyo plazo no controlamos, y Meta puede pausar una plantilla después. Por eso el respaldo por correo se construye igual (N44).
+- **La cadena de hashes la calcula la misma base que guarda los eventos.** Detecta manipulación parcial; no protege contra alguien con control total de la base que la recalcule entera. Para eso existiría el sello de tiempo de un tercero, que queda fuera.
+- **El cifrado del número de documento depende de una sola llave de entorno** en Render. Perderla es perder el dato; rotarla exige recifrar. Documentar el procedimiento antes de F3a si la decisión 6 es «sí».
 - `payment_public_tokens.token` en claro es una deuda de seguridad **separada** que este diseño no arregla; conviene abrirla como ítem aparte.
 - #28 (acudientes múltiples) y este módulo comparten `user_guardian_child_ids()`; se construyen en el mismo orden que el helper, o el segundo hereda el modelo de un acudiente por hijo.
 - Una sola sesión aplica migraciones y se regenera `types.ts` una sola vez al final, como pide el CLAUDE.md.
