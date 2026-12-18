@@ -65,18 +65,43 @@ export async function auditarLlamada(e: EntradaAuditoria): Promise<boolean> {
     );
 }
 
-/** Eventos del propio conector (consentir, revocar, encender/apagar). */
+/**
+ * Rechazo de un token VÁLIDO (escuela apagada, persona sin rol, versión vieja del catálogo): `mcp:denegado`.
+ * Solo se escribe lo atribuible a una conexión —un token inventado nunca llega aquí, así que un flood no
+ * escribe nada— y como mucho una fila por conexión y motivo cada 10 minutos.
+ */
+const ultimoDenegado = new Map<string, number>();
+export async function auditarDenegado(e: {
+    grant: { id: string; profile_id: string; school_id: string; client_id: string };
+    motivo: string; ip?: string | null; userAgent?: string | null; requestId?: string | null;
+}): Promise<boolean> {
+    const clave = `${e.grant.id}:${e.motivo}`;
+    const ahora = Date.now();
+    if (ahora - (ultimoDenegado.get(clave) ?? 0) < 10 * 60_000) return false;
+    if (ultimoDenegado.size > 2000) ultimoDenegado.clear();
+    ultimoDenegado.set(clave, ahora);
+    return writeAudit(
+        { userId: e.grant.profile_id, schoolId: e.grant.school_id, role: 'admin', ip: e.ip ?? null, userAgent: e.userAgent ?? null, requestId: e.requestId ?? null },
+        'mcp:denegado', 'mcp_grants', e.grant.id, null, null,
+        { critical: false, metadata: { canal: 'mcp', client_id: e.grant.client_id, ok: false, motivo: e.motivo.slice(0, 120) } },
+    );
+}
+/** Solo para pruebas. */
+export const _reiniciarDenegados = () => ultimoDenegado.clear();
+
+/** Eventos del propio conector (consentir, revocar, encender/apagar, emisión de tokens y reuso detectado). */
 export async function auditarEventoConector(e: {
-    accion: 'consentir' | 'revocar' | 'interruptor_escuela';
+    accion: 'consentir' | 'revocar' | 'interruptor_escuela' | 'token_emitido' | 'reuso_detectado';
     userId: string;
     schoolId: string;
     grantId?: string | null;
     ip?: string | null;
     userAgent?: string | null;
+    requestId?: string | null;
     detalle?: Record<string, unknown>;
 }): Promise<boolean> {
     return writeAudit(
-        { userId: e.userId, schoolId: e.schoolId, role: 'admin', ip: e.ip ?? null, userAgent: e.userAgent ?? null },
+        { userId: e.userId, schoolId: e.schoolId, role: 'admin', ip: e.ip ?? null, userAgent: e.userAgent ?? null, requestId: e.requestId ?? null },
         `mcp_admin:${e.accion}`,
         'mcp_grants',
         e.grantId ?? e.schoolId,

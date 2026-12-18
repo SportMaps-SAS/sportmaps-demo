@@ -51,7 +51,7 @@ async function conectar(profileId: string, schoolId: string) {
     return { cliente, grant, code, tokens };
 }
 
-beforeEach(() => { h.bd = crearBdFalsa(datos()); process.env.MCP_ENABLED = 'true'; });
+beforeEach(() => { h.bd = crearBdFalsa(datos()); process.env.MCP_ENABLED = 'true'; process.env.MCP_PUBLIC_URL = 'https://bff.prueba.example/mcp'; });
 afterEach(() => { delete process.env.MCP_ENABLED; });
 
 describe('primitivas', () => {
@@ -124,25 +124,77 @@ describe('flujo código → token → llamada', () => {
             .rejects.toMatchObject({ code: 'invalid_grant' });
     });
 
-    it('refresh rota: el nuevo sirve, el viejo no, y reusar el viejo revoca el grant', async () => {
+    it('refresh rota: el nuevo sirve, y reusar el viejo pasada la ventana de gracia revoca el grant', async () => {
         const { cliente, grant, tokens } = await conectar(U_ADMIN_A, A);
         const nuevo = await refrescar({ refreshToken: tokens.refresh_token, clientId: cliente.client_id, resourceEsperado: RECURSO });
         expect((await resolverAlcance(nuevo.access_token, RECURSO)).ok).toBe(true);
+        for (const t of h.bd.tablas.mcp_tokens) if (t.used_at) t.used_at = new Date(Date.now() - 60_000).toISOString();
         await expect(refrescar({ refreshToken: tokens.refresh_token, clientId: cliente.client_id, resourceEsperado: RECURSO })).rejects.toMatchObject({ code: 'invalid_grant' });
         expect(h.bd.tablas.mcp_grants.find((g: any) => g.id === grant.id).revoked_at).toBeTruthy();
         expect((await resolverAlcance(nuevo.access_token, RECURSO)).ok).toBe(false);
     });
 
+    it('H-09 · reintento del refresh dentro de la ventana de gracia: entrega otro par y la conexión sigue', async () => {
+        const { cliente, grant, tokens } = await conectar(U_ADMIN_A, A);
+        const uno = await refrescar({ refreshToken: tokens.refresh_token, clientId: cliente.client_id, resourceEsperado: RECURSO });
+        const dos = await refrescar({ refreshToken: tokens.refresh_token, clientId: cliente.client_id, resourceEsperado: RECURSO });
+        expect(dos.access_token).not.toBe(uno.access_token);
+        expect(h.bd.tablas.mcp_grants.find((g: any) => g.id === grant.id).revoked_at).toBeFalsy();
+        expect((await resolverAlcance(uno.access_token, RECURSO)).ok).toBe(true);
+        expect((await resolverAlcance(dos.access_token, RECURSO)).ok).toBe(true);
+    });
+
+    it('H-09 · con MCP_REFRESH_GRACE_S=0 no hay ventana: el reuso inmediato revoca', async () => {
+        process.env.MCP_REFRESH_GRACE_S = '0';
+        try {
+            const { cliente, grant, tokens } = await conectar(U_ADMIN_A, A);
+            await refrescar({ refreshToken: tokens.refresh_token, clientId: cliente.client_id, resourceEsperado: RECURSO });
+            await expect(refrescar({ refreshToken: tokens.refresh_token, clientId: cliente.client_id, resourceEsperado: RECURSO })).rejects.toMatchObject({ code: 'invalid_grant' });
+            expect(h.bd.tablas.mcp_grants.find((g: any) => g.id === grant.id).revoked_at).toBeTruthy();
+        } finally { delete process.env.MCP_REFRESH_GRACE_S; }
+    });
+
+    it('H-09 · un verificador errado no quema el código: el correcto después sí entrega tokens, y una sola vez', async () => {
+        const c = await registrarCliente({ client_name: 'Claude', redirect_uris: [REDIRECT] });
+        const g = await crearOReutilizarGrant({ profileId: U_ADMIN_A, schoolId: A, clientId: c.client_id });
+        const code = await emitirCodigo({ grantId: g.id, redirectUri: REDIRECT, codeChallenge: challenge, resource: RECURSO });
+        const base = { code, clientId: c.client_id, redirectUri: REDIRECT, resource: RECURSO, resourceEsperado: RECURSO };
+        await expect(canjearCodigo({ ...base, codeVerifier: 'x'.repeat(50) })).rejects.toMatchObject({ code: 'invalid_grant' });
+        await expect(canjearCodigo({ ...base, redirectUri: 'https://claude.ai/otra', codeVerifier: verifier })).rejects.toMatchObject({ code: 'invalid_grant' });
+        const t = await canjearCodigo({ ...base, codeVerifier: verifier });
+        expect((await resolverAlcance(t.access_token, RECURSO)).ok).toBe(true);
+        await expect(canjearCodigo({ ...base, codeVerifier: verifier })).rejects.toMatchObject({ code: 'invalid_grant' });
+        expect(h.bd.tablas.mcp_grants.find((x: any) => x.id === g.id).revoked_at).toBeTruthy();
+    });
+
+    it('H-08 · verificado es la URL exacta del conector oficial: otra ruta, puerto o subdominio no lo es', async () => {
+        const { redirectVerificada } = await import('./oauth');
+        expect(redirectVerificada('https://claude.ai/api/mcp/auth_callback')).toBe(true);
+        expect(redirectVerificada('https://claude.com/api/mcp/auth_callback')).toBe(true);
+        for (const u of [
+            'https://claude.ai/otra/ruta', 'https://claude.ai/api/mcp/auth_callback/x', 'https://claude.ai:8443/api/mcp/auth_callback',
+            'https://x.claude.ai/api/mcp/auth_callback', 'https://claude.ai.evil.example/api/mcp/auth_callback',
+            'http://claude.ai/api/mcp/auth_callback', 'https://claude.ai/api/mcp/auth_callback?next=x', 'https://chatgpt.com/cualquier/cosa',
+            'http://localhost:3000/cb', 'no-es-url',
+        ]) expect(redirectVerificada(u), u).toBe(false);
+        process.env.MCP_VERIFIED_REDIRECT_URIS = 'https://asistente.example/oauth/cb, http://inseguro.example/cb';
+        try {
+            expect(redirectVerificada('https://asistente.example/oauth/cb')).toBe(true);
+            expect(redirectVerificada('https://asistente.example/otra')).toBe(false);
+            expect(redirectVerificada('http://inseguro.example/cb')).toBe(false);
+        } finally { delete process.env.MCP_VERIFIED_REDIRECT_URIS; }
+    });
+
     it('un access token con otra audiencia no sirve', async () => {
         const { tokens } = await conectar(U_ADMIN_A, A);
         const r = await resolverAlcance(tokens.access_token, 'https://otro-servidor.com/mcp');
-        expect(r).toEqual({ ok: false, motivo: 'token' });
+        expect(r).toMatchObject({ ok: false, motivo: 'token' });
     });
 
     it('un access token vencido no sirve', async () => {
         const { tokens } = await conectar(U_ADMIN_A, A);
         h.bd.tablas.mcp_tokens.find((t: any) => t.kind === 'access').expires_at = new Date(Date.now() - 1000).toISOString();
-        expect(await resolverAlcance(tokens.access_token, RECURSO)).toEqual({ ok: false, motivo: 'token' });
+        expect(await resolverAlcance(tokens.access_token, RECURSO)).toMatchObject({ ok: false, motivo: 'token' });
     });
 });
 
@@ -150,7 +202,7 @@ describe('revocar corta el acceso YA', () => {
     it('revocar el grant: el siguiente uso falla y los tokens desaparecen', async () => {
         const { grant, tokens } = await conectar(U_ADMIN_A, A);
         expect(await revocarGrant(grant.id, A, U_ADMIN_A)).toBe(true);
-        expect(await resolverAlcance(tokens.access_token, RECURSO)).toEqual({ ok: false, motivo: 'token' });
+        expect(await resolverAlcance(tokens.access_token, RECURSO)).toMatchObject({ ok: false, motivo: 'token' });
         expect(h.bd.tablas.mcp_tokens).toHaveLength(0);
     });
     it('no se puede revocar un grant de OTRA escuela (se ata a la escuela del admin)', async () => {
@@ -175,34 +227,34 @@ describe('kill switches y rol (cada llamada los revalida)', () => {
         const { tokens } = await conectar(U_ADMIN_A, A);
         delete process.env.MCP_ENABLED;
         expect(mcpApagadoGlobal()).toBe(true);
-        expect(await resolverAlcance(tokens.access_token, RECURSO)).toEqual({ ok: false, motivo: 'apagado_global' });
+        expect(await resolverAlcance(tokens.access_token, RECURSO)).toMatchObject({ ok: false, motivo: 'apagado_global' });
         process.env.MCP_ENABLED = 'false';
-        expect(await resolverAlcance(tokens.access_token, RECURSO)).toEqual({ ok: false, motivo: 'apagado_global' });
+        expect(await resolverAlcance(tokens.access_token, RECURSO)).toMatchObject({ ok: false, motivo: 'apagado_global' });
     });
     it('interruptor de la escuela apagado: cierra (y una escuela sin fila de ajustes también)', async () => {
         const { tokens } = await conectar(U_ADMIN_A, A);
         h.bd.tablas.school_settings.find((s: any) => s.school_id === A).mcp_enabled = false;
-        expect(await resolverAlcance(tokens.access_token, RECURSO)).toEqual({ ok: false, motivo: 'interruptor_escuela' });
+        expect(await resolverAlcance(tokens.access_token, RECURSO)).toMatchObject({ ok: false, motivo: 'interruptor_escuela' });
         h.bd.tablas.school_settings = [];
-        expect(await resolverAlcance(tokens.access_token, RECURSO)).toEqual({ ok: false, motivo: 'interruptor_escuela' });
+        expect(await resolverAlcance(tokens.access_token, RECURSO)).toMatchObject({ ok: false, motivo: 'interruptor_escuela' });
     });
     it('si la persona deja de ser admin de la escuela, el grant deja de servir', async () => {
         const { tokens } = await conectar(U_ADMIN_A, A);
         h.bd.tablas.school_members.find((m: any) => m.profile_id === U_ADMIN_A).status = 'inactive';
-        expect(await resolverAlcance(tokens.access_token, RECURSO)).toEqual({ ok: false, motivo: 'sin_rol_admin' });
+        expect(await resolverAlcance(tokens.access_token, RECURSO)).toMatchObject({ ok: false, motivo: 'sin_rol_admin' });
     });
     it('un coach no usa el conector aunque tenga un grant', async () => {
         const { tokens } = await conectar(U_COACH_A, A);
-        expect(await resolverAlcance(tokens.access_token, RECURSO)).toEqual({ ok: false, motivo: 'sin_rol_admin' });
+        expect(await resolverAlcance(tokens.access_token, RECURSO)).toMatchObject({ ok: false, motivo: 'sin_rol_admin' });
     });
     it('el super admin de plataforma no usa el conector', async () => {
         const { tokens } = await conectar(U_SUPER, A);
-        expect(await resolverAlcance(tokens.access_token, RECURSO)).toEqual({ ok: false, motivo: 'super_admin' });
+        expect(await resolverAlcance(tokens.access_token, RECURSO)).toMatchObject({ ok: false, motivo: 'super_admin' });
     });
     it('ser admin de la escuela A no da acceso a la B: el grant ata la escuela', async () => {
         // La persona es admin de A; el grant se fija a B a mano (el consentimiento lo impide, esto prueba la última capa).
         h.bd.tablas.school_settings.find((s: any) => s.school_id === B).mcp_enabled = true;
         const { tokens } = await conectar(U_ADMIN_A, B);
-        expect(await resolverAlcance(tokens.access_token, RECURSO)).toEqual({ ok: false, motivo: 'sin_rol_admin' });
+        expect(await resolverAlcance(tokens.access_token, RECURSO)).toMatchObject({ ok: false, motivo: 'sin_rol_admin' });
     });
 });

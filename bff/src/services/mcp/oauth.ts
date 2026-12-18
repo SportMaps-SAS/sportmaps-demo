@@ -12,8 +12,14 @@
 
 import crypto from 'node:crypto';
 import { supabase } from '../../config/supabase';
+import { sanitizeFreeText } from '../../utils/sanitize';
 
-/** Versión del catálogo de herramientas que la persona ve al consentir (D10). Si cambia → consentir de nuevo. */
+/**
+ * Versión del catálogo de herramientas que la persona ve al consentir (D10). Una conexión con otra versión
+ * deja de servir (401 en /mcp, invalid_grant al renovar) hasta que la persona vuelve a consentir.
+ * REGLA: solo sube cuando cambia lo que el asistente puede VER o HACER (tool nueva, dato nuevo en una
+ * respuesta). Corregir errores o reducir exposición NO la sube: subirla desconecta a todas las escuelas.
+ */
 export const TOOLS_VERSION = '2026-12-17.1';
 export const SCOPE = 'school:read';
 
@@ -26,6 +32,8 @@ export type ErrorOAuth =
     | 'unsupported_grant_type' | 'invalid_redirect_uri' | 'server_error';
 
 export class OAuthError extends Error {
+    /** Si el error vino de reusar un código o refresh ya gastado, la conexión que se revocó (para auditarlo). */
+    public reuso?: { grantId: string; schoolId: string; profileId: string; clientId: string };
     constructor(public readonly code: ErrorOAuth, message: string, public readonly status = 400) {
         super(message);
         this.name = 'OAuthError';
@@ -58,37 +66,61 @@ export function redirectUriValida(uri: unknown): uri is string {
     return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]');
 }
 
-/** Audiencia (RFC 8707): la URL pública del MCP. Configurable; por defecto la del BFF. */
-export function urlDelMcp(req?: { protocol?: string; headers?: Record<string, any>; get?: (h: string) => string | undefined }): string {
+/**
+ * URL pública del MCP, tomada SOLO de MCP_PUBLIC_URL (https, o http de loopback para pruebas). null = no está
+ * o no sirve, y entonces el conector no enciende (ver mcpApagadoGlobal). Nunca se deduce de la cabecera Host:
+ * la manda quien hace la petición, y de ahí salían la audiencia de los tokens y los metadatos de OAuth.
+ */
+export function urlPublicaDelMcp(): string | null {
     const fija = process.env.MCP_PUBLIC_URL?.trim();
-    if (fija) return fija.replace(/\/+$/, '');
-    const host = req?.get?.('host') ?? req?.headers?.host;
-    return `https://${host ?? 'localhost'}/mcp`;
+    if (!fija) return null;
+    let u: URL;
+    try { u = new URL(fija); } catch { return null; }
+    if (u.username || u.password || u.hash || u.search) return null;
+    const loopback = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
+    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && loopback)) return null;
+    return fija.replace(/\/+$/, '');
 }
 
+/** Audiencia (RFC 8707). Sin URL pública válida el conector está apagado; el valor de relleno no se llega a usar. */
+export function urlDelMcp(): string {
+    return urlPublicaDelMcp() ?? 'https://mcp.invalid/mcp';
+}
+
+/** Forma de los tokens que emitimos (32 bytes en base64url). Lo que no la tenga se rechaza sin consultar la base. */
+export const tieneFormaDeToken = (t: unknown): t is string => typeof t === 'string' && /^[A-Za-z0-9_-]{43}$/.test(t);
+
 /**
- * Anfitriones de retorno conocidos (los conectores oficiales). El registro dinámico es abierto: cualquiera
- * puede registrar un cliente llamado «Claude» con SU URL de retorno (phishing de consentimiento). Por eso la
- * pantalla muestra el sitio de destino y, si no es uno de estos, exige que la persona lo reconozca.
- * Ampliable con MCP_VERIFIED_REDIRECT_HOSTS (CSV).
+ * URLs de retorno de los conectores oficiales, EXACTAS. El registro dinámico es abierto: cualquiera puede
+ * registrar un cliente llamado «Claude» con SU URL de retorno (phishing de consentimiento). Por eso la pantalla
+ * muestra el sitio de destino y, si la URL no es una de estas, exige que la persona lo reconozca.
+ * No basta el anfitrión: otra ruta, otro puerto o un subdominio del mismo sitio NO es el conector oficial.
+ * Ampliable con MCP_VERIFIED_REDIRECT_URIS (CSV de URLs https completas), tras confirmar cada una en la
+ * documentación oficial del asistente.
  */
-export function anfitrionesVerificados(): string[] {
-    const extra = (process.env.MCP_VERIFIED_REDIRECT_HOSTS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-    return ['claude.ai', 'claude.com', 'chatgpt.com', 'chat.openai.com', ...extra];
+const RETORNOS_OFICIALES = ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback'];
+
+const normalizar = (uri: string): string | null => {
+    try {
+        const u = new URL(uri);
+        if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return null;
+        return `${u.origin}${u.pathname}`;
+    } catch { return null; }
+};
+
+export function retornosVerificados(): string[] {
+    const extra = (process.env.MCP_VERIFIED_REDIRECT_URIS ?? '').split(',').map((x) => normalizar(x.trim())).filter((x): x is string => !!x);
+    return [...RETORNOS_OFICIALES, ...extra];
 }
 
 export function anfitrionDe(uri: string): string | null {
     try { return new URL(uri).hostname.toLowerCase(); } catch { return null; }
 }
 
-/** Verificado = https y el anfitrión es uno conocido (o subdominio de uno). Loopback NO cuenta. */
+/** Verificado = la URL completa (origen y ruta, sin parámetros) es la de un conector oficial. Loopback NO cuenta. */
 export function redirectVerificada(uri: string): boolean {
-    try {
-        const u = new URL(uri);
-        if (u.protocol !== 'https:') return false;
-        const h = u.hostname.toLowerCase();
-        return anfitrionesVerificados().some((v) => h === v || h.endsWith(`.${v}`));
-    } catch { return false; }
+    const n = normalizar(uri);
+    return !!n && retornosVerificados().includes(n);
 }
 
 /** Misma URL aunque venga con/sin barra final. */
@@ -105,7 +137,9 @@ export async function registrarCliente(entrada: { client_name?: unknown; redirec
     if (!uris.length || uris.length > 10 || !uris.every(redirectUriValida)) {
         throw new OAuthError('invalid_redirect_uri', 'redirect_uris debe traer de 1 a 10 URLs https (o http de loopback), sin fragmento.');
     }
-    const nombre = String(entrada.client_name ?? '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 120) || 'Cliente MCP';
+    // El nombre se le muestra a la persona al consentir: sin marcas de dirección de texto ni invisibles, y cortado
+    // por puntos de código (no parte un emoji).
+    const nombre = sanitizeFreeText(typeof entrada.client_name === 'string' ? entrada.client_name.replace(/[<>]/g, '') : '', { max: 120 }) || 'Cliente MCP';
     const fila = { client_id: tokenAleatorio(24), client_name: nombre, redirect_uris: [...new Set(uris as string[])] };
     const { error } = await supabase.from('mcp_clients').insert(fila);
     if (error) throw new OAuthError('server_error', 'No se pudo registrar el cliente.', 500);
@@ -129,8 +163,12 @@ const COLS_GRANT = 'id, profile_id, school_id, client_id, scope, tools_version, 
 
 /** Un grant vigente por (persona, escuela, cliente): consentir otra vez lo reutiliza y actualiza la versión. */
 export async function crearOReutilizarGrant(e: { profileId: string; schoolId: string; clientId: string }): Promise<Grant> {
-    const { data: previo } = await supabase.from('mcp_grants').select(COLS_GRANT)
-        .eq('profile_id', e.profileId).eq('school_id', e.schoolId).eq('client_id', e.clientId).is('revoked_at', null).maybeSingle();
+    // Sin maybeSingle: si alguna vez hay dos vigentes (carrera entre dos consentimientos), maybeSingle fallaba y
+    // se creaba una tercera. Se toma la más antigua; el índice único que lo impide va en la migración de endurecimiento.
+    const { data: previos } = await supabase.from('mcp_grants').select(COLS_GRANT)
+        .eq('profile_id', e.profileId).eq('school_id', e.schoolId).eq('client_id', e.clientId).is('revoked_at', null)
+        .order('created_at', { ascending: true }).limit(1);
+    const previo = ((previos as Grant[] | null) ?? [])[0] ?? null;
     if (previo) {
         await supabase.from('mcp_grants').update({ tools_version: TOOLS_VERSION }).eq('id', (previo as any).id);
         return { ...(previo as Grant), tools_version: TOOLS_VERSION };
@@ -213,18 +251,34 @@ async function consumir(hash: string, kind: 'code' | 'refresh') {
 }
 
 /** Si el token ya estaba usado, alguien lo está reusando: se revoca el grant entero. */
-async function detectarReuso(hash: string, kind: 'code' | 'refresh'): Promise<void> {
+async function detectarReuso(hash: string, kind: 'code' | 'refresh'): Promise<OAuthError['reuso']> {
     const { data } = await supabase.from('mcp_tokens').select('grant_id, used_at').eq('token_hash', hash).eq('kind', kind).maybeSingle();
     const t = data as { grant_id: string; used_at: string | null } | null;
-    if (t?.used_at) {
-        const { data: g } = await supabase.from('mcp_grants').select('school_id').eq('id', t.grant_id).maybeSingle();
-        if ((g as any)?.school_id) await revocarGrant(t.grant_id, (g as any).school_id, null);
-    }
+    if (!t?.used_at) return undefined;
+    const { data: fila } = await supabase.from('mcp_grants').select('school_id, profile_id, client_id').eq('id', t.grant_id).maybeSingle();
+    const g = fila as { school_id: string; profile_id: string; client_id: string } | null;
+    if (!g?.school_id) return undefined;
+    const revocado = await revocarGrant(t.grant_id, g.school_id, null);
+    return revocado ? { grantId: t.grant_id, schoolId: g.school_id, profileId: g.profile_id, clientId: g.client_id } : undefined;
+}
+
+/** invalid_grant por token gastado; si eso revocó una conexión, el error lo lleva para que la ruta lo audite. */
+async function errorPorGastado(hash: string, kind: 'code' | 'refresh', mensaje: string): Promise<OAuthError> {
+    const err = new OAuthError('invalid_grant', mensaje);
+    err.reuso = await detectarReuso(hash, kind);
+    return err;
 }
 
 export async function canjearCodigo(e: {
     code: unknown; clientId: unknown; redirectUri: unknown; codeVerifier: unknown; resource: unknown; resourceEsperado: string;
 }): Promise<ParDeTokens> {
+    return (await canjearCodigoConGrant(e)).tokens;
+}
+
+/** Igual que canjearCodigo, pero dice además a qué conexión se le emitieron los tokens (para auditarlo). */
+export async function canjearCodigoConGrant(e: {
+    code: unknown; clientId: unknown; redirectUri: unknown; codeVerifier: unknown; resource: unknown; resourceEsperado: string;
+}): Promise<{ tokens: ParDeTokens; grant: Grant }> {
     if (typeof e.code !== 'string' || typeof e.codeVerifier !== 'string' || typeof e.redirectUri !== 'string') {
         throw new OAuthError('invalid_request', 'Faltan code, code_verifier o redirect_uri.');
     }
@@ -232,19 +286,42 @@ export async function canjearCodigo(e: {
     if (!cliente) throw new OAuthError('invalid_client', 'Cliente desconocido.', 401);
 
     const hash = sha256Hex(e.code);
-    const fila = await consumir(hash, 'code');
-    if (!fila) {
-        await detectarReuso(hash, 'code');
-        throw new OAuthError('invalid_grant', 'Código inválido, vencido o ya usado.');
+    // Primero se valida TODO sin gastar el código: un verificador errado o un reintento con otro dato no lo quema.
+    const { data: vista } = await supabase.from('mcp_tokens').select('grant_id, code_challenge, redirect_uri, used_at')
+        .eq('token_hash', hash).eq('kind', 'code').gt('expires_at', new Date().toISOString()).maybeSingle();
+    const previa = vista as { grant_id: string; code_challenge: string | null; redirect_uri: string | null; used_at: string | null } | null;
+    if (!previa || previa.used_at) {
+        throw await errorPorGastado(hash, 'code', 'Código inválido, vencido o ya usado.');
     }
-    const grant = await grantVigente(fila.grant_id);
+    const grant = await grantVigente(previa.grant_id);
     if (!grant || grant.client_id !== cliente.client_id) throw new OAuthError('invalid_grant', 'Código inválido.');
-    if (fila.redirect_uri !== e.redirectUri) throw new OAuthError('invalid_grant', 'redirect_uri no coincide con la de la autorización.');
-    if (!pkceValido(e.codeVerifier, String(fila.code_challenge))) throw new OAuthError('invalid_grant', 'PKCE inválido.');
+    if (previa.redirect_uri !== e.redirectUri) throw new OAuthError('invalid_grant', 'redirect_uri no coincide con la de la autorización.');
+    if (!pkceValido(e.codeVerifier, String(previa.code_challenge))) throw new OAuthError('invalid_grant', 'PKCE inválido.');
     if (e.resource !== undefined && e.resource !== null && e.resource !== '' && !mismaUrl(String(e.resource), e.resourceEsperado)) {
         throw new OAuthError('invalid_target', 'resource no es este servidor MCP.');
     }
-    return emitirPar(grant.id, e.resourceEsperado);
+    // El consumo atómico sigue siendo la compuerta de un solo uso: de dos canjes a la vez, gana uno.
+    const fila = await consumir(hash, 'code');
+    if (!fila) {
+        throw await errorPorGastado(hash, 'code', 'Código inválido, vencido o ya usado.');
+    }
+    return { tokens: await emitirPar(grant.id, e.resourceEsperado), grant };
+}
+
+/** Segundos en que un refresh ya usado se acepta otra vez (MCP_REFRESH_GRACE_S; 0 la apaga). */
+export const graciaRefreshS = () => {
+    const n = Number(process.env.MCP_REFRESH_GRACE_S);
+    return Number.isFinite(n) && n >= 0 && process.env.MCP_REFRESH_GRACE_S !== undefined && process.env.MCP_REFRESH_GRACE_S !== '' ? Math.min(n, 300) : 30;
+};
+
+async function usadoHaceNada(hash: string): Promise<{ grant_id: string } | null> {
+    const gracia = graciaRefreshS();
+    if (!gracia) return null;
+    const { data } = await supabase.from('mcp_tokens').select('grant_id, used_at')
+        .eq('token_hash', hash).eq('kind', 'refresh').gt('expires_at', new Date().toISOString()).maybeSingle();
+    const t = data as { grant_id: string; used_at: string | null } | null;
+    if (!t?.used_at) return null;
+    return Date.now() - Date.parse(t.used_at) <= gracia * 1000 ? { grant_id: t.grant_id } : null;
 }
 
 export async function refrescar(e: { refreshToken: unknown; clientId: unknown; resourceEsperado: string }): Promise<ParDeTokens> {
@@ -252,13 +329,19 @@ export async function refrescar(e: { refreshToken: unknown; clientId: unknown; r
     const cliente = await obtenerCliente(e.clientId);
     if (!cliente) throw new OAuthError('invalid_client', 'Cliente desconocido.', 401);
     const hash = sha256Hex(e.refreshToken);
-    const fila = await consumir(hash, 'refresh');
+    let fila = await consumir(hash, 'refresh');
     if (!fila) {
-        await detectarReuso(hash, 'refresh');
-        throw new OAuthError('invalid_grant', 'refresh_token inválido, vencido o ya usado.');
+        // Reintento legítimo (la respuesta se perdió o llegaron dos peticiones a la vez): dentro de la ventana
+        // de gracia se emite otro par y no se revoca nada. Pasada la ventana, reusar revoca la conexión.
+        fila = await usadoHaceNada(hash);
+        if (!fila) {
+            throw await errorPorGastado(hash, 'refresh', 'refresh_token inválido, vencido o ya usado.');
+        }
     }
     const grant = await grantVigente(fila.grant_id);
     if (!grant || grant.client_id !== cliente.client_id) throw new OAuthError('invalid_grant', 'refresh_token inválido.');
+    // D10: el catálogo cambió desde que la persona consintió → tiene que volver a autorizar.
+    if (grant.tools_version !== TOOLS_VERSION) throw new OAuthError('invalid_grant', 'La lista de herramientas cambió. Vuelve a autorizar la conexión.');
     return emitirPar(grant.id, e.resourceEsperado);
 }
 
@@ -279,7 +362,7 @@ export async function revocarToken(token: unknown): Promise<void> {
 const ultimoToque = new Map<string, number>();
 
 export async function autenticarAcceso(token: string, resourceEsperado: string): Promise<Grant | null> {
-    if (!token || token.length > 200) return null;
+    if (!tieneFormaDeToken(token)) return null;
     const { data } = await supabase.from('mcp_tokens').select('grant_id, resource, expires_at')
         .eq('token_hash', sha256Hex(token)).eq('kind', 'access').gt('expires_at', new Date().toISOString()).maybeSingle();
     const t = data as { grant_id: string; resource: string | null } | null;

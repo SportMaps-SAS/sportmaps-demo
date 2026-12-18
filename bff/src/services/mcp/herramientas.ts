@@ -22,6 +22,7 @@ import { TOOLS_VERSION } from './oauth';
 import { recaudoDeEscuela, planesDeEscuela } from '../mapi-agente/herramientas/analitica';
 import { RechazoHerramienta } from '../mapi-agente/tipos';
 import type { AlcanceMcp } from './alcance-mcp';
+import { claveDeCache, conCache } from './cache';
 
 /** Rechazo que se le explica al asistente tal cual (no es un fallo del servidor). */
 export class RechazoMcp extends Error {
@@ -43,6 +44,24 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UMBRAL_CELDA_PEQUENA = 5; // D5
 const TOPE_FILAS = 60;
 const TOPE_REGISTROS_ASISTENCIA = 40_000;
+const TOPE_INSCRIPCIONES = 20_000;
+
+/** El informe de cartera se arma una vez por escuela y lo comparten «cartera_resumen» y «pagos_por_validar». */
+const informeDeCartera = async (a: AlcanceMcp) =>
+    (await conCache(claveDeCache(a.schoolId, '__informe_cartera', {}, a.hoy), () => armarInformeCartera(a.schoolId))).valor;
+
+/**
+ * Inscritos activos por grupo. Paginado: PostgREST entrega 1.000 filas por consulta aunque se pida más, y con
+ * el conteo cortado un grupo grande parecía de «menos de 5» y perdía sus cifras.
+ */
+async function inscritosPorGrupo(a: AlcanceMcp): Promise<Map<string, number>> {
+    const { filas, truncado } = await todas<{ team_id: string | null }>((d) =>
+        supabase.from('enrollments').select('team_id').eq('school_id', a.schoolId).eq('status', 'active').order('id').range(d, d + 999), TOPE_INSCRIPCIONES);
+    if (truncado) throw new Error('enrollments: más inscripciones activas que el tope del conector');
+    const m = new Map<string, number>();
+    for (const e of filas) if (e.team_id) m.set(String(e.team_id), (m.get(String(e.team_id)) ?? 0) + 1);
+    return m;
+}
 
 export const esFecha = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && new Date(`${s}T00:00:00Z`).toISOString().startsWith(s);
 const dias = (desde: string, hasta: string) => Math.round((Date.parse(`${hasta}T00:00:00Z`) - Date.parse(`${desde}T00:00:00Z`)) / 86_400_000);
@@ -80,7 +99,7 @@ const infoConector: HerramientaMcp<Record<string, never>> = {
             escuela: { nombre: wrapUntrustedForLlm('escuela', (data as any)?.name ?? 'Escuela', 80) },
             fecha_hoy: a.hoy,
             version_herramientas: TOOLS_VERSION,
-            herramientas: HERRAMIENTAS_NOMBRES(),
+            herramientas: herramientasActivas().map((h) => h.nombre),
             alcance: 'Solo lectura, solo datos agregados de ESTA escuela. Sin nombres de deportistas, contactos, documentos ni datos de salud.',
         };
     },
@@ -161,12 +180,18 @@ const carteraResumen: HerramientaMcp<{ mes?: string }> = {
     },
     zod: z.object({ mes: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Mes inválido: AAAA-MM.').optional() }).strict(),
     async ejecutar(a, { mes }) {
-        const inf = await armarInformeCartera(a.schoolId);
+        const inf = await informeDeCartera(a);
         const m = inf.morosos;
         const porMes = mes ? m.porMes.filter((x) => x.mes === mes) : m.porMes;
+        const delMes = porMes.reduce((s, x) => ({ cobros: s.cobros + x.cobros, total: s.total + x.total }), { cobros: 0, total: 0 });
         // Sin lista de familias ni conteo de deportistas: combinado con el filtro por mes puede señalar un caso.
         return {
             corte: inf.hoy,
+            // Con «mes», lo único filtrado es por_mes: se dice el total de ese mes y que el resto es de toda la cartera.
+            ...(mes ? {
+                mes_consultado: { mes, etiqueta: etiquetaMes(mes), cobros: delMes.cobros, total: Math.round(delMes.total), total_texto: fmtCop(delMes.total) },
+                nota_mes: 'Solo «mes_consultado» y «por_mes» son de ese mes. «vencido», «por_antiguedad», «por_vencer» y «comprobantes_en_revision» son de toda la cartera.',
+            } : {}),
             vencido: { total: Math.round(m.total), total_texto: fmtCop(m.total), familias: m.familias, cobros: m.cobros, mensualidades: Math.round(m.mensualidades), otros_conceptos: Math.round(m.otros) },
             por_mes: porMes.map((x) => ({ mes: x.mes, etiqueta: etiquetaMes(x.mes), cobros: x.cobros, total: Math.round(x.total), total_texto: fmtCop(x.total) })),
             por_antiguedad: m.porAntiguedad.map((x) => ({ tramo: x.tramo, cobros: x.cobros, total: Math.round(x.total), total_texto: fmtCop(x.total) })),
@@ -186,7 +211,7 @@ const pagosPorValidar: HerramientaMcp<Record<string, never>> = {
     inputSchema: esquemaVacio,
     zod: vacio as any,
     async ejecutar(a) {
-        const inf = await armarInformeCartera(a.schoolId);
+        const inf = await informeDeCartera(a);
         const hoy = Date.parse(`${inf.hoy}T00:00:00Z`);
         const tramos = { '0 a 2 dias': { cobros: 0, total: 0 }, '3 a 7 dias': { cobros: 0, total: 0 }, 'mas de 7 dias': { cobros: 0, total: 0 } };
         for (const f of inf.pendientes.enRevision) {
@@ -213,15 +238,13 @@ const listarGrupos: HerramientaMcp<Record<string, never>> = {
     inputSchema: esquemaVacio,
     zod: vacio as any,
     async ejecutar(a) {
-        const [{ data: equipos, error }, { data: insc, error: errInsc }] = await Promise.all([
+        const [{ data: equipos, error }, inscritos] = await Promise.all([
             supabase.from('teams').select('id, name, sport, age_group, max_students, status').eq('school_id', a.schoolId).eq('status', 'active').limit(300),
-            supabase.from('enrollments').select('team_id').eq('school_id', a.schoolId).eq('status', 'active').limit(10_000),
+            inscritosPorGrupo(a),
         ]);
         if (error) throw new Error(`teams: ${error.message}`);
-        if (errInsc) throw new Error(`enrollments: ${errInsc.message}`);
-        const inscritos = new Map<string, number>();
-        for (const e of (insc as any[]) ?? []) inscritos.set(e.team_id, (inscritos.get(e.team_id) ?? 0) + 1);
-        const grupos = ((equipos as any[]) ?? [])
+        const todos = (equipos as any[]) ?? [];
+        const grupos = todos
             .map((t) => ({
                 id: String(t.id),
                 nombre: wrapUntrustedForLlm('grupo', t.name ?? 'Grupo', 60),
@@ -231,7 +254,11 @@ const listarGrupos: HerramientaMcp<Record<string, never>> = {
                 inscritos_activos: inscritos.get(String(t.id)) ?? 0,
             }))
             .slice(0, TOPE_FILAS);
-        return { total: grupos.length, grupos };
+        // `total` es el real; si se recortó la lista, se dice.
+        return {
+            total: todos.length, grupos,
+            ...(todos.length > grupos.length ? { truncado: true, nota: `Se muestran ${grupos.length} de ${todos.length} grupos.` } : {}),
+        };
     },
 };
 
@@ -261,13 +288,11 @@ const asistenciaPorGrupo: HerramientaMcp<{ desde: string; hasta: string; grupo_i
             const { data } = await supabase.from('teams').select('id').eq('school_id', a.schoolId).eq('id', grupo_id.toLowerCase()).maybeSingle();
             if (!data) throw new RechazoMcp('No encontré ese grupo en esta escuela.');
         }
-        const [{ data: equipos }, { data: insc }] = await Promise.all([
+        const [{ data: equipos }, inscritos] = await Promise.all([
             supabase.from('teams').select('id, name').eq('school_id', a.schoolId).limit(300),
-            supabase.from('enrollments').select('team_id').eq('school_id', a.schoolId).eq('status', 'active').limit(10_000),
+            inscritosPorGrupo(a),
         ]);
         const nombre = new Map<string, string>(((equipos as any[]) ?? []).map((t) => [String(t.id), String(t.name ?? 'Grupo')]));
-        const inscritos = new Map<string, number>();
-        for (const e of (insc as any[]) ?? []) inscritos.set(e.team_id, (inscritos.get(e.team_id) ?? 0) + 1);
 
         const { filas, truncado } = await todas<{ team_id: string | null; status: string }>((d) => {
             let q = supabase.from('attendance_records').select('team_id, status')
@@ -285,18 +310,24 @@ const asistenciaPorGrupo: HerramientaMcp<{ desde: string; hasta: string; grupo_i
             else if (r.status === 'absent') c.absent++; else if (r.status === 'excused') c.excused++;
             por.set(k, c);
         }
-        const grupos = [...por.entries()].map(([id, c]) => {
+        const todos = [...por.entries()].map(([id, c]) => {
             const marcas = c.present + c.late + c.absent + c.excused;
             const tasa = pct(c.present + c.late, marcas);
             const base = { grupo_id: id === 'sin_grupo' ? null : id, nombre: id === 'sin_grupo' ? 'Sin grupo' : wrapUntrustedForLlm('grupo', nombre.get(id) ?? 'Grupo', 60) };
+            // «Sin grupo» no tiene inscritos contra los que medir el umbral: nunca lleva conteos.
+            if (id === 'sin_grupo') {
+                return { ...base, tasa_asistencia_pct: tasa == null ? null : redondearADecena(tasa), nota: 'Marcas sin grupo asignado: cifra aproximada, sin conteos.' };
+            }
             // Celda pequeña: un conteo de 1 o 2 identifica a una persona. Solo % a decenas.
-            if (id !== 'sin_grupo' && (inscritos.get(id) ?? 0) < UMBRAL_CELDA_PEQUENA) {
+            if ((inscritos.get(id) ?? 0) < UMBRAL_CELDA_PEQUENA) {
                 return { ...base, tasa_asistencia_pct: tasa == null ? null : redondearADecena(tasa), nota: 'Grupo de menos de 5 deportistas: cifra aproximada, sin conteos.' };
             }
             return { ...base, vino: c.present, tarde: c.late, falto: c.absent, excusa: c.excused, marcas, tasa_asistencia_pct: tasa };
-        }).sort((x, y) => String(x.nombre).localeCompare(String(y.nombre), 'es')).slice(0, TOPE_FILAS);
+        }).sort((x, y) => String(x.nombre).localeCompare(String(y.nombre), 'es'));
+        const grupos = todos.slice(0, TOPE_FILAS);
         return {
-            desde, hasta, grupos,
+            desde, hasta, total: todos.length, grupos,
+            ...(todos.length > grupos.length ? { truncado: true, nota: `Se muestran ${grupos.length} de ${todos.length} grupos. Pide un solo grupo con «grupo_id».` } : {}),
             como_se_cuenta: 'Porcentaje = vino + tarde sobre todas las marcas del rango (la excusa cuenta como no asistió), igual que el Histórico de asistencia.',
         };
     },
@@ -324,4 +355,13 @@ export const HERRAMIENTAS: HerramientaMcp[] = [
     infoConector, recaudo, resumenEscuela, carteraResumen, pagosPorValidar, listarGrupos, asistenciaPorGrupo, listarPlanes,
 ];
 export const HERRAMIENTAS_NOMBRES = () => HERRAMIENTAS.map((h) => h.nombre);
+
+/**
+ * Interruptor por herramienta: MCP_TOOLS_DISABLED=recaudo,cartera_resumen la saca de `tools/list` y de la
+ * pantalla de consentimiento sin desplegar código. «info_conector» no se puede apagar (confirma la escuela).
+ */
+export function herramientasApagadas(): Set<string> {
+    return new Set((process.env.MCP_TOOLS_DISABLED ?? '').split(',').map((s) => s.trim()).filter((s) => s && s !== 'info_conector'));
+}
+export const herramientasActivas = () => { const off = herramientasApagadas(); return HERRAMIENTAS.filter((h) => !off.has(h.nombre)); };
 export const herramientaPorNombre = (n: string) => HERRAMIENTAS.find((h) => h.nombre === n) ?? null;
