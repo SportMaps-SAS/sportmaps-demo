@@ -9,7 +9,8 @@
  * quedó el rastro, no hay datos).
  */
 
-import { HERRAMIENTAS, RechazoMcp, herramientaPorNombre } from './herramientas';
+import { RechazoMcp, herramientaPorNombre, herramientasActivas, herramientasApagadas } from './herramientas';
+import { claveDeCache, conCache } from './cache';
 import { auditarLlamada } from './auditoria';
 import type { AlcanceMcp } from './alcance-mcp';
 import { TOOLS_VERSION } from './oauth';
@@ -39,7 +40,7 @@ const INSTRUCCIONES = [
 ].join(' ');
 
 export function listarHerramientas() {
-    return HERRAMIENTAS.map((h) => ({
+    return herramientasActivas().map((h) => ({
         name: h.nombre,
         title: h.titulo,
         description: h.descripcion,
@@ -65,7 +66,9 @@ export async function procesarMensaje(msg: unknown, ctx: ContextoLlamada): Promi
 
     switch (metodo) {
         case 'initialize': {
-            const pedida = esObjeto(msg.params) ? String(msg.params.protocolVersion ?? '') : '';
+            const cruda = esObjeto(msg.params) ? msg.params.protocolVersion : undefined;
+            if (cruda !== undefined && typeof cruda !== 'string') return fallo(id, -32602, 'Parámetros inválidos: «protocolVersion» debe ser texto.');
+            const pedida = cruda ?? '';
             return ok(id, {
                 protocolVersion: VERSIONES_PROTOCOLO.includes(pedida) ? pedida : VERSIONES_PROTOCOLO[0],
                 capabilities: { tools: { listChanged: false } },
@@ -78,10 +81,36 @@ export async function procesarMensaje(msg: unknown, ctx: ContextoLlamada): Promi
         case 'tools/list':
             return ok(id, { tools: listarHerramientas() });
         case 'tools/call':
+            if (!esObjeto(msg.params) || typeof msg.params.name !== 'string') return fallo(id, -32602, 'Parámetros inválidos: «name» debe ser el nombre de una herramienta (texto).');
+            if (msg.params.arguments !== undefined && !esObjeto(msg.params.arguments)) return fallo(id, -32602, 'Parámetros inválidos: «arguments» debe ser un objeto.');
             return ok(id, await llamarHerramienta(msg.params, ctx));
         default:
             return fallo(id, -32601, `Método no soportado: ${metodo.slice(0, 60)}`);
     }
+}
+
+/** Tope de tiempo por herramienta (MCP_TOOL_TIMEOUT_MS, 10 s). Corta la RESPUESTA; la consulta que ya salió a la base sigue. */
+const topeMs = () => { const n = Number(process.env.MCP_TOOL_TIMEOUT_MS); return Number.isFinite(n) && n >= 50 ? Math.min(n, 60_000) : 10_000; };
+class TiempoAgotado extends Error {}
+function conTope<T>(p: Promise<T>, ms: number): Promise<T> {
+    let reloj: NodeJS.Timeout;
+    const tope = new Promise<never>((_ok, mal) => { reloj = setTimeout(() => mal(new TiempoAgotado()), ms); });
+    p.catch(() => undefined); // si pierde la carrera y luego falla, que no quede un rechazo sin atender
+    return Promise.race([p, tope]).finally(() => clearTimeout(reloj));
+}
+
+/** Error de parámetros en español y con el nombre del campo (zod los da en inglés salvo los mensajes propios). */
+function describirErrorDeParametros(issue: any, args: unknown): string {
+    if (!issue) return 'revisa los parámetros.';
+    const llave = Array.isArray(issue.path) && issue.path.length ? String(issue.path[0]) : null;
+    const campo = llave ? `«${llave.slice(0, 40)}»` : null;
+    if (llave && esObjeto(args) && args[llave] === undefined) return `falta ${campo}.`;
+    if (issue.code === 'unrecognized_keys') return `sobra ${(issue.keys ?? []).slice(0, 3).map((k: string) => `«${String(k).slice(0, 40)}»`).join(', ')}; esta herramienta no lo recibe.`;
+    if (issue.code === 'invalid_type') return campo ? `${campo} tiene un tipo que no es el esperado.` : 'los argumentos deben ser un objeto.';
+    if (issue.code === 'invalid_value' || issue.code === 'invalid_enum_value') return `${campo ?? 'un valor'} debe ser uno de: ${(issue.values ?? issue.options ?? []).join(', ')}.`;
+    // Mensajes propios (fecha, mes, grupo_id) ya vienen en español.
+    const propio = typeof issue.message === 'string' && /[áéíóúñ¿«]|inválid|usa /i.test(issue.message) ? issue.message : 'valor inválido.';
+    return campo ? `${campo}: ${propio}` : propio;
 }
 
 function resultadoTexto(texto: string, esError = false) {
@@ -91,31 +120,48 @@ function resultadoTexto(texto: string, esError = false) {
 async function llamarHerramienta(params: unknown, ctx: ContextoLlamada) {
     const nombre = esObjeto(params) ? String(params.name ?? '') : '';
     const herramienta = herramientaPorNombre(nombre);
-    if (!herramienta) return resultadoTexto(`No existe la herramienta «${nombre.slice(0, 60)}».`, true);
+    if (!herramienta) {
+        // Pedir una herramienta que no existe es señal de un cliente desactualizado o de alguien probando: queda rastro.
+        // El nombre pedido NO se guarda (es texto libre del cliente).
+        await auditarLlamada({ alcance: ctx.alcance, herramienta: 'herramienta_inexistente', args: {}, ok: false, motivo: 'no_existe', ip: ctx.ip, userAgent: ctx.userAgent, requestId: ctx.requestId });
+        return resultadoTexto(`No existe la herramienta «${nombre.slice(0, 60)}».`, true);
+    }
 
     const crudos = esObjeto(params) && params.arguments !== undefined ? params.arguments : {};
     const t0 = Date.now();
     const base = { alcance: ctx.alcance, herramienta: herramienta.nombre, args: crudos, ip: ctx.ip, userAgent: ctx.userAgent, requestId: ctx.requestId };
 
+    if (herramientasApagadas().has(herramienta.nombre)) {
+        await auditarLlamada({ ...base, ok: false, motivo: 'deshabilitada', ms: 0 });
+        return resultadoTexto(`La herramienta «${herramienta.nombre}» está deshabilitada por ahora.`, true);
+    }
+
     const validado = herramienta.zod.safeParse(crudos ?? {});
     if (!validado.success) {
-        const msg = validado.error.issues[0]?.message ?? 'Parámetros inválidos.';
         await auditarLlamada({ ...base, ok: false, motivo: 'parametros_invalidos', ms: Date.now() - t0 });
-        return resultadoTexto(`Parámetros inválidos: ${msg}`, true);
+        return resultadoTexto(`Parámetros inválidos: ${describirErrorDeParametros(validado.error.issues[0], crudos)}`, true);
     }
 
     let salida: unknown;
+    let desdeCache = false;
     try {
-        salida = await herramienta.ejecutar(ctx.alcance, validado.data);
+        // La caché va DESPUÉS de permisos, interruptores y cupos (los resolvió la ruta) y ANTES de la auditoría.
+        const r = await conTope(conCache(claveDeCache(ctx.alcance.schoolId, herramienta.nombre, validado.data, ctx.alcance.hoy), () => herramienta.ejecutar(ctx.alcance, validado.data)), topeMs());
+        salida = r.valor; desdeCache = r.desdeCache;
     } catch (err: any) {
+        if (err instanceof TiempoAgotado) {
+            ctx.log?.error({ herramienta: herramienta.nombre, schoolId: ctx.alcance.schoolId, requestId: ctx.requestId, ms: Date.now() - t0 }, 'mcp herramienta agotó el tiempo');
+            await auditarLlamada({ ...base, ok: false, motivo: 'timeout', ms: Date.now() - t0 });
+            return resultadoTexto('La consulta tardó demasiado y la corté. Intenta de nuevo o pide un rango más corto.', true);
+        }
         const rechazo = err instanceof RechazoMcp;
-        if (!rechazo) ctx.log?.error({ err: err?.message, herramienta: herramienta.nombre, schoolId: ctx.alcance.schoolId }, 'mcp herramienta falló');
+        if (!rechazo) ctx.log?.error({ err: err?.message, herramienta: herramienta.nombre, schoolId: ctx.alcance.schoolId, requestId: ctx.requestId }, 'mcp herramienta falló');
         await auditarLlamada({ ...base, ok: false, motivo: rechazo ? 'rechazo' : 'error', ms: Date.now() - t0 });
         return resultadoTexto(rechazo ? err.message : 'No pude consultar eso ahora. Intenta de nuevo en un momento.', true);
     }
 
     // D7: sin rastro no hay datos.
-    const auditado = await auditarLlamada({ ...base, ok: true, ms: Date.now() - t0 });
+    const auditado = await auditarLlamada({ ...base, ok: true, ms: Date.now() - t0, ...(desdeCache ? { motivo: 'cache' } : {}) });
     if (!auditado) return resultadoTexto('No pude registrar la consulta en la auditoría, así que no entrego datos. Intenta de nuevo.', true);
 
     let texto = JSON.stringify(salida);

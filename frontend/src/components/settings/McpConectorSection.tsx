@@ -17,7 +17,17 @@ import { mcpApi, type EstadoConector, type RegistroAuditoriaMcp } from '@/lib/mc
 const fechaHora = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' }) : 'Nunca';
 
-const etiquetaAccion = (a: string) => a.replace(/^mcp_admin:/, 'Administración: ').replace(/^mcp:/, '');
+/** Nombre legible de cada evento de la auditoría del conector. Lo que no esté aquí sale con su nombre técnico. */
+const ETIQUETAS: Record<string, string> = {
+  'mcp:denegado': 'Acceso rechazado',
+  'mcp:herramienta_inexistente': 'Pidió una herramienta que no existe',
+  'mcp_admin:consentir': 'Conexión autorizada',
+  'mcp_admin:revocar': 'Conexión revocada',
+  'mcp_admin:interruptor_escuela': 'Conector encendido o apagado',
+  'mcp_admin:token_emitido': 'El asistente se conectó',
+  'mcp_admin:reuso_detectado': 'Conexión revocada por seguridad (credencial reutilizada)',
+};
+const etiquetaAccion = (a: string) => ETIQUETAS[a] ?? a.replace(/^mcp_admin:/, 'Administración: ').replace(/^mcp:/, '');
 
 export function McpConectorSection() {
   const { schoolId } = useSchoolContext();

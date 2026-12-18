@@ -21,6 +21,7 @@ vi.mock('./reports', () => ({ ocupacionYCrecimiento: async () => ({ realTotalCap
 vi.mock('../services/informe-cartera.service', async (orig) => ({ ...(await orig<any>()), armarInformeCartera: async () => { throw new Error('no se usa'); } }));
 
 import { crearBdFalsa } from '../services/mcp/bd-falsa.test-helper';
+import { vaciarCacheMcp } from '../services/mcp/cache';
 import { mcpAdminRouter, mcpPublicRouter } from './mcp.routes';
 import { TOOLS_VERSION } from '../services/mcp/oauth';
 
@@ -53,6 +54,7 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>((ok) => servidor.close(() => ok())));
 
 beforeEach(() => {
+    vaciarCacheMcp();
     process.env.MCP_ENABLED = 'true';
     h.bd = crearBdFalsa({
         schools: [{ id: A, name: 'Escuela A' }, { id: B, name: 'Escuela B' }],
@@ -289,6 +291,8 @@ describe('flujo completo y uso del MCP', () => {
         });
         expect(r.status).toBe(200);
         expect((await rpc((await r.json()).access_token, 'ping')).status).toBe(200);
+        // Pasada la ventana de gracia, reusar el refresh viejo se rechaza.
+        for (const t of h.bd.tablas.mcp_tokens) if (t.used_at) t.used_at = new Date(Date.now() - 60_000).toISOString();
         const otra = await fetch(`${base}/oauth/token`, {
             method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: t.refresh_token, client_id: t.clientId }),

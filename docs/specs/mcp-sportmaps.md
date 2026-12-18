@@ -383,7 +383,7 @@ Se construyó M1 y la parte de M2 que no depende de decisiones legales, con las 
 
 Herramientas (8): `info_conector`, `recaudo`, `resumen_escuela`, `cartera_resumen`, `pagos_por_validar`, `listar_grupos`, `asistencia_por_grupo`, `listar_planes`.
 
-Añadido frente a la spec: **phishing de consentimiento por registro dinámico**. El registro es abierto, así que la pantalla muestra el sitio de destino y, si no es un anfitrión conocido (`claude.ai`, `claude.com`, `chatgpt.com`, `chat.openai.com`, o `MCP_VERIFIED_REDIRECT_HOSTS`), el servidor exige `reconoce_sitio: true` (409 `sitio_no_verificado`).
+Añadido frente a la spec: **phishing de consentimiento por registro dinámico**. El registro es abierto, así que la pantalla muestra el sitio de destino y, si la URL de retorno **completa** no es una de las conocidas (`https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`, o las de `MCP_VERIFIED_REDIRECT_URIS`; desde el cierre de auditoría ya no basta con el anfitrión), el servidor exige `reconoce_sitio: true` (409 `sitio_no_verificado`).
 
 Pruebas: `bff/src/services/mcp/{oauth,aislamiento}.test.ts` y `bff/src/routes/mcp.routes.test.ts` (81 casos: flujo OAuth, matriz escuela A × B, kill switches, falla cerrada de auditoría, minimización, revisión estática de que toda consulta lleva `.eq('school_id', a.schoolId)`).
 
@@ -399,7 +399,25 @@ Pruebas: `bff/src/services/mcp/{oauth,aislamiento}.test.ts` y `bff/src/routes/mc
 | Variable | Para qué | Por defecto |
 |---|---|---|
 | `MCP_ENABLED` | Interruptor global. Solo `true` lo enciende | ausente = apagado |
-| `MCP_PUBLIC_URL` | URL pública del endpoint (audiencia de los tokens), p. ej. `https://<bff>/mcp` | `https://<host de la request>/mcp` |
-| `MCP_RATE_LIMIT_PER_MIN` | Llamadas por minuto por token | 60 |
-| `MCP_VERIFIED_REDIRECT_HOSTS` | Anfitriones de retorno OAuth extra considerados conocidos (CSV) | claude.ai, claude.com, chatgpt.com, chat.openai.com |
+| `MCP_PUBLIC_URL` | URL pública del endpoint (audiencia de los tokens), p. ej. `https://<bff>/mcp`. **Obligatoria**: https (o http en loopback), sin usuario, query ni hash. Ya no se deduce de la cabecera `Host` | ausente o inválida = conector apagado (503) |
+| `MCP_RATE_LIMIT_PER_MIN` | Llamadas por minuto por **conexión** (no por token: renovar el token no reinicia el cupo) | 60 |
+| `MCP_SCHOOL_RATE_LIMIT_PER_MIN` | Llamadas por minuto sumando todas las conexiones de una escuela | 120 |
+| `MCP_IP_RATE_LIMIT_PER_MIN` | Peticiones por minuto por IP a `/mcp`, antes de mirar el token | 600 |
+| `MCP_VERIFIED_REDIRECT_URIS` | URLs de retorno OAuth extra consideradas conocidas (CSV, URL exacta). Reemplaza a `MCP_VERIFIED_REDIRECT_HOSTS`, que ya no se lee | las dos de Claude |
+| `MCP_REFRESH_GRACE_S` | Segundos en que repetir un refresh recién usado no cuenta como robo (reintento de red). `0` lo apaga | 30 |
+| `MCP_TOOL_TIMEOUT_MS` | Tope de tiempo por herramienta | 10000 |
+| `MCP_TOOLS_DISABLED` | Herramientas apagadas (CSV). `info_conector` no se puede apagar | vacío |
 | `MCP_RATE_LIMIT_SCALE` | Multiplica los topes por IP de `/oauth/*` (solo ensayo) | 1 |
+
+## 14. Cierre de auditoría, Fase 2 (2026-12-18, en `develop`, sin activar)
+
+Cambios de comportamiento frente a §13 (detalle y hallazgos en `docs/plan-cierre-auditoria-mcp-2026-12-17.md`):
+
+- **Auditoría (§8.1):** además de cada consulta, quedan registrados `mcp_admin:token_emitido` (canje del código), `mcp_admin:reuso_detectado` (refresh o código reutilizado: la conexión se revoca), `mcp:denegado` (rechazo con conexión identificada; una fila por conexión y motivo cada 10 min) y `mcp:herramienta_inexistente` (sin guardar el nombre pedido). La **renovación** de token no escribe en la auditoría: va al log del servidor con su id de petición. Motivos nuevos: `timeout`, `cache`, `deshabilitada`.
+- **Rate limit (§8.3):** por conexión y por escuela en memoria del proceso (con `Retry-After`), más un tope por IP previo al token. Con varias instancias del BFF el cupo efectivo se multiplica por instancia.
+- **Versión del catálogo (D10):** un token o un refresh de una conexión con `tools_version` distinta deja de servir (401 / `invalid_grant`); hay que volver a autorizar.
+- **Consentimiento:** el super admin de plataforma no puede consentir (403 `super_admin`); el interruptor de la escuela se enciende **después** de crear y auditar la conexión; la pantalla muestra siempre el aviso «aprueba solo si tú iniciaste la conexión» y con qué cuenta se aprueba.
+- **Herramientas:** caché de 60 s por conexión y argumentos; `listar_grupos` y `asistencia_por_grupo` paginan y devuelven `total` y `truncado`; `cartera_resumen` dice qué mes consultó.
+- **Canje:** cliente, redirect, PKCE y resource se validan **antes** de gastar el código.
+
+Pruebas: 117 casos del conector (`mcp.seguridad.test.ts` es nuevo).

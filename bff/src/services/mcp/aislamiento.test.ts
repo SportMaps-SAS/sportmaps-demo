@@ -19,6 +19,7 @@ vi.mock('../informe-cartera.service', async (orig) => ({
 }));
 
 import { crearBdFalsa } from './bd-falsa.test-helper';
+import { vaciarCacheMcp, tamanoCacheMcp, conCache } from './cache';
 import { HERRAMIENTAS, herramientaPorNombre, esFecha } from './herramientas';
 import { listarHerramientas, procesarMensaje, type ContextoLlamada } from './protocolo';
 import { resumenDeParametros } from './auditoria';
@@ -82,6 +83,7 @@ function cartera(escuela: string, marca: string) {
 }
 
 beforeEach(() => {
+    vaciarCacheMcp();
     h.bd = crearBdFalsa(datos());
     // La RPC real filtra por p_owner_id; con service_role su gate interno NO corre: lo que importa es qué id le pasa el código.
     h.bd.alResponderRpc((nombre: string, p: any) => {
@@ -263,11 +265,23 @@ describe('protocolo', () => {
         expect((await procesarMensaje([], ctx()) as any).error.code).toBe(-32600);
     });
 
-    it('herramienta inexistente: error legible, sin consultar la base', async () => {
+    it('herramienta inexistente: error legible, sin leer datos, y deja rastro sin guardar el nombre pedido (H-06)', async () => {
         const { texto, error } = await llamar('buscar_deportista', { nombre: 'x' });
         expect(error).toBe(true);
         expect(texto).toMatch(/No existe la herramienta/);
-        expect(h.bd.consultas).toHaveLength(0);
+        expect(h.bd.consultas.map((c: any) => `${c.op}:${c.tabla}`)).toEqual(['insert:security_audit_log']);
+        const fila = h.bd.tablas.security_audit_log.at(-1);
+        expect(fila.action).toBe('mcp:herramienta_inexistente');
+        expect(JSON.stringify(fila)).not.toContain('buscar_deportista');
+    });
+
+    it('H-06 · un fallo interno de una herramienta deja línea de log con el id de la petición', async () => {
+        const log = { error: vi.fn() };
+        h.ocupacion.mockRejectedValueOnce(new Error('se cayó la consulta'));
+        const r: any = await procesarMensaje({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'resumen_escuela', arguments: {} } }, { ...ctx(), log });
+        expect(r.result.isError).toBe(true);
+        expect(r.result.content[0].text).not.toContain('se cayó');
+        expect(log.error).toHaveBeenCalledWith(expect.objectContaining({ err: 'se cayó la consulta', herramienta: 'resumen_escuela', requestId: 'r1' }), expect.any(String));
     });
 
     it('rangos: recaudo máx 24 meses y asistencia máx 92 días; fechas imposibles se rechazan', async () => {
@@ -300,5 +314,153 @@ describe('revisión estática (spec §9.3): el filtro de escuela va EN CÓDIGO',
 
     it('el servidor no acepta herramientas que escriban: no hay insert/update/delete/upsert en herramientas.ts', () => {
         expect(/\.(insert|update|delete|upsert)\(/.test(fuente)).toBe(false);
+    });
+});
+
+describe('endurecimiento de la auditoría 2026-12-17 (H-03, H-07, H-11, H-14, H-15, H-17)', () => {
+    const lecturas = () => h.bd.consultas.filter((c: any) => c.op === 'select').length;
+    const auditorias = () => h.bd.tablas.security_audit_log.length;
+    const json = (t: string) => JSON.parse(t);
+
+    it('H-03 · la segunda llamada igual no consulta datos, pero sí deja su fila de auditoría', async () => {
+        const uno = await llamar('listar_grupos');
+        const leidas = lecturas();
+        const dos = await llamar('listar_grupos');
+        expect(dos.texto).toBe(uno.texto);
+        expect(lecturas()).toBe(leidas);
+        expect(auditorias()).toBe(2);
+        expect(h.bd.tablas.security_audit_log.at(-1).metadata).toMatchObject({ ok: true, motivo: 'cache' });
+        // Otros argumentos = otra entrada.
+        await llamar('asistencia_por_grupo', { desde: '2026-12-01', hasta: '2026-12-31' });
+        const tras = lecturas();
+        await llamar('asistencia_por_grupo', { desde: '2026-12-01', hasta: '2026-12-30' });
+        expect(lecturas()).toBeGreaterThan(tras);
+    });
+
+    it('H-03 · la caché de la escuela A nunca sirve a la B', async () => {
+        await llamar('listar_grupos');
+        const rB: any = await procesarMensaje({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'listar_grupos', arguments: {} } }, { ...ctx(), alcance: { ...alcanceA, schoolId: B } });
+        const textoB = String(rB.result.content[0].text);
+        expect(textoB).toContain(SECRETO);
+        expect(textoB).not.toContain('Sub-12 A');
+        const otraVezA = await llamar('listar_grupos');
+        expect(otraVezA.texto).not.toContain(SECRETO);
+    });
+
+    it('H-03 · el informe de cartera se arma una vez y lo comparten cartera_resumen y pagos_por_validar', async () => {
+        await llamar('cartera_resumen');
+        await llamar('pagos_por_validar');
+        await llamar('cartera_resumen', { mes: '2026-11' });
+        expect(h.cartera).toHaveBeenCalledTimes(1);
+    });
+
+    it('H-03 · un cálculo que falla no se queda guardado, y la caché no pasa de 500 entradas', async () => {
+        h.ocupacion.mockRejectedValueOnce(new Error('caída'));
+        expect((await llamar('resumen_escuela')).error).toBe(true);
+        expect((await llamar('resumen_escuela')).error).toBe(false);
+        for (let i = 0; i < 700; i++) await conCache(`k${i}`, async () => i);
+        expect(tamanoCacheMcp()).toBeLessThanOrEqual(500);
+    });
+
+    it('H-03 · una herramienta colgada responde al cumplirse el tope y queda auditada como timeout', async () => {
+        process.env.MCP_TOOL_TIMEOUT_MS = '80';
+        try {
+            h.ocupacion.mockImplementationOnce(() => new Promise(() => undefined));
+            const log = { error: vi.fn() };
+            const t0 = Date.now();
+            const r: any = await procesarMensaje({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'resumen_escuela', arguments: {} } }, { ...ctx(), log });
+            expect(Date.now() - t0).toBeLessThan(2000);
+            expect(r.result.isError).toBe(true);
+            expect(r.result.content[0].text).toMatch(/tardó demasiado/);
+            expect(h.bd.tablas.security_audit_log.at(-1).metadata).toMatchObject({ ok: false, motivo: 'timeout' });
+            expect(log.error).toHaveBeenCalled();
+        } finally { delete process.env.MCP_TOOL_TIMEOUT_MS; }
+    });
+
+    it('H-07 · 1.800 inscripciones en 12 grupos suman 1.800 y ningún grupo queda en 0 (PostgREST corta en 1.000)', async () => {
+        const ids = Array.from({ length: 12 }, (_, i) => `c0c0c0c0-0000-4000-8000-${String(i).padStart(12, '0')}`);
+        h.bd.tablas.teams = ids.map((id, i) => ({ id, school_id: A, name: `Grupo ${i}`, max_students: 200, status: 'active' }));
+        h.bd.tablas.enrollments = ids.flatMap((id, i) => Array.from({ length: 150 }, (_, j) => ({ id: `${String(i).padStart(2, '0')}-${String(j).padStart(4, '0')}`, team_id: id, school_id: A, status: 'active' })));
+        // La base falsa imita el tope de PostgREST: ninguna consulta entrega más de 1.000 filas.
+        const original = h.bd.supabase.from;
+        h.bd.supabase.from = (tabla: string) => {
+            const b = original(tabla);
+            const then = b.then;
+            b.then = (ok: any, mal: any) => then((r: any) => ok(Array.isArray(r.data) && r.data.length > 1000 ? { ...r, data: r.data.slice(0, 1000) } : r), mal);
+            return b;
+        };
+        const r = json((await llamar('listar_grupos')).texto);
+        expect(r.grupos).toHaveLength(12);
+        expect(r.grupos.reduce((s: number, g: any) => s + g.inscritos_activos, 0)).toBe(1800);
+        expect(r.grupos.every((g: any) => g.inscritos_activos === 150)).toBe(true);
+    });
+
+    it('H-11 · MCP_TOOLS_DISABLED saca la herramienta de la lista; llamarla responde «deshabilitada» y queda auditado', async () => {
+        process.env.MCP_TOOLS_DISABLED = 'recaudo, info_conector';
+        try {
+            const nombres = listarHerramientas().map((x) => x.name);
+            expect(nombres).not.toContain('recaudo');
+            expect(nombres).toContain('info_conector'); // esta no se puede apagar
+            const r = await llamar('recaudo', ARGS_VALIDOS.recaudo);
+            expect(r.error).toBe(true);
+            expect(r.texto).toMatch(/deshabilitada/);
+            expect(h.bd.rpcs).toHaveLength(0);
+            expect(h.bd.tablas.security_audit_log.at(-1)).toMatchObject({ action: 'mcp:recaudo' });
+            expect(h.bd.tablas.security_audit_log.at(-1).metadata).toMatchObject({ ok: false, motivo: 'deshabilitada' });
+            expect(json((await llamar('info_conector')).texto).herramientas).not.toContain('recaudo');
+        } finally { delete process.env.MCP_TOOLS_DISABLED; }
+    });
+
+    it('H-14 · «Sin grupo» sale solo con el porcentaje redondeado, nunca con conteos', async () => {
+        h.bd.tablas.attendance_records.push(
+            { team_id: null, school_id: A, status: 'present', attendance_date: '2026-12-10' },
+            { team_id: null, school_id: A, status: 'absent', attendance_date: '2026-12-10' },
+            { team_id: null, school_id: A, status: 'absent', attendance_date: '2026-12-10' },
+        );
+        const r = json((await llamar('asistencia_por_grupo', ARGS_VALIDOS.asistencia_por_grupo)).texto);
+        const sin = r.grupos.find((g: any) => g.grupo_id === null);
+        expect(sin).toBeTruthy();
+        expect(sin.tasa_asistencia_pct).toBe(30);
+        for (const k of ['vino', 'tarde', 'falto', 'excusa', 'marcas']) expect(sin).not.toHaveProperty(k);
+    });
+
+    it('H-15 · cuando se recorta a 60, se dice el total real y que está truncado', async () => {
+        h.bd.tablas.teams = Array.from({ length: 75 }, (_, i) => ({ id: `d0d0d0d0-0000-4000-8000-${String(i).padStart(12, '0')}`, school_id: A, name: `G${i}`, status: 'active' }));
+        const r = json((await llamar('listar_grupos')).texto);
+        expect(r).toMatchObject({ total: 75, truncado: true });
+        expect(r.grupos).toHaveLength(60);
+        vaciarCacheMcp();
+        h.bd.tablas.teams = h.bd.tablas.teams.slice(0, 3);
+        const chico = json((await llamar('listar_grupos')).texto);
+        expect(chico.total).toBe(3);
+        expect(chico).not.toHaveProperty('truncado');
+    });
+
+    it('H-15 · cartera con «mes» dice el total de ese mes y aclara que el resto es de toda la cartera', async () => {
+        const r = json((await llamar('cartera_resumen', { mes: '2026-11' })).texto);
+        expect(r.mes_consultado).toMatchObject({ mes: '2026-11', cobros: 1, total: 50000 });
+        expect(r.nota_mes).toMatch(/toda la cartera/);
+        const vacio = json((await llamar('cartera_resumen', { mes: '2026-01' })).texto);
+        expect(vacio.mes_consultado).toMatchObject({ cobros: 0, total: 0 });
+        expect(json((await llamar('cartera_resumen')).texto)).not.toHaveProperty('mes_consultado');
+    });
+
+    it('H-17 · errores de parámetros en español y con el nombre del campo', async () => {
+        expect((await llamar('recaudo', { desde: '2026-01-01', hasta: '2026-02-01' })).texto).toMatch(/falta «agrupar»/);
+        expect((await llamar('recaudo', { desde: '2026-01-01', hasta: '2026-02-01', agrupar: 'semana' })).texto).toMatch(/«agrupar» debe ser uno de: mes, concepto, metodo/);
+        expect((await llamar('recaudo', { desde: '01/01/2026', hasta: '2026-02-01', agrupar: 'mes' })).texto).toMatch(/«desde»: Fecha inválida/);
+        expect((await llamar('listar_grupos', { school_id: B })).texto).toMatch(/sobra «school_id»/);
+        expect((await llamar('recaudo', { desde: 5, hasta: '2026-02-01', agrupar: 'mes' })).texto).toMatch(/«desde» tiene un tipo/);
+        for (const t of [(await llamar('recaudo', { agrupar: 'x' })).texto]) expect(t).not.toMatch(/Invalid|expected|received/i);
+    });
+
+    it('H-17 · «name», «arguments» o «protocolVersion» que no son lo esperado: error de parámetros, sin excepción ni auditoría', async () => {
+        for (const params of [{ name: { a: 1 }, arguments: {} }, { name: ['x'] }, { arguments: {} }, { name: 'recaudo', arguments: 'x' }, { name: 'recaudo', arguments: [1] }, null]) {
+            const r: any = await procesarMensaje({ jsonrpc: '2.0', id: 7, method: 'tools/call', params }, ctx());
+            expect(r.error, JSON.stringify(params)).toMatchObject({ code: -32602 });
+        }
+        const ini: any = await procesarMensaje({ jsonrpc: '2.0', id: 8, method: 'initialize', params: { protocolVersion: { x: 1 } } }, ctx());
+        expect(ini.error).toMatchObject({ code: -32602 });
+        expect(auditorias()).toBe(0);
     });
 });

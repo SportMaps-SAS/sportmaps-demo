@@ -15,7 +15,7 @@
 
 import { supabase } from '../../config/supabase';
 import { fechaColombia } from '../avisos-correo.service';
-import { autenticarAcceso, urlDelMcp, type Grant } from './oauth';
+import { TOOLS_VERSION, autenticarAcceso, urlDelMcp, urlPublicaDelMcp, type Grant } from './oauth';
 
 const ROLES_ADMIN = new Set(['owner', 'admin', 'school_admin']);
 
@@ -33,11 +33,23 @@ export type MotivoRechazo =
 
 export type ResultadoAlcance =
     | { ok: true; alcance: AlcanceMcp; grant: Grant }
-    | { ok: false; motivo: MotivoRechazo };
+    /** `grant` viene cuando el token era válido y el rechazo es de la conexión (sirve para auditarlo). */
+    | { ok: false; motivo: MotivoRechazo; grant?: Grant };
 
-/** El conector solo se prende con MCP_ENABLED=true; cualquier otro valor (o ausente) lo apaga. */
+let avisoSinUrl = false;
+
+/**
+ * El conector solo se prende con MCP_ENABLED=true Y una MCP_PUBLIC_URL válida; cualquier otra cosa lo apaga.
+ * Sin la URL pública la audiencia de los tokens saldría de la cabecera Host, que la pone quien llama.
+ */
 export function mcpApagadoGlobal(): boolean {
-    return process.env.MCP_ENABLED !== 'true';
+    if (process.env.MCP_ENABLED !== 'true') return true;
+    if (urlPublicaDelMcp()) return false;
+    if (!avisoSinUrl) {
+        avisoSinUrl = true;
+        console.error('MCP_CONFIG: MCP_ENABLED=true pero MCP_PUBLIC_URL falta o no es válida (https, o http de loopback). El conector queda apagado.');
+    }
+    return true;
 }
 
 export async function resolverAlcance(token: string, resourceEsperado: string = urlDelMcp()): Promise<ResultadoAlcance> {
@@ -45,6 +57,8 @@ export async function resolverAlcance(token: string, resourceEsperado: string = 
 
     const grant = await autenticarAcceso(token, resourceEsperado);
     if (!grant) return { ok: false, motivo: 'token' };
+    // D10: la persona consintió otro catálogo. No sirve hasta que vuelva a autorizar (el panel lo muestra).
+    if (grant.tools_version !== TOOLS_VERSION) return { ok: false, motivo: 'version_herramientas', grant };
 
     const [{ data: ajustes, error: errAjustes }, { data: miembros }, { data: perfil }] = await Promise.all([
         supabase.from('school_settings').select('mcp_enabled').eq('school_id', grant.school_id).maybeSingle(),
@@ -52,10 +66,10 @@ export async function resolverAlcance(token: string, resourceEsperado: string = 
         supabase.from('profiles').select('role').eq('id', grant.profile_id).maybeSingle(),
     ]);
     // Sin la columna (migración sin aplicar) o sin fila: cerrado.
-    if (errAjustes || (ajustes as any)?.mcp_enabled !== true) return { ok: false, motivo: 'interruptor_escuela' };
-    if ((perfil as any)?.role === 'super_admin') return { ok: false, motivo: 'super_admin' };
+    if (errAjustes || (ajustes as any)?.mcp_enabled !== true) return { ok: false, motivo: 'interruptor_escuela', grant };
+    if ((perfil as any)?.role === 'super_admin') return { ok: false, motivo: 'super_admin', grant };
     const esAdmin = ((miembros as any[]) ?? []).some((m) => ROLES_ADMIN.has(String(m.role)));
-    if (!esAdmin) return { ok: false, motivo: 'sin_rol_admin' };
+    if (!esAdmin) return { ok: false, motivo: 'sin_rol_admin', grant };
 
     return {
         ok: true,
@@ -75,6 +89,12 @@ export async function esAdminDeEscuela(userId: string, schoolId: string): Promis
     const { data } = await supabase.from('school_members').select('role')
         .eq('profile_id', userId).eq('school_id', schoolId).eq('status', 'active');
     return ((data as any[]) ?? []).some((m) => ROLES_ADMIN.has(String(m.role)));
+}
+
+/** El super admin de plataforma no usa el conector: ni lo consume ni lo puede consentir. */
+export async function esSuperAdmin(userId: string): Promise<boolean> {
+    const { data } = await supabase.from('profiles').select('role').eq('id', userId).maybeSingle();
+    return (data as any)?.role === 'super_admin';
 }
 
 /** Escuelas que esta persona administra (para la pantalla de consentimiento). */

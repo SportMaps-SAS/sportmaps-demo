@@ -124,6 +124,14 @@ describe('OAuthConsentPage — a dónde sale la persona', () => {
     expect(asignar).not.toHaveBeenCalled();
   });
 
+  it('H-08 · el aviso «aprueba solo si tú la iniciaste» y la cuenta salen siempre, también con un conector verificado', async () => {
+    get.mockResolvedValue({ ...info(), cuenta: 'admin@escuela.example' });
+    pintar(RETORNO_CLAUDE);
+    expect(await screen.findByText(/Aprueba solo si tú acabas de iniciar esta conexión/)).toBeTruthy();
+    expect(screen.getByText(/WhatsApp o por correo, cancela/)).toBeTruthy();
+    expect(screen.getByText('admin@escuela.example')).toBeTruthy();
+  });
+
   it('aprobar manda el consentimiento al BFF y lleva al asistente con el código', async () => {
     get.mockResolvedValue(info());
     post.mockResolvedValue({ redirect_to: `${RETORNO_CLAUDE}?code=codigo-abc&state=estado-123` });

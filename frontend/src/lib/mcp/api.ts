@@ -8,6 +8,8 @@ import { redirectUriValida } from '@/lib/mcp/navegar';
 export interface HerramientaMcp { nombre: string; titulo: string; descripcion: string }
 
 export interface InfoConsentimiento {
+  /** Correo de la sesión con la que se aprueba (lo dice el BFF). */
+  cuenta?: string | null;
   cliente: { nombre: string; sitio_destino: string | null; verificado: boolean };
   escuelas: { id: string; name: string; conector_activo: boolean }[];
   herramientas: HerramientaMcp[];

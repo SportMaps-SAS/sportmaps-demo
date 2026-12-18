@@ -108,6 +108,16 @@ export default function OAuthConsentPage() {
             <Alert variant="destructive"><AlertDescription>Solo la administración de una escuela puede conectar un asistente. Tu cuenta no administra ninguna.</AlertDescription></Alert>
           )}
 
+          {/* Siempre, también con conectores conocidos: la aprobación solo vale si la persona empezó la conexión. */}
+          {info && info.escuelas.length > 0 && (
+            <Alert>
+              <AlertDescription className="space-y-1">
+                <p><strong>Aprueba solo si tú acabas de iniciar esta conexión desde tu asistente.</strong> Si el enlace te llegó por WhatsApp o por correo, cancela.</p>
+                {info.cuenta && <p className="text-xs text-muted-foreground">Vas a aprobar con la cuenta <strong>{info.cuenta}</strong>.</p>}
+              </AlertDescription>
+            </Alert>
+          )}
+
           {sitioNoVerificado && (
             <Alert variant="destructive">
               <AlertDescription className="space-y-2">
