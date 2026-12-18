@@ -3,6 +3,7 @@
  * escuela, ve qué consultó y revoca. Spec: docs/specs/mcp-sportmaps.md.
  */
 import { bffClient } from '@/lib/api/bffClient';
+import { redirectUriValida } from '@/lib/mcp/navegar';
 
 export interface HerramientaMcp { nombre: string; titulo: string; descripcion: string }
 
@@ -42,7 +43,11 @@ export interface RegistroAuditoriaMcp {
   parametros: Record<string, string | number | boolean> | null; cliente_id: string | null; motivo: string | null;
 }
 
-/** Lee y valida los parámetros que dejó /oauth/authorize en la URL. null = solicitud incompleta. */
+/**
+ * Lee y valida los parámetros que dejó /oauth/authorize en la URL. null = solicitud incompleta.
+ * La URL de esta pantalla la puede armar cualquiera y mandársela a alguien con sesión, así que el
+ * `redirect_uri` se valida aquí con la regla del BFF: un `javascript:` o un `data:` no pasa de este punto.
+ */
 export function leerParamsOAuth(search: string): ParamsOAuth | null {
   const q = new URLSearchParams(search);
   const p = {
@@ -53,6 +58,7 @@ export function leerParamsOAuth(search: string): ParamsOAuth | null {
     code_challenge_method: q.get('code_challenge_method') ?? '',
   };
   if (!p.client_id || !p.redirect_uri || !p.code_challenge || p.code_challenge_method !== 'S256') return null;
+  if (!redirectUriValida(p.redirect_uri)) return null;
   return p;
 }
 
@@ -78,7 +84,10 @@ export const mcpApi = {
     bffClient.get<{ registros: RegistroAuditoriaMcp[] }>(`/api/v1/mcp/schools/${schoolId}/auditoria?limite=${limite}`),
 };
 
-/** URL de vuelta al cliente cuando la persona NO autoriza (RFC 6749 §4.1.2.1). */
+/**
+ * URL de vuelta al cliente cuando la persona NO autoriza (RFC 6749 §4.1.2.1). Solo con parámetros que
+ * salieron de `leerParamsOAuth`; la pantalla decide si navega a ella (ver `negar` en OAuthConsentPage).
+ */
 export function urlDeNegacion(p: ParamsOAuth): string {
   const u = new URL(p.redirect_uri);
   u.searchParams.set('error', 'access_denied');
