@@ -29,7 +29,7 @@ export interface AlcanceMcp {
 }
 
 export type MotivoRechazo =
-    | 'apagado_global' | 'token' | 'interruptor_escuela' | 'sin_rol_admin' | 'super_admin' | 'version_herramientas';
+    | 'apagado_global' | 'token' | 'interruptor_escuela' | 'sin_rol_admin' | 'super_admin' | 'version_herramientas' | 'cliente_deshabilitado';
 
 export type ResultadoAlcance =
     | { ok: true; alcance: AlcanceMcp; grant: Grant }
@@ -60,11 +60,14 @@ export async function resolverAlcance(token: string, resourceEsperado: string = 
     // D10: la persona consintió otro catálogo. No sirve hasta que vuelva a autorizar (el panel lo muestra).
     if (grant.tools_version !== TOOLS_VERSION) return { ok: false, motivo: 'version_herramientas', grant };
 
-    const [{ data: ajustes, error: errAjustes }, { data: miembros }, { data: perfil }] = await Promise.all([
+    const [{ data: ajustes, error: errAjustes }, { data: miembros }, { data: perfil }, { data: cliente, error: errCliente }] = await Promise.all([
         supabase.from('school_settings').select('mcp_enabled').eq('school_id', grant.school_id).maybeSingle(),
         supabase.from('school_members').select('role').eq('profile_id', grant.profile_id).eq('school_id', grant.school_id).eq('status', 'active'),
         supabase.from('profiles').select('role').eq('id', grant.profile_id).maybeSingle(),
+        supabase.from('mcp_clients').select('disabled_at').eq('client_id', grant.client_id).maybeSingle(),
     ]);
+    // Interruptor por cliente: corta de inmediato todas las conexiones de ese cliente, sin revocarlas. Si no se puede leer, cerrado.
+    if (errCliente || (cliente as any)?.disabled_at) return { ok: false, motivo: 'cliente_deshabilitado', grant };
     // Sin la columna (migración sin aplicar) o sin fila: cerrado.
     if (errAjustes || (ajustes as any)?.mcp_enabled !== true) return { ok: false, motivo: 'interruptor_escuela', grant };
     if ((perfil as any)?.role === 'super_admin') return { ok: false, motivo: 'super_admin', grant };

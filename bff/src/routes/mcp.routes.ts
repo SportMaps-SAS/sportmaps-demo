@@ -255,6 +255,7 @@ mcpPublicRouter.post('/mcp', limiteMcpPorIp, express.json({ limit: '100kb' }), a
             if (r.motivo === 'apagado_global') return sinAcceso(503, 'El conector está apagado.');
             // D10: 401 para que el cliente vuelva a pedir autorización y la persona vea el catálogo nuevo.
             if (r.motivo === 'version_herramientas') return sinAcceso(401, 'La lista de herramientas cambió. Vuelve a autorizar la conexión.');
+            if (r.motivo === 'cliente_deshabilitado') return sinAcceso(403, 'Este asistente está deshabilitado en SportMaps.');
             return sinAcceso(403, 'El conector no está habilitado para esta escuela o la persona ya no es administradora.');
         }
         // Por conexión (renovar el token no estrena cupo) y por escuela (varias conexiones comparten el de la escuela).

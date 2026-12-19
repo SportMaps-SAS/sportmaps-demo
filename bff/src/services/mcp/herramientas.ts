@@ -43,23 +43,20 @@ export interface HerramientaMcp<A = any> {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UMBRAL_CELDA_PEQUENA = 5; // D5
 const TOPE_FILAS = 60;
-const TOPE_REGISTROS_ASISTENCIA = 40_000;
-const TOPE_INSCRIPCIONES = 20_000;
 
 /** El informe de cartera se arma una vez por escuela y lo comparten «cartera_resumen» y «pagos_por_validar». */
 const informeDeCartera = async (a: AlcanceMcp) =>
     (await conCache(claveDeCache(a.schoolId, '__informe_cartera', {}, a.hoy), () => armarInformeCartera(a.schoolId))).valor;
 
 /**
- * Inscritos activos por grupo. Paginado: PostgREST entrega 1.000 filas por consulta aunque se pida más, y con
- * el conteo cortado un grupo grande parecía de «menos de 5» y perdía sus cifras.
+ * Inscritos activos por grupo, contados en la base (función «mcp_inscritos_por_grupo», solo service_role).
+ * Antes se traían las filas: PostgREST entrega 1.000 por consulta y un grupo grande parecía de «menos de 5».
  */
 async function inscritosPorGrupo(a: AlcanceMcp): Promise<Map<string, number>> {
-    const { filas, truncado } = await todas<{ team_id: string | null }>((d) =>
-        supabase.from('enrollments').select('team_id').eq('school_id', a.schoolId).eq('status', 'active').order('id').range(d, d + 999), TOPE_INSCRIPCIONES);
-    if (truncado) throw new Error('enrollments: más inscripciones activas que el tope del conector');
+    const { data, error } = await supabase.rpc('mcp_inscritos_por_grupo', { p_school_id: a.schoolId });
+    if (error) throw new Error(`mcp_inscritos_por_grupo: ${error.message}`);
     const m = new Map<string, number>();
-    for (const e of filas) if (e.team_id) m.set(String(e.team_id), (m.get(String(e.team_id)) ?? 0) + 1);
+    for (const e of (data as { team_id: string | null; activos: number }[] | null) ?? []) if (e.team_id) m.set(String(e.team_id), Number(e.activos) || 0);
     return m;
 }
 
@@ -71,19 +68,6 @@ const pct = (parte: number, todo: number) => (todo > 0 ? Number(((parte / todo) 
 const fecha = z.string().trim().refine(esFecha, 'Fecha inválida: usa AAAA-MM-DD.');
 const vacio = z.object({}).strict();
 const esquemaVacio: HerramientaMcp['inputSchema'] = { type: 'object', properties: {}, required: [], additionalProperties: false };
-
-/** Lee una consulta paginada completa (el tope de PostgREST es 1000 por página). */
-async function todas<T>(pagina: (desde: number) => PromiseLike<{ data: any; error: any }>, tope: number): Promise<{ filas: T[]; truncado: boolean }> {
-    const filas: T[] = [];
-    for (let d = 0; d < tope; d += 1000) {
-        const { data, error } = await pagina(d);
-        if (error) throw new Error(`consulta: ${error.message}`);
-        const lote = (data as T[]) ?? [];
-        filas.push(...lote);
-        if (lote.length < 1000) return { filas, truncado: false };
-    }
-    return { filas, truncado: true };
-}
 
 // ─── info_conector ──────────────────────────────────────────────────────────
 
@@ -294,29 +278,29 @@ const asistenciaPorGrupo: HerramientaMcp<{ desde: string; hasta: string; grupo_i
         ]);
         const nombre = new Map<string, string>(((equipos as any[]) ?? []).map((t) => [String(t.id), String(t.name ?? 'Grupo')]));
 
-        const { filas, truncado } = await todas<{ team_id: string | null; status: string }>((d) => {
-            let q = supabase.from('attendance_records').select('team_id, status')
-                .eq('school_id', a.schoolId).gte('attendance_date', desde).lte('attendance_date', hasta);
-            if (grupo_id) q = q.eq('team_id', grupo_id.toLowerCase());
-            return q.order('attendance_date').range(d, d + 999);
-        }, TOPE_REGISTROS_ASISTENCIA);
-        if (truncado) throw new RechazoMcp('Ese rango tiene demasiados registros. Pide un rango más corto o un solo grupo.');
+        // Conteo en la base (función «mcp_asistencia_por_grupo», solo service_role): una consulta, sin tope de filas.
+        const { data: conteos, error: errConteos } = await supabase.rpc('mcp_asistencia_por_grupo', {
+            p_school_id: a.schoolId, p_desde: desde, p_hasta: hasta, p_team_id: grupo_id ? grupo_id.toLowerCase() : null,
+        });
+        if (errConteos) throw new Error(`mcp_asistencia_por_grupo: ${errConteos.message}`);
 
-        const por = new Map<string, { present: number; late: number; absent: number; excused: number }>();
-        for (const r of filas) {
-            const k = r.team_id ?? 'sin_grupo';
-            const c = por.get(k) ?? { present: 0, late: 0, absent: 0, excused: 0 };
-            if (r.status === 'present') c.present++; else if (r.status === 'late') c.late++;
-            else if (r.status === 'absent') c.absent++; else if (r.status === 'excused') c.excused++;
-            por.set(k, c);
+        const por = new Map<string, { present: number; late: number; absent: number; excused: number; personas: number }>();
+        for (const r of (conteos as any[] | null) ?? []) {
+            por.set(r.team_id ?? 'sin_grupo', {
+                present: Number(r.presentes) || 0, late: Number(r.tarde) || 0, absent: Number(r.faltas) || 0,
+                excused: Number(r.excusas) || 0, personas: Number(r.personas) || 0,
+            });
         }
         const todos = [...por.entries()].map(([id, c]) => {
             const marcas = c.present + c.late + c.absent + c.excused;
             const tasa = pct(c.present + c.late, marcas);
             const base = { grupo_id: id === 'sin_grupo' ? null : id, nombre: id === 'sin_grupo' ? 'Sin grupo' : wrapUntrustedForLlm('grupo', nombre.get(id) ?? 'Grupo', 60) };
-            // «Sin grupo» no tiene inscritos contra los que medir el umbral: nunca lleva conteos.
+            // «Sin grupo» no tiene inscritos: el umbral se mide con las personas distintas que marcaron en el rango.
             if (id === 'sin_grupo') {
-                return { ...base, tasa_asistencia_pct: tasa == null ? null : redondearADecena(tasa), nota: 'Marcas sin grupo asignado: cifra aproximada, sin conteos.' };
+                if (c.personas < UMBRAL_CELDA_PEQUENA) {
+                    return { ...base, tasa_asistencia_pct: tasa == null ? null : redondearADecena(tasa), nota: 'Marcas sin grupo asignado de menos de 5 deportistas: cifra aproximada, sin conteos.' };
+                }
+                return { ...base, vino: c.present, tarde: c.late, falto: c.absent, excusa: c.excused, marcas, tasa_asistencia_pct: tasa, nota: 'Marcas sin grupo asignado.' };
             }
             // Celda pequeña: un conteo de 1 o 2 identifica a una persona. Solo % a decenas.
             if ((inscritos.get(id) ?? 0) < UMBRAL_CELDA_PEQUENA) {
