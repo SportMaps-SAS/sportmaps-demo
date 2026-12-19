@@ -92,6 +92,32 @@ describe('flujo código → token → llamada', () => {
         expect(guardado).toContain(sha256Hex(tokens.access_token));
     });
 
+    it('H-12 · dos consentimientos a la vez: el que choca con el índice único reutiliza la conexión del otro', async () => {
+        const c = await registrarCliente({ client_name: 'Claude', redirect_uris: [REDIRECT] });
+        const ganadora = { id: '99999999-0000-4000-8000-000000000001', profile_id: U_ADMIN_A, school_id: A, client_id: c.client_id, scope: 'school:read', tools_version: 'vieja', created_at: '2026-12-01T00:00:00Z', last_used_at: null, revoked_at: null };
+        // La otra petición inserta justo entre la lectura y el insert de esta: la base responde 23505.
+        h.bd.alInsertar((tabla: string) => {
+            if (tabla !== 'mcp_grants') return null;
+            h.bd.tablas.mcp_grants.push(ganadora);
+            return { message: 'duplicate key value violates unique constraint "mcp_grants_vigente_uidx"', code: '23505' };
+        });
+        const g = await crearOReutilizarGrant({ profileId: U_ADMIN_A, schoolId: A, clientId: c.client_id });
+        expect(g.id).toBe(ganadora.id);
+        expect(h.bd.tablas.mcp_grants).toHaveLength(1);
+    });
+
+    it('H-11 · un cliente deshabilitado se comporta como desconocido y sus tokens dejan de servir; al rehabilitarlo vuelven', async () => {
+        const { cliente, tokens } = await conectar(U_ADMIN_A, A);
+        expect((await resolverAlcance(tokens.access_token, RECURSO)).ok).toBe(true);
+        h.bd.tablas.mcp_clients.find((x: any) => x.client_id === cliente.client_id).disabled_at = '2026-12-18T00:00:00Z';
+        expect(await resolverAlcance(tokens.access_token, RECURSO)).toMatchObject({ ok: false, motivo: 'cliente_deshabilitado' });
+        await expect(refrescar({ clientId: cliente.client_id, refreshToken: tokens.refresh_token, resourceEsperado: RECURSO })).rejects.toMatchObject({ code: 'invalid_client' });
+        // No se revocó nada: es un interruptor.
+        expect(h.bd.tablas.mcp_grants.every((x: any) => !x.revoked_at)).toBe(true);
+        h.bd.tablas.mcp_clients.find((x: any) => x.client_id === cliente.client_id).disabled_at = null;
+        expect((await resolverAlcance(tokens.access_token, RECURSO)).ok).toBe(true);
+    });
+
     it('verifier equivocado, redirect distinta o cliente ajeno: invalid_grant / invalid_client', async () => {
         const c = await registrarCliente({ client_name: 'Claude', redirect_uris: [REDIRECT] });
         const otro = await registrarCliente({ client_name: 'Otro', redirect_uris: [REDIRECT] });

@@ -296,6 +296,28 @@ export function initMaintenanceJobs() {
     console.log('[CRON] Conciliacion de pagos registrada para las 03:30 COT.');
 
     // ────────────────────────────────────────────────────────────────────────
+    // Limpieza del conector MCP (migración 20261218120552): borra tokens vencidos
+    // hace más de 24 h y clientes registrados hace más de 7 días que nunca
+    // tuvieron una conexión (el registro de clientes es abierto). Una sola
+    // llamada, idempotente: que la corran varios BFF sobre la misma base no daña
+    // nada. 04:10 COT.
+    // ────────────────────────────────────────────────────────────────────────
+    cron.schedule('10 4 * * *', async () => {
+        try {
+            const { data, error } = await supabase.rpc('mcp_limpieza');
+            if (error) {
+                console.error('[CRON] mcp_limpieza error:', error.message);
+                return;
+            }
+            const r = (Array.isArray(data) ? data[0] : data) as { tokens_borrados?: number; clientes_borrados?: number } | null;
+            console.log(`[CRON] mcp_limpieza: tokens=${r?.tokens_borrados ?? 0} clientes=${r?.clientes_borrados ?? 0}`);
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en mcp_limpieza:', err?.message || err);
+        }
+    }, { timezone: 'America/Bogota' });
+
+    // ────────────────────────────────────────────────────────────────────────
     // Auto-facturación electrónica (trigger automático). Cada 15 min emite la
     // factura de los pagos 'paid' recientes de escuelas con facturador activo
     // que aún no tienen documento. Idempotente; cubre todos los caminos a

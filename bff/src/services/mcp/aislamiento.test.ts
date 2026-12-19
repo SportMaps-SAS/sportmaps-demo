@@ -297,13 +297,19 @@ describe('revisión estática (spec §9.3): el filtro de escuela va EN CÓDIGO',
 
     it('toda consulta a tabla en herramientas.ts lleva el filtro de escuela del alcance', () => {
         const trozos = fuente.split(/supabase\s*\.from\(/).slice(1);
-        expect(trozos.length).toBeGreaterThan(5);
+        expect(trozos.length).toBeGreaterThan(3);
         for (const t of trozos) {
             const sentencia = t.slice(0, t.search(/;\s*\n|\)\s*\n\s*(?:const|if|return)\b|\n\s*\]\);/) > 0 ? t.search(/;\s*\n|\)\s*\n\s*(?:const|if|return)\b|\n\s*\]\);/) : 900);
             const tabla = /^'(\w+)'/.exec(t)?.[1];
             const ok = tabla === 'schools' ? /\.eq\('id', a\.schoolId\)/.test(sentencia) : /\.eq\('school_id', a\.schoolId\)/.test(sentencia);
             expect(ok, `la consulta a «${tabla}» no filtra por a.schoolId: ${sentencia.slice(0, 160)}`).toBe(true);
         }
+    });
+
+    it('toda función de conteo del conector recibe la escuela del alcance, no un argumento del modelo', () => {
+        const llamadas = fuente.split(/supabase\s*\.rpc\('mcp_/).slice(1);
+        expect(llamadas).toHaveLength(2);
+        for (const t of llamadas) expect(/^\w+',\s*\{\s*p_school_id: a\.schoolId\b/.test(t), t.slice(0, 120)).toBe(true);
     });
 
     it('las herramientas no usan datos sensibles ni las RPC con gate por auth.uid()', () => {
@@ -434,6 +440,29 @@ describe('endurecimiento de la auditoría 2026-12-17 (H-03, H-07, H-11, H-14, H-
         const chico = json((await llamar('listar_grupos')).texto);
         expect(chico.total).toBe(3);
         expect(chico).not.toHaveProperty('truncado');
+    });
+
+    it('Fase 3 · «Sin grupo» con 5 o más personas distintas sí lleva conteos; con menos, solo el porcentaje', async () => {
+        const marca = (i: number, status: string) => ({ team_id: null, school_id: A, status, attendance_date: '2026-12-10', child_id: `e0e0e0e0-0000-4000-8000-${String(i).padStart(12, '0')}` });
+        h.bd.tablas.attendance_records.push(marca(1, 'present'), marca(2, 'present'), marca(3, 'absent'), marca(4, 'late'));
+        const poco = json((await llamar('asistencia_por_grupo', ARGS_VALIDOS.asistencia_por_grupo)).texto).grupos.find((g: any) => g.grupo_id === null);
+        expect(poco).not.toHaveProperty('marcas');
+        vaciarCacheMcp();
+        h.bd.tablas.attendance_records.push(marca(5, 'excused'));
+        const sin = json((await llamar('asistencia_por_grupo', ARGS_VALIDOS.asistencia_por_grupo)).texto).grupos.find((g: any) => g.grupo_id === null);
+        expect(sin).toMatchObject({ vino: 2, tarde: 1, falto: 1, excusa: 1, marcas: 5, tasa_asistencia_pct: 60 });
+    });
+
+    it('Fase 3 · los conteos se piden a la base con la escuela del alcance y el grupo pedido; si la función falla no sale ningún dato', async () => {
+        await llamar('asistencia_por_grupo', { desde: '2026-12-01', hasta: '2026-12-31', grupo_id: TA1 });
+        expect(h.bd.rpcs.find((x: any) => x.nombre === 'mcp_asistencia_por_grupo').params).toEqual({ p_school_id: A, p_desde: '2026-12-01', p_hasta: '2026-12-31', p_team_id: TA1 });
+        expect(h.bd.rpcs.find((x: any) => x.nombre === 'mcp_inscritos_por_grupo').params).toEqual({ p_school_id: A });
+        expect(h.bd.consultas.some((c: any) => c.tabla === 'attendance_records' || c.tabla === 'enrollments')).toBe(false);
+        vaciarCacheMcp();
+        h.bd.fallar.add('mcp_asistencia_por_grupo');
+        const r = await llamar('asistencia_por_grupo', ARGS_VALIDOS.asistencia_por_grupo);
+        expect(r.error).toBe(true);
+        expect(r.texto).not.toMatch(/tasa_asistencia_pct|falla simulada/);
     });
 
     it('H-15 · cartera con «mes» dice el total de ese mes y aclara que el resto es de toda la cartera', async () => {

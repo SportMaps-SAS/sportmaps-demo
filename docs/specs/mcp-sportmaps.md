@@ -421,3 +421,10 @@ Cambios de comportamiento frente a §13 (detalle y hallazgos en `docs/plan-cierr
 - **Canje:** cliente, redirect, PKCE y resource se validan **antes** de gastar el código.
 
 Pruebas: 117 casos del conector (`mcp.seguridad.test.ts` es nuevo).
+
+## 15. Cierre de auditoría, Fase 3 (2026-12-18, migración `20261218120552_mcp_endurecimiento` aplicada)
+
+- **Interruptor por cliente (§8.2, punto 3):** `update public.mcp_clients set disabled_at = now() where client_id = '…'`. El cliente pasa a ser desconocido para OAuth y sus tokens responden 403 de inmediato; no revoca conexiones, y con `disabled_at = null` vuelven a servir. No tiene pantalla.
+- **Una conexión vigente** por persona, escuela y cliente (índice único); dos consentimientos simultáneos terminan en la misma conexión.
+- **Conteos en la base:** `mcp_inscritos_por_grupo` y `mcp_asistencia_por_grupo` (solo `service_role`). Ya no hay tope de filas ni rechazo por rango con demasiados registros. «Sin grupo» lleva conteos solo si marcaron 5 o más personas distintas.
+- **Limpieza diaria** (04:10 COT, `maintenance.job.ts` → `mcp_limpieza()`): borra tokens vencidos hace más de 24 h y clientes de más de 7 días que nunca tuvieron conexión.

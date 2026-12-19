@@ -148,8 +148,11 @@ export async function registrarCliente(entrada: { client_name?: unknown; redirec
 
 export async function obtenerCliente(clientId: unknown): Promise<ClienteMcp | null> {
     if (typeof clientId !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(clientId)) return null;
-    const { data } = await supabase.from('mcp_clients').select('client_id, client_name, redirect_uris').eq('client_id', clientId).maybeSingle();
-    return (data as ClienteMcp | null) ?? null;
+    const { data } = await supabase.from('mcp_clients').select('client_id, client_name, redirect_uris, disabled_at').eq('client_id', clientId).maybeSingle();
+    // Interruptor por cliente (spec §8.2): deshabilitado se comporta como desconocido en todo el flujo OAuth.
+    if (!data || (data as any).disabled_at) return null;
+    const { client_id, client_name, redirect_uris } = data as ClienteMcp;
+    return { client_id, client_name, redirect_uris };
 }
 
 // ─── Grants (consentimiento por escuela) ────────────────────────────────────
@@ -163,12 +166,15 @@ const COLS_GRANT = 'id, profile_id, school_id, client_id, scope, tools_version, 
 
 /** Un grant vigente por (persona, escuela, cliente): consentir otra vez lo reutiliza y actualiza la versión. */
 export async function crearOReutilizarGrant(e: { profileId: string; schoolId: string; clientId: string }): Promise<Grant> {
-    // Sin maybeSingle: si alguna vez hay dos vigentes (carrera entre dos consentimientos), maybeSingle fallaba y
-    // se creaba una tercera. Se toma la más antigua; el índice único que lo impide va en la migración de endurecimiento.
-    const { data: previos } = await supabase.from('mcp_grants').select(COLS_GRANT)
-        .eq('profile_id', e.profileId).eq('school_id', e.schoolId).eq('client_id', e.clientId).is('revoked_at', null)
-        .order('created_at', { ascending: true }).limit(1);
-    const previo = ((previos as Grant[] | null) ?? [])[0] ?? null;
+    // El índice único «mcp_grants_vigente_uidx» garantiza una sola vigente. Se lee sin maybeSingle por si quedara
+    // alguna duplicada de antes del índice: se toma la más antigua.
+    const vigente = async (): Promise<Grant | null> => {
+        const { data: previos } = await supabase.from('mcp_grants').select(COLS_GRANT)
+            .eq('profile_id', e.profileId).eq('school_id', e.schoolId).eq('client_id', e.clientId).is('revoked_at', null)
+            .order('created_at', { ascending: true }).limit(1);
+        return ((previos as Grant[] | null) ?? [])[0] ?? null;
+    };
+    const previo = await vigente();
     if (previo) {
         await supabase.from('mcp_grants').update({ tools_version: TOOLS_VERSION }).eq('id', (previo as any).id);
         return { ...(previo as Grant), tools_version: TOOLS_VERSION };
@@ -176,6 +182,14 @@ export async function crearOReutilizarGrant(e: { profileId: string; schoolId: st
     const { data, error } = await supabase.from('mcp_grants').insert({
         profile_id: e.profileId, school_id: e.schoolId, client_id: e.clientId, scope: SCOPE, tools_version: TOOLS_VERSION,
     }).select(COLS_GRANT).single();
+    // Dos consentimientos a la vez: el segundo choca con el índice único (23505) y reutiliza la conexión del primero.
+    if (error && (error as any).code === '23505') {
+        const ganadora = await vigente();
+        if (ganadora) {
+            await supabase.from('mcp_grants').update({ tools_version: TOOLS_VERSION }).eq('id', ganadora.id);
+            return { ...ganadora, tools_version: TOOLS_VERSION };
+        }
+    }
     if (error || !data) throw new OAuthError('server_error', 'No se pudo guardar el consentimiento.', 500);
     return data as Grant;
 }
