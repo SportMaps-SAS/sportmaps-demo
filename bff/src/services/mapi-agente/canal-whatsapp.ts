@@ -44,6 +44,7 @@ import type { Alcance, VistaPrevia } from './tipos';
 import { escuelasConMapi, esRespuestaBotonMapi, type Identidad } from './canal-whatsapp-entrada';
 import { responderSinModelo, esBotonDeConsulta, registrarCapa, type RespuestaDirecta } from './directo/enrutador';
 import { topeMensualAlcanzado, TEXTO_TOPE } from './directo/tope';
+import { MARCA_RESULTADO } from './limpieza';
 
 export { mapiWhatsAppActivo, escuelasConMapi, esRespuestaBotonMapi, type Identidad } from './canal-whatsapp-entrada';
 
@@ -342,7 +343,7 @@ async function alcanceReal(i: Identidad, ahora: number): Promise<Alcance | null>
 // ─── Historial ───────────────────────────────────────────────────────────────
 
 /** Prefijo del historial para lo que el servidor confirmó tras un botón. Lo cita REGLAS_AGENTE. */
-export const MARCA_RESULTADO = '[RESULTADO CONFIRMADO POR EL SISTEMA: la acción YA se ejecutó]';
+export { MARCA_RESULTADO };
 
 /**
  * Los últimos 12 mensajes del número en 24 h: entrantes (sin comandos «/…») y
@@ -615,13 +616,17 @@ async function atenderMensaje(s: Sesion, ident: Identidad, msg: ParsedInboundMes
     if (!ultimo || ultimo.role !== 'user' || !ultimo.content.includes(textoUsuario.slice(0, 200))) {
         historial.push({ role: 'user', content: textoUsuario });
     }
-    const { data: perfil } = await supabase.from('profiles').select('full_name').eq('id', ident.profileId).maybeSingle();
+    const [{ data: perfil }, { data: escuela }] = await Promise.all([
+        supabase.from('profiles').select('full_name').eq('id', ident.profileId).maybeSingle(),
+        supabase.from('schools').select('name').eq('id', alcance.schoolId).maybeSingle(),
+    ]);
 
     const r = await turnoAgente({
         alcance,
         ticketId: null,
         historial,
         nombreUsuario: (perfil as any)?.full_name ?? null,
+        nombreEscuela: (escuela as any)?.name ?? null,
         canal: 'whatsapp',
         conversacionLlm: conversacionDeNumero(s.numero),
     });

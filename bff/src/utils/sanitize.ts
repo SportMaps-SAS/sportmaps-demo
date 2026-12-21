@@ -20,6 +20,8 @@ const CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
 // embebidos/overrides bidi (202A–202E), word joiner (2060), aislados bidi (2066–2069), BOM (FEFF).
 const INVISIBLE_RE = /[­؜​‎‏‪-‮⁠⁦-⁩﻿]/g;
 
+import { neutralizarMarca } from '../services/mapi-agente/limpieza';
+
 export interface SanitizeOptions {
     /** Máximo en puntos de código (default 500). */
     max?: number;
@@ -64,6 +66,7 @@ export function escapeHtmlText(str: unknown): string {
  */
 export function wrapUntrustedForLlm(label: string, input: unknown, max = 300): string {
     const safeLabel = String(label).replace(/[^a-z0-9_]/gi, '_').slice(0, 40) || 'dato';
-    const body = sanitizeFreeText(input, { max }).replace(/<\/?\s*dato_no_confiable[^>]*>/gi, '[…]');
+    // También sin la marca de resultado del servidor: una nota no puede fingir «acción ya ejecutada».
+    const body = neutralizarMarca(sanitizeFreeText(input, { max }).replace(/<\/?\s*dato_no_confiable[^>]*>/gi, '[…]'));
     return `<dato_no_confiable campo="${safeLabel}">${body}</dato_no_confiable>`;
 }
