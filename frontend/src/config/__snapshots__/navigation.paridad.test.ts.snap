@@ -1,0 +1,612 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`paridad del menú por rol (snapshot) > admin · modulosApagados 1`] = `
+[
+  "Plataforma › Dashboard → /admin",
+  "Plataforma › Logs y actividad → /admin/activity-logs",
+  "Plataforma › Analítica → /admin/analytics",
+  "Gestión Global › Escuelas → /admin/schools",
+  "Gestión Global › Integridad de inscripciones → /admin/enrollment-integrity",
+  "Gestión Global › Suscripciones → /admin/subscriptions",
+  "Gestión Global › Usuarios → /admin/users",
+  "Gestión Global › Reportes → /admin/reports",
+  "Sistema › Configuración → /admin/config",
+  "Sistema › Notificaciones → /notifications",
+  "Sistema › Mensajes → /messages",
+  "Sistema › Facturación → /mi-plan",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > admin · sinAddons 1`] = `
+[
+  "Plataforma › Dashboard → /admin",
+  "Plataforma › Logs y actividad → /admin/activity-logs",
+  "Plataforma › Analítica → /admin/analytics",
+  "Gestión Global › Escuelas → /admin/schools",
+  "Gestión Global › Integridad de inscripciones → /admin/enrollment-integrity",
+  "Gestión Global › Suscripciones → /admin/subscriptions",
+  "Gestión Global › Usuarios → /admin/users",
+  "Gestión Global › Reportes → /admin/reports",
+  "Sistema › Configuración → /admin/config",
+  "Sistema › Notificaciones → /notifications",
+  "Sistema › Mensajes → /messages",
+  "Sistema › Facturación → /mi-plan",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > admin · todo 1`] = `
+[
+  "Plataforma › Dashboard → /admin",
+  "Plataforma › Logs y actividad → /admin/activity-logs",
+  "Plataforma › Analítica → /admin/analytics",
+  "Gestión Global › Escuelas → /admin/schools",
+  "Gestión Global › Integridad de inscripciones → /admin/enrollment-integrity",
+  "Gestión Global › Suscripciones → /admin/subscriptions",
+  "Gestión Global › Usuarios → /admin/users",
+  "Gestión Global › Reportes → /admin/reports",
+  "Sistema › Configuración → /admin/config",
+  "Sistema › Notificaciones → /notifications",
+  "Sistema › Mensajes → /messages",
+  "Sistema › Facturación → /mi-plan",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > athlete · modulosApagados 1`] = `
+[
+  "Principal › Hoy → /dashboard",
+  "Principal › Entrenos → /training",
+  "Principal › Progreso → /stats",
+  "Principal › Carnet → /my-cards",
+  "Principal › Más → /mas",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > athlete · sinAddons 1`] = `
+[
+  "Principal › Hoy → /dashboard",
+  "Principal › Entrenos → /training",
+  "Principal › Progreso → /stats",
+  "Principal › Carnet → /my-cards",
+  "Principal › Más → /mas",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > athlete · todo 1`] = `
+[
+  "Principal › Hoy → /dashboard",
+  "Principal › Entrenos → /training",
+  "Principal › Progreso → /stats",
+  "Principal › Carnet → /my-cards",
+  "Principal › Más → /mas",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > coach · modulosApagados 1`] = `
+[
+  "Principal › Hoy → /dashboard",
+  "Principal › Equipos → /teams",
+  "Principal › Sesiones → /training-plans",
+  "Principal › Asistencia → /coach-attendance",
+  "Principal › Más → /mas",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > coach · sinAddons 1`] = `
+[
+  "Principal › Hoy → /dashboard",
+  "Principal › Equipos → /teams",
+  "Principal › Sesiones → /training-plans",
+  "Principal › Asistencia → /coach-attendance",
+  "Principal › Más → /mas",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > coach · todo 1`] = `
+[
+  "Principal › Hoy → /dashboard",
+  "Principal › Equipos → /teams",
+  "Principal › Sesiones → /training-plans",
+  "Principal › Asistencia → /coach-attendance",
+  "Principal › Más → /mas",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > facility_manager · modulosApagados 1`] = `
+[
+  "Mi espacio › Inicio → /venue/dashboard",
+  "Mi espacio › Reservas → /venue/reservas",
+  "Mi espacio › Cobros → /venue/cobros",
+  "Cuenta › Notificaciones → /notifications",
+  "Cuenta › Facturación → /mi-plan",
+  "Cuenta › Configuración → /school-config",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > facility_manager · sinAddons 1`] = `
+[
+  "Mi espacio › Inicio → /venue/dashboard",
+  "Mi espacio › Instalaciones → /facilities",
+  "Mi espacio › Reservas → /venue/reservas",
+  "Mi espacio › Cobros → /venue/cobros",
+  "Cuenta › Notificaciones → /notifications",
+  "Cuenta › Facturación → /mi-plan",
+  "Cuenta › Configuración → /school-config",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > facility_manager · todo 1`] = `
+[
+  "Mi espacio › Inicio → /venue/dashboard",
+  "Mi espacio › Instalaciones → /facilities",
+  "Mi espacio › Reservas → /venue/reservas",
+  "Mi espacio › Cobros → /venue/cobros",
+  "Cuenta › Notificaciones → /notifications",
+  "Cuenta › Facturación → /mi-plan",
+  "Cuenta › Configuración → /school-config",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > organizer · modulosApagados 1`] = `
+[
+  "Torneos › Inicio de torneos → /school/tournaments",
+  "Torneos › Crear torneo → /school/tournaments/nuevo-rapido",
+  "Torneos › Torneo avanzado → /school/tournaments/new",
+  "Torneos › Torneos donde participo → /school/delegations",
+  "Cuenta › Mi plan → /mi-plan",
+  "Cuenta › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > organizer · sinAddons 1`] = `
+[
+  "Torneos › Inicio de torneos → /school/tournaments",
+  "Torneos › Crear torneo → /school/tournaments/nuevo-rapido",
+  "Torneos › Torneo avanzado → /school/tournaments/new",
+  "Torneos › Torneos donde participo → /school/delegations",
+  "Cuenta › Mi plan → /mi-plan",
+  "Cuenta › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > organizer · todo 1`] = `
+[
+  "Torneos › Inicio de torneos → /school/tournaments",
+  "Torneos › Crear torneo → /school/tournaments/nuevo-rapido",
+  "Torneos › Torneo avanzado → /school/tournaments/new",
+  "Torneos › Torneos donde participo → /school/delegations",
+  "Cuenta › Mi plan → /mi-plan",
+  "Cuenta › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > parent · modulosApagados 1`] = `
+[
+  "Principal › Inicio → /dashboard",
+  "Principal › Calendario → /calendar",
+  "Principal › Hijos → /children",
+  "Principal › Pagos → /my-payments",
+  "Principal › Más → /mas",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > parent · sinAddons 1`] = `
+[
+  "Principal › Inicio → /dashboard",
+  "Principal › Calendario → /calendar",
+  "Principal › Hijos → /children",
+  "Principal › Pagos → /my-payments",
+  "Principal › Más → /mas",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > parent · todo 1`] = `
+[
+  "Principal › Inicio → /dashboard",
+  "Principal › Calendario → /calendar",
+  "Principal › Hijos → /children",
+  "Principal › Pagos → /my-payments",
+  "Principal › Más → /mas",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > personal_trainer · modulosApagados 1`] = `
+[
+  "Principal › Dashboard → /trainer/dashboard",
+  "Principal › Mis Clientes → /trainer/clients",
+  "Principal › Disponibilidad → /trainer/availability",
+  "Negocio › Mis Planes → /trainer/plans",
+  "Negocio › Mis Rutinas → /trainer/routines",
+  "Negocio › Pagos → /trainer/payments",
+  "Mi Actividad › Mis Inscripciones → /enrollments",
+  "Perfil › Mi Perfil Público → /trainer/profile",
+  "Perfil › Facturación → /mi-plan",
+  "Perfil › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > personal_trainer · sinAddons 1`] = `
+[
+  "Principal › Dashboard → /trainer/dashboard",
+  "Principal › Mis Clientes → /trainer/clients",
+  "Principal › Disponibilidad → /trainer/availability",
+  "Negocio › Mis Planes → /trainer/plans",
+  "Negocio › Mis Rutinas → /trainer/routines",
+  "Negocio › Pagos → /trainer/payments",
+  "Mi Actividad › Mis Inscripciones → /enrollments",
+  "Perfil › Mi Perfil Público → /trainer/profile",
+  "Perfil › Facturación → /mi-plan",
+  "Perfil › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > personal_trainer · todo 1`] = `
+[
+  "Principal › Dashboard → /trainer/dashboard",
+  "Principal › Mis Clientes → /trainer/clients",
+  "Principal › Disponibilidad → /trainer/availability",
+  "Negocio › Mis Planes → /trainer/plans",
+  "Negocio › Mis Rutinas → /trainer/routines",
+  "Negocio › Pagos → /trainer/payments",
+  "Mi Actividad › Mis Inscripciones → /enrollments",
+  "Perfil › Mi Perfil Público → /trainer/profile",
+  "Perfil › Facturación → /mi-plan",
+  "Perfil › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > reporter · modulosApagados 1`] = `
+[
+  "Reportes › Dashboard → /dashboard",
+  "Reportes › Panel de Reportes → /reporter-dashboard",
+  "Reportes › Calendario → /calendar",
+  "Cuenta › Notificaciones → /notifications",
+  "Cuenta › Facturación → /mi-plan",
+  "Cuenta › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > reporter · sinAddons 1`] = `
+[
+  "Reportes › Dashboard → /dashboard",
+  "Reportes › Panel de Reportes → /reporter-dashboard",
+  "Reportes › Calendario → /calendar",
+  "Cuenta › Notificaciones → /notifications",
+  "Cuenta › Facturación → /mi-plan",
+  "Cuenta › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > reporter · todo 1`] = `
+[
+  "Reportes › Dashboard → /dashboard",
+  "Reportes › Panel de Reportes → /reporter-dashboard",
+  "Reportes › Calendario → /calendar",
+  "Cuenta › Notificaciones → /notifications",
+  "Cuenta › Facturación → /mi-plan",
+  "Cuenta › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > school · modulosApagados 1`] = `
+[
+  "Principal › Dashboard → /dashboard",
+  "Principal › Deportistas → /students",
+  "Principal › Entrenadores → /staff",
+  "Principal › Invitaciones → /invitations",
+  "Principal › Firmas → /school/firmas",
+  "Gestión Deportiva › Seguimiento deportivo → /seguimiento-deportivo",
+  "Gestión Deportiva › Calificar entrenadores → /seguimiento-deportivo?calificar=1",
+  "Gestión Deportiva › Asistencias → (grupo)",
+  "Gestión Deportiva › Supervisión → /attendance-supervision",
+  "Gestión Deportiva › Planillas por revisar → /school/attendance-sheets",
+  "Gestión Deportiva › Histórico → /attendance-history",
+  "Gestión Deportiva › Encuestas → /dashboard/polls",
+  "Gestión Deportiva › Resultados → /results",
+  "Gestión Deportiva › Torneos → (grupo)",
+  "Gestión Deportiva › Mis Torneos → /school/tournaments",
+  "Gestión Deportiva › Crear torneo → /school/tournaments/nuevo-rapido",
+  "Gestión Deportiva › Dotación → /school/equipment",
+  "Gestión Deportiva › Disponibilidad médica → /disponibilidad-medica",
+  "Finanzas › Cambios de plan → /school/plan-changes",
+  "Cuenta › Facturación → /mi-plan",
+  "Cuenta › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > school · sinAddons 1`] = `
+[
+  "Principal › Dashboard → /dashboard",
+  "Principal › Deportistas → /students",
+  "Principal › Matrículas por revisar → /school/enrollment-intake",
+  "Principal › Entrenadores → /staff",
+  "Principal › Invitaciones → /invitations",
+  "Principal › Firmas → /school/firmas",
+  "Gestión Deportiva › Seguimiento deportivo → /seguimiento-deportivo",
+  "Gestión Deportiva › Calificar entrenadores → /seguimiento-deportivo?calificar=1",
+  "Gestión Deportiva › Equipos y Planes → (grupo)",
+  "Gestión Deportiva › Mis Equipos → /teams",
+  "Gestión Deportiva › Deportes y Categorías → /school-sports",
+  "Gestión Deportiva › Membresías → /memberships",
+  "Gestión Deportiva › Mis Planes → /offerings",
+  "Gestión Deportiva › Calendario → /calendar",
+  "Gestión Deportiva › Entrenamiento → (grupo)",
+  "Gestión Deportiva › Métricas y Rendimiento → /training-plans",
+  "Gestión Deportiva › Gestión de Rutinas → /school/routines",
+  "Gestión Deportiva › Informe Mensual → /informe-mensual",
+  "Gestión Deportiva › Asistencias → (grupo)",
+  "Gestión Deportiva › Supervisión → /attendance-supervision",
+  "Gestión Deportiva › Planillas por revisar → /school/attendance-sheets",
+  "Gestión Deportiva › Histórico → /attendance-history",
+  "Gestión Deportiva › Encuestas → /dashboard/polls",
+  "Gestión Deportiva › Resultados → /results",
+  "Gestión Deportiva › Dotación → /school/equipment",
+  "Gestión Deportiva › Disponibilidad médica → /disponibilidad-medica",
+  "Finanzas › Pagos → /payments-automation",
+  "Finanzas › Modo Recepción → /recepcion",
+  "Finanzas › Cambios de plan → /school/plan-changes",
+  "Reportes › Finanzas → /finances",
+  "Reportes › Reportes → /school-reports",
+  "Reportes › Panel de Reportes → /reporter-dashboard",
+  "Documentos e Identidad › Carnets, constancias y QR → /carnets-constancias",
+  "Comunicación › WhatsApp → /whatsapp",
+  "Comunicación › Recordatorios → /payment-reminders",
+  "Comunicación › Plantillas de Mensajes → /message-templates",
+  "Sedes e Instalaciones › Sedes → /branches",
+  "Sedes e Instalaciones › Instalaciones → /facilities",
+  "Cuenta › Mi Perfil Público → /school/public-profile",
+  "Cuenta › Facturación → /mi-plan",
+  "Cuenta › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > school · todo 1`] = `
+[
+  "Principal › Dashboard → /dashboard",
+  "Principal › Deportistas → /students",
+  "Principal › Matrículas por revisar → /school/enrollment-intake",
+  "Principal › Entrenadores → /staff",
+  "Principal › Invitaciones → /invitations",
+  "Principal › Firmas → /school/firmas",
+  "Gestión Deportiva › Seguimiento deportivo → /seguimiento-deportivo",
+  "Gestión Deportiva › Calificar entrenadores → /seguimiento-deportivo?calificar=1",
+  "Gestión Deportiva › Equipos y Planes → (grupo)",
+  "Gestión Deportiva › Mis Equipos → /teams",
+  "Gestión Deportiva › Deportes y Categorías → /school-sports",
+  "Gestión Deportiva › Membresías → /memberships",
+  "Gestión Deportiva › Mis Planes → /offerings",
+  "Gestión Deportiva › Calendario → /calendar",
+  "Gestión Deportiva › Entrenamiento → (grupo)",
+  "Gestión Deportiva › Métricas y Rendimiento → /training-plans",
+  "Gestión Deportiva › Gestión de Rutinas → /school/routines",
+  "Gestión Deportiva › Informe Mensual → /informe-mensual",
+  "Gestión Deportiva › Asistencias → (grupo)",
+  "Gestión Deportiva › Supervisión → /attendance-supervision",
+  "Gestión Deportiva › Planillas por revisar → /school/attendance-sheets",
+  "Gestión Deportiva › Histórico → /attendance-history",
+  "Gestión Deportiva › Encuestas → /dashboard/polls",
+  "Gestión Deportiva › Resultados → /results",
+  "Gestión Deportiva › Torneos → (grupo)",
+  "Gestión Deportiva › Mis Torneos → /school/tournaments",
+  "Gestión Deportiva › Crear torneo → /school/tournaments/nuevo-rapido",
+  "Gestión Deportiva › Dotación → /school/equipment",
+  "Gestión Deportiva › Disponibilidad médica → /disponibilidad-medica",
+  "Finanzas › Pagos → /payments-automation",
+  "Finanzas › Modo Recepción → /recepcion",
+  "Finanzas › Cambios de plan → /school/plan-changes",
+  "Finanzas › Dinero → /dinero",
+  "Finanzas › Facturación electrónica → /facturacion-electronica",
+  "Reportes › Finanzas → /finances",
+  "Reportes › Reportes → /school-reports",
+  "Reportes › Panel de Reportes → /reporter-dashboard",
+  "Documentos e Identidad › Carnets, constancias y QR → /carnets-constancias",
+  "Comunicación › WhatsApp → /whatsapp",
+  "Comunicación › Recordatorios → /payment-reminders",
+  "Comunicación › Plantillas de Mensajes → /message-templates",
+  "Sedes e Instalaciones › Sedes → /branches",
+  "Sedes e Instalaciones › Instalaciones → /facilities",
+  "Sedes e Instalaciones › Control de Acceso → /school/access-control",
+  "Cuenta › Mi Perfil Público → /school/public-profile",
+  "Cuenta › Facturación → /mi-plan",
+  "Cuenta › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > school_admin · modulosApagados 1`] = `
+[
+  "Principal › Dashboard → /dashboard",
+  "Principal › Deportistas → /students",
+  "Principal › Entrenadores → /staff",
+  "Principal › Invitaciones → /invitations",
+  "Principal › Firmas → /school/firmas",
+  "Gestión Deportiva › Seguimiento deportivo → /seguimiento-deportivo",
+  "Gestión Deportiva › Calificar entrenadores → /seguimiento-deportivo?calificar=1",
+  "Gestión Deportiva › Asistencias → (grupo)",
+  "Gestión Deportiva › Supervisión → /attendance-supervision",
+  "Gestión Deportiva › Planillas por revisar → /school/attendance-sheets",
+  "Gestión Deportiva › Histórico → /attendance-history",
+  "Gestión Deportiva › Encuestas → /dashboard/polls",
+  "Gestión Deportiva › Resultados → /results",
+  "Gestión Deportiva › Torneos → (grupo)",
+  "Gestión Deportiva › Mis Torneos → /school/tournaments",
+  "Gestión Deportiva › Crear torneo → /school/tournaments/nuevo-rapido",
+  "Gestión Deportiva › Dotación → /school/equipment",
+  "Gestión Deportiva › Disponibilidad médica → /disponibilidad-medica",
+  "Finanzas › Cambios de plan → /school/plan-changes",
+  "Cuenta › Facturación → /mi-plan",
+  "Cuenta › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > school_admin · sinAddons 1`] = `
+[
+  "Principal › Dashboard → /dashboard",
+  "Principal › Deportistas → /students",
+  "Principal › Matrículas por revisar → /school/enrollment-intake",
+  "Principal › Entrenadores → /staff",
+  "Principal › Invitaciones → /invitations",
+  "Principal › Firmas → /school/firmas",
+  "Gestión Deportiva › Seguimiento deportivo → /seguimiento-deportivo",
+  "Gestión Deportiva › Calificar entrenadores → /seguimiento-deportivo?calificar=1",
+  "Gestión Deportiva › Equipos y Planes → (grupo)",
+  "Gestión Deportiva › Mis Equipos → /teams",
+  "Gestión Deportiva › Deportes y Categorías → /school-sports",
+  "Gestión Deportiva › Membresías → /memberships",
+  "Gestión Deportiva › Mis Planes → /offerings",
+  "Gestión Deportiva › Calendario → /calendar",
+  "Gestión Deportiva › Entrenamiento → (grupo)",
+  "Gestión Deportiva › Métricas y Rendimiento → /training-plans",
+  "Gestión Deportiva › Gestión de Rutinas → /school/routines",
+  "Gestión Deportiva › Informe Mensual → /informe-mensual",
+  "Gestión Deportiva › Asistencias → (grupo)",
+  "Gestión Deportiva › Supervisión → /attendance-supervision",
+  "Gestión Deportiva › Planillas por revisar → /school/attendance-sheets",
+  "Gestión Deportiva › Histórico → /attendance-history",
+  "Gestión Deportiva › Encuestas → /dashboard/polls",
+  "Gestión Deportiva › Resultados → /results",
+  "Gestión Deportiva › Dotación → /school/equipment",
+  "Gestión Deportiva › Disponibilidad médica → /disponibilidad-medica",
+  "Finanzas › Pagos → /payments-automation",
+  "Finanzas › Modo Recepción → /recepcion",
+  "Finanzas › Cambios de plan → /school/plan-changes",
+  "Reportes › Finanzas → /finances",
+  "Reportes › Reportes → /school-reports",
+  "Reportes › Panel de Reportes → /reporter-dashboard",
+  "Documentos e Identidad › Carnets, constancias y QR → /carnets-constancias",
+  "Comunicación › WhatsApp → /whatsapp",
+  "Comunicación › Recordatorios → /payment-reminders",
+  "Comunicación › Plantillas de Mensajes → /message-templates",
+  "Sedes e Instalaciones › Sedes → /branches",
+  "Sedes e Instalaciones › Instalaciones → /facilities",
+  "Cuenta › Facturación → /mi-plan",
+  "Cuenta › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > school_admin · todo 1`] = `
+[
+  "Principal › Dashboard → /dashboard",
+  "Principal › Deportistas → /students",
+  "Principal › Matrículas por revisar → /school/enrollment-intake",
+  "Principal › Entrenadores → /staff",
+  "Principal › Invitaciones → /invitations",
+  "Principal › Firmas → /school/firmas",
+  "Gestión Deportiva › Seguimiento deportivo → /seguimiento-deportivo",
+  "Gestión Deportiva › Calificar entrenadores → /seguimiento-deportivo?calificar=1",
+  "Gestión Deportiva › Equipos y Planes → (grupo)",
+  "Gestión Deportiva › Mis Equipos → /teams",
+  "Gestión Deportiva › Deportes y Categorías → /school-sports",
+  "Gestión Deportiva › Membresías → /memberships",
+  "Gestión Deportiva › Mis Planes → /offerings",
+  "Gestión Deportiva › Calendario → /calendar",
+  "Gestión Deportiva › Entrenamiento → (grupo)",
+  "Gestión Deportiva › Métricas y Rendimiento → /training-plans",
+  "Gestión Deportiva › Gestión de Rutinas → /school/routines",
+  "Gestión Deportiva › Informe Mensual → /informe-mensual",
+  "Gestión Deportiva › Asistencias → (grupo)",
+  "Gestión Deportiva › Supervisión → /attendance-supervision",
+  "Gestión Deportiva › Planillas por revisar → /school/attendance-sheets",
+  "Gestión Deportiva › Histórico → /attendance-history",
+  "Gestión Deportiva › Encuestas → /dashboard/polls",
+  "Gestión Deportiva › Resultados → /results",
+  "Gestión Deportiva › Torneos → (grupo)",
+  "Gestión Deportiva › Mis Torneos → /school/tournaments",
+  "Gestión Deportiva › Crear torneo → /school/tournaments/nuevo-rapido",
+  "Gestión Deportiva › Dotación → /school/equipment",
+  "Gestión Deportiva › Disponibilidad médica → /disponibilidad-medica",
+  "Finanzas › Pagos → /payments-automation",
+  "Finanzas › Modo Recepción → /recepcion",
+  "Finanzas › Cambios de plan → /school/plan-changes",
+  "Finanzas › Dinero → /dinero",
+  "Finanzas › Facturación electrónica → /facturacion-electronica",
+  "Reportes › Finanzas → /finances",
+  "Reportes › Reportes → /school-reports",
+  "Reportes › Panel de Reportes → /reporter-dashboard",
+  "Documentos e Identidad › Carnets, constancias y QR → /carnets-constancias",
+  "Comunicación › WhatsApp → /whatsapp",
+  "Comunicación › Recordatorios → /payment-reminders",
+  "Comunicación › Plantillas de Mensajes → /message-templates",
+  "Sedes e Instalaciones › Sedes → /branches",
+  "Sedes e Instalaciones › Instalaciones → /facilities",
+  "Sedes e Instalaciones › Control de Acceso → /school/access-control",
+  "Cuenta › Facturación → /mi-plan",
+  "Cuenta › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > store_owner · modulosApagados 1`] = `
+[
+  "Principal › Dashboard Vendedor → /vendor/dashboard",
+  "Principal › Mis Productos → /vendor/products",
+  "Principal › Pedidos → /orders",
+  "Inventario › Stock → /inventory",
+  "Perfil › Mi Perfil Público → /vendor/public-profile",
+  "Perfil › Facturación → /mi-plan",
+  "Perfil › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > store_owner · sinAddons 1`] = `
+[
+  "Principal › Dashboard Vendedor → /vendor/dashboard",
+  "Perfil › Mi Perfil Público → /vendor/public-profile",
+  "Perfil › Facturación → /mi-plan",
+  "Perfil › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > store_owner · todo 1`] = `
+[
+  "Principal › Dashboard Vendedor → /vendor/dashboard",
+  "Principal › Mis Productos → /vendor/products",
+  "Principal › Pedidos → /orders",
+  "Inventario › Stock → /inventory",
+  "Perfil › Mi Perfil Público → /vendor/public-profile",
+  "Perfil › Facturación → /mi-plan",
+  "Perfil › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > wellness_professional · modulosApagados 1`] = `
+[
+  "Principal › Inicio → /vendor/dashboard",
+  "Principal › Agenda → /schedule",
+  "Principal › Pacientes → /pacientes",
+  "Principal › Seguimientos → /historias",
+  "Consulta › Disponibilidad → /disponibilidad",
+  "Consulta › Reportes → /wellness-reports",
+  "Marketplace › Mis Servicios → /vendor/services",
+  "Perfil › Mi Perfil Público → /vendor/public-profile",
+  "Perfil › Facturación → /mi-plan",
+  "Perfil › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > wellness_professional · sinAddons 1`] = `
+[
+  "Principal › Inicio → /vendor/dashboard",
+  "Principal › Agenda → /schedule",
+  "Principal › Pacientes → /pacientes",
+  "Principal › Seguimientos → /historias",
+  "Consulta › Disponibilidad → /disponibilidad",
+  "Consulta › Reportes → /wellness-reports",
+  "Marketplace › Mis Servicios → /vendor/services",
+  "Perfil › Mi Perfil Público → /vendor/public-profile",
+  "Perfil › Facturación → /mi-plan",
+  "Perfil › Configuración → /settings",
+]
+`;
+
+exports[`paridad del menú por rol (snapshot) > wellness_professional · todo 1`] = `
+[
+  "Principal › Inicio → /vendor/dashboard",
+  "Principal › Agenda → /schedule",
+  "Principal › Pacientes → /pacientes",
+  "Principal › Seguimientos → /historias",
+  "Consulta › Disponibilidad → /disponibilidad",
+  "Consulta › Reportes → /wellness-reports",
+  "Marketplace › Mis Servicios → /vendor/services",
+  "Perfil › Mi Perfil Público → /vendor/public-profile",
+  "Perfil › Facturación → /mi-plan",
+  "Perfil › Configuración → /settings",
+]
+`;

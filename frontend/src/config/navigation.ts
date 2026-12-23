@@ -51,6 +51,7 @@ import type { AddonKey } from '@/config/saas-plans';
 import type { ModuleKey } from '@/config/module-catalog';
 import { BUYER_STORE_HIDDEN, type BuyerStoreVisibility } from '@/lib/store/buyerStoreVisibility';
 import { sinRetiradas } from '@/lib/v2/retiradas';
+import { menuEscuelaV2 } from './navigation.escuelaV2';
 
 export interface NavItem {
   title: string;
@@ -307,6 +308,8 @@ export function getNavigationByRole(
   buyerStore: BuyerStoreVisibility = BUYER_STORE_HIDDEN,
   /** Menú clásico del coach aunque la V2 esté encendida (perfil de escuela que entra a una sede como coach). */
   coachClasico: boolean = false,
+  /** V2 de la escuela (school / school_admin): mismo contenido reagrupado en 9 módulos. Ver navigation.escuelaV2.ts. */
+  escuelaV2: boolean = false,
 ): NavGroup[] {
   const baseNav: NavGroup = {
     title: 'Principal',
@@ -1042,7 +1045,8 @@ export function getNavigationByRole(
     ],
   };
 
-  const groups = roleSpecificNav[role] || [baseNav];
+  const clasicos = roleSpecificNav[role] || [baseNav];
+  const groups = escuelaV2 && (role === 'school' || role === 'school_admin') ? menuEscuelaV2(clasicos) : clasicos;
   // `hideIfAddon: 'accounting'` solo debe ocultar Facturación standalone si
   // Contabilidad es realmente visible; si el Super Admin apagó el módulo
   // finanzas_contabilidad, la escuela no tendría ninguna ruta a Facturación.
