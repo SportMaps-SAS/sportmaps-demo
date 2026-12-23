@@ -27,6 +27,7 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import { InstallBanner } from "./pwa/InstallBanner";
 import { UpdateBanner } from "./pwa/UpdateBanner";
 import { IdleTimer } from "@/components/auth/IdleTimer";
+import { ReaceptacionLegalGate } from "@/components/legal/ReaceptacionLegalGate";
 import { IdleConfigProvider } from "@/contexts/IdleConfigContext";
 
 
@@ -374,6 +375,7 @@ const App = () => (
                 <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
                 <EnvironmentBanner />
                 <UpdateBanner />
+                <ReaceptacionLegalGate />
                 <InstallBanner />
                 <Suspense fallback={<PageLoader />}>
                   <Routes>
