@@ -20272,6 +20272,106 @@ export type Database = {
         }
         Relationships: []
       }
+      legal_acceptances: {
+        Row: {
+          accepted_at: string
+          as_guardian: boolean
+          channel: string
+          document: string
+          id: string
+          ip: unknown
+          meta: NonNullable<Json>
+          school_id: string | null
+          user_agent: string | null
+          user_id: string
+          version: string
+        }
+        ComputedFields: never
+        Insert: {
+          accepted_at?: string
+          as_guardian?: boolean
+          channel: string
+          document: string
+          id?: string
+          ip?: unknown
+          meta?: NonNullable<Json>
+          school_id?: string | null
+          user_agent?: string | null
+          user_id: string
+          version: string
+        }
+        Update: {
+          accepted_at?: string
+          as_guardian?: boolean
+          channel?: string
+          document?: string
+          id?: string
+          ip?: unknown
+          meta?: NonNullable<Json>
+          school_id?: string | null
+          user_agent?: string | null
+          user_id?: string
+          version?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "legal_acceptances_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "legal_acceptances_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "legal_acceptances_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "legal_acceptances_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "legal_acceptances_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "legal_acceptances_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "legal_acceptances_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "legal_acceptances_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       llm_usage: {
         Row: {
           audio_segundos: number | null
@@ -21830,6 +21930,7 @@ export type Database = {
           client_id: string
           client_name: string
           created_at: string
+          disabled_at: string | null
           redirect_uris: string[]
         }
         ComputedFields: never
@@ -21837,12 +21938,14 @@ export type Database = {
           client_id: string
           client_name: string
           created_at?: string
+          disabled_at?: string | null
           redirect_uris: string[]
         }
         Update: {
           client_id?: string
           client_name?: string
           created_at?: string
+          disabled_at?: string | null
           redirect_uris?: string[]
         }
         Relationships: []
@@ -33814,6 +33917,7 @@ export type Database = {
         Row: {
           billing_cycle: string
           billing_emails: string[] | null
+          billing_grace_days: number
           blocking_exempt: boolean
           blocking_exempt_reason: string | null
           cancellation_reason: string | null
@@ -33842,6 +33946,7 @@ export type Database = {
         Insert: {
           billing_cycle?: string
           billing_emails?: string[] | null
+          billing_grace_days?: number
           blocking_exempt?: boolean
           blocking_exempt_reason?: string | null
           cancellation_reason?: string | null
@@ -33869,6 +33974,7 @@ export type Database = {
         Update: {
           billing_cycle?: string
           billing_emails?: string[] | null
+          billing_grace_days?: number
           blocking_exempt?: boolean
           blocking_exempt_reason?: string | null
           cancellation_reason?: string | null
@@ -51540,6 +51646,22 @@ export type Database = {
         }
         Returns: Json
       }
+      admin_list_billing_mora: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          o_amount_cents: number
+          o_block_date: string
+          o_blocking_exempt: boolean
+          o_days_overdue: number
+          o_due_date: string
+          o_grace_days: number
+          o_invoice_number: string
+          o_plan_code: string
+          o_school_id: string
+          o_school_name: string
+          o_state: string
+        }[]
+      }
       admin_list_enrollment_integrity_findings: {
         Args: { p_limit?: number; p_offset?: number; p_status?: string }
         Returns: Json
@@ -51633,6 +51755,10 @@ export type Database = {
       admin_set_billing_enabled: {
         Args: { p_enabled: boolean; p_school_id: string }
         Returns: Json
+      }
+      admin_set_billing_grace_days: {
+        Args: { p_days: number; p_school_id: string }
+        Returns: undefined
       }
       admin_set_blocking_exempt: {
         Args: { p_exempt: boolean; p_reason?: string; p_school_id: string }
@@ -55007,6 +55133,36 @@ export type Database = {
         Returns: boolean
       }
       match_live_report: { Args: { p_match: string }; Returns: Json }
+      mcp_asistencia_por_grupo: {
+        Args: {
+          p_desde: string
+          p_hasta: string
+          p_school_id: string
+          p_team_id?: string
+        }
+        Returns: {
+          excusas: number
+          faltas: number
+          personas: number
+          presentes: number
+          tarde: number
+          team_id: string
+        }[]
+      }
+      mcp_inscritos_por_grupo: {
+        Args: { p_school_id: string }
+        Returns: {
+          activos: number
+          team_id: string
+        }[]
+      }
+      mcp_limpieza: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          clientes_borrados: number
+          tokens_borrados: number
+        }[]
+      }
       merge_mesocycle_closing_review: {
         Args: { p_mesocycle_id: string; p_patch: Json }
         Returns: Json
@@ -56370,6 +56526,36 @@ export type Database = {
           p_sport: string
         }
         Returns: Json
+      }
+      school_billing_block_state: {
+        Args: { p_school_id: string }
+        Returns: Json
+      }
+      school_billing_gate: {
+        Args: { p_school_id: string; p_user_id: string }
+        Returns: string
+      }
+      school_billing_is_blocked: {
+        Args: { p_school_id: string }
+        Returns: boolean
+      }
+      school_billing_overdue: {
+        Args: { p_school_id: string }
+        Returns: {
+          amount_cents: number
+          block_date: string
+          days_overdue: number
+          due_date: string
+          grace_days: number
+          invoice_id: string
+          invoice_number: string
+          is_blocked: boolean
+          today_co: string
+        }[]
+      }
+      school_billing_role_level: {
+        Args: { p_school_id: string; p_user_id: string }
+        Returns: string
       }
       school_due_date: {
         Args: { p_month: number; p_school_id: string; p_year: number }
