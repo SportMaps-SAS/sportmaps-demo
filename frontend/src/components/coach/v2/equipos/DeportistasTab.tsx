@@ -38,6 +38,7 @@ import { useDeportistasEquipo, useEstadoPagoEquipo } from '../useCoachV2Data';
 import type { ObjetivoFelicitar } from '../felicitar';
 import { BotonesAltaDeportista } from './AltasDelProfe';
 import { HistorialDeportista } from './HistorialDeportista';
+import { FichaViva } from '@/components/ficha/FichaViva';
 import { useEntidadParaMapi } from '@/lib/mapiPantalla';
 import { LesionesDeportista } from '@/components/lesiones/LesionesDeportista';
 import { useLesionesEquipo } from '@/hooks/useLesionesClub';
@@ -256,6 +257,7 @@ export function DeportistasTab({ schoolId, teamId, nombreProfe, puedeFelicitar, 
               {conLesiones && (
                 <LesionesDeportista teamId={teamId} subjectType={sujetoDe(ficha).subject_type} subjectId={sujetoDe(ficha).subject_id} />
               )}
+              <FichaViva schoolId={schoolId} subjectType={sujetoDe(ficha).subject_type} subjectId={sujetoDe(ficha).subject_id} modo="staff" />
               <HistorialDeportista subjectType={sujetoDe(ficha).subject_type} subjectId={sujetoDe(ficha).subject_id} />
               {(() => {
                 const wa = whatsappAcudiente(ficha.telefonoAcudiente, ficha.nombre, nombreProfe);
