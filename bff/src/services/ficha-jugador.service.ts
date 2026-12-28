@@ -19,6 +19,7 @@
  *   - evaluación firmada: la familia SOLO ve `firmada`.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { calcularStatsTemporada, type StatJugador } from './football-season-stats.service';
 
 export type SubjectType = 'child' | 'profile' | 'unregistered';
 export type NivelFicha = 'admin' | 'coach' | 'familia';
@@ -211,6 +212,103 @@ export function edadEn(nacimiento: string | null, hoy: string): number | null {
     return e >= 0 ? e : null;
 }
 
+export type NivelPrueba = 'bajo' | 'medio' | 'bueno' | 'excelente';
+
+export interface Baremo {
+    school_id: string | null;
+    metric_key: string;
+    sexo: 'M' | 'F' | 'todos';
+    edad_min: number;
+    edad_max: number;
+    corte_medio: number;
+    corte_bueno: number;
+    corte_excelente: number;
+}
+
+export function normalizarSexo(g: string | null | undefined): 'M' | 'F' | null {
+    const x = (g ?? '').trim().toLowerCase();
+    if (['m', 'male', 'masculino', 'hombre', 'niño', 'nino', 'h'].includes(x)) return 'M';
+    if (['f', 'female', 'femenino', 'mujer', 'niña', 'nina'].includes(x)) return 'F';
+    return null;
+}
+
+/**
+ * Nivel de una prueba con el baremo de su edad y sexo. Misma regla que la función SQL
+ * `ficha_jugador_nivel_prueba`: el baremo del club gana al de SportMaps y el de su sexo al de
+ * «todos»; la dirección la dan los cortes (crecientes = más es mejor). Sin baremo → null:
+ * NUNCA se inventa un nivel.
+ */
+export function nivelPrueba(
+    schoolId: string, metricKey: string, valor: number | null, edad: number | null, sexo: string | null,
+    baremos: Baremo[],
+): NivelPrueba | null {
+    if (valor === null || edad === null) return null;
+    const s = normalizarSexo(sexo);
+    const b = baremos
+        .filter((x) => x.metric_key === metricKey && edad >= x.edad_min && edad <= x.edad_max
+            && (x.sexo === 'todos' || x.sexo === s) && (x.school_id === null || x.school_id === schoolId))
+        .sort((a, z) => Number(a.school_id === null) - Number(z.school_id === null) || Number(a.sexo === 'todos') - Number(z.sexo === 'todos'))[0];
+    if (!b) return null;
+    if (b.corte_excelente > b.corte_medio) {
+        return valor >= b.corte_excelente ? 'excelente' : valor >= b.corte_bueno ? 'bueno' : valor >= b.corte_medio ? 'medio' : 'bajo';
+    }
+    return valor <= b.corte_excelente ? 'excelente' : valor <= b.corte_bueno ? 'bueno' : valor <= b.corte_medio ? 'medio' : 'bajo';
+}
+
+export interface DefEstadistica { stat_key: string; nombre: string; fuente: string; orden: number; position_key: string; sport_key: string }
+export interface Estadistica { key: string; nombre: string; valor: number | null; unidad: string | null }
+
+/** Las 4 definiciones que le tocan: (deporte, posición) → (deporte, '*') → genérico. */
+export function elegirDefiniciones(defs: DefEstadistica[], sport: string | null, position: string | null): DefEstadistica[] {
+    const por = (sk: string, pk: string) => defs.filter((d) => d.sport_key === sk && d.position_key === pk).sort((a, b) => a.orden - b.orden);
+    if (sport && position && por(sport, position).length) return por(sport, position);
+    if (sport && por(sport, '*').length) return por(sport, '*');
+    return por('generico', '*');
+}
+
+const UNIDAD_STAT: Record<string, string> = { minutos: 'min', asistencia_pct: '%', antiguedad: 'meses' };
+
+/**
+ * Valor de cada estadística de temporada. Todo se LEE de lo ya capturado. Lo que no hay
+ * (fuente sin construir, dato no cargado) queda en null = «Sin datos todavía»; nunca 0 inventado,
+ * salvo los conteos de un jugador que sí tiene alineaciones.
+ */
+export function valoresEstadisticas(
+    defs: DefEstadistica[],
+    ctx: { futbol: StatJugador | null; lineupCode: string | null; asistenciaTemporada: Asistencia; evaluacionesFirmadas: number; antiguedadMeses: number | null },
+): Estadistica[] {
+    return defs.map((d) => {
+        let valor: number | null = null;
+        const f = ctx.futbol;
+        switch (d.stat_key) {
+            case 'partidos': valor = d.fuente.startsWith('futbol') ? (f ? f.matches_played : 0) : null; break;
+            case 'minutos': valor = f ? f.minutes_played : 0; break;
+            case 'goles': valor = f ? f.goals : 0; break;
+            case 'asistencias': valor = f ? f.assists : 0; break;
+            case 'vallas_invictas': valor = f ? (ctx.lineupCode === 'defensa' ? f.clean_sheets_def : f.clean_sheets_gk) : 0; break;
+            case 'atajadas': valor = f ? f.saves : null; break;
+            case 'asistencia_pct': valor = ctx.asistenciaTemporada.pct; break;
+            case 'sesiones': valor = ctx.asistenciaTemporada.presentes + ctx.asistenciaTemporada.tarde; break;
+            case 'evaluaciones': valor = ctx.evaluacionesFirmadas; break;
+            case 'antiguedad': valor = ctx.antiguedadMeses; break;
+            default: valor = null; // competencias (natación) y partido_stats: llegan en U6
+        }
+        return { key: d.stat_key, nombre: d.nombre, valor, unidad: UNIDAD_STAT[d.stat_key] ?? null };
+    });
+}
+
+export interface PruebaFisica { metric_key: string; nombre: string; unidad: string | null; valor: number; fecha: string; nivel: NivelPrueba | null }
+
+const CLAVES_PRUEBA = ['velocidad_30m', 'salto_vertical_cmj', 'agilidad_t_test', 'yoyo_ir1', 'salto_largo_cm', 'course_navette_etapas', 'fuerza_prension_kg'];
+const CLAVES_MEDIDA = ['estatura_cm', 'peso_kg', 'envergadura_cm'];
+
+/** Último resultado de cada clave con fecha ≤ hasta (lo vigente en ese periodo). */
+export function ultimoPorClave<T extends { metric_key: string; fecha: string }>(filas: T[], hasta: string): Map<string, T> {
+    const m = new Map<string, T>();
+    for (const f of [...filas].filter((x) => x.fecha <= hasta).sort((a, b) => (a.fecha < b.fecha ? -1 : 1))) m.set(f.metric_key, f);
+    return m;
+}
+
 // ---------------------------------------------------------------------------
 // Forma de salida
 // ---------------------------------------------------------------------------
@@ -236,6 +334,8 @@ export interface FichaJugador {
         deporte: string | null;
         posicion: { key: string; sigla: string; nombre: string; zona_texto: string | null } | null;
         lado_habil: string | null;
+        /** Última medición vigente en el periodo (performance_entries). Lo que no hay no se muestra. */
+        medidas: { estatura_cm: number | null; peso_kg: number | null; envergadura_cm: number | null };
     };
     periodo: {
         id: string; nombre: string; tipo: string; inicio: string; fin: string; estado: string; califica: boolean;
@@ -249,6 +349,10 @@ export interface FichaJugador {
     serie: PuntoSerie[];
     avance: Avance | null;
     asistencia: Asistencia;
+    /** Las 4 de su deporte y posición, de la temporada del periodo. null = «Sin datos todavía». */
+    estadisticas: Estadistica[];
+    temporada: number;
+    pruebas: PruebaFisica[];
     historial_manual: { anio: number; club: string; categoria: string | null; rol: string | null; partidos: number | null }[];
     textos: { fortalezas: string | null; a_mejorar: string | null; objetivos: string | null } | null;
     /** Solo admin/coach. */
@@ -270,6 +374,17 @@ export interface OpcionesFicha {
 }
 
 type Fila = Record<string, any>;
+
+/** Evaluación con sus puntajes y media ya resueltos (lo que usa el armador). */
+interface EvaluacionCompleta extends EvaluacionLeve {
+    periodo_id: string | null;
+    periodo_inicio: string;
+    fortalezas: string | null;
+    a_mejorar: string | null;
+    objetivos: string | null;
+    firmada_en: string | null;
+    media: number | null;
+}
 const num = (v: any): number | null => (v === null || v === undefined ? null : Number(v));
 
 async function leer(q: PromiseLike<{ data: any; error: any }>, que: string): Promise<Fila[]> {
@@ -296,7 +411,7 @@ export async function armarFicha(db: SupabaseClient, o: OpcionesFicha): Promise<
     const hoy = o.hoy ?? new Date().toISOString().slice(0, 10);
 
     // 1. Deportista (columnas explícitas; nunca documento, salud ni contacto).
-    const colsSujeto = o.subjectType === 'profile' ? 'id, full_name, avatar_url, date_of_birth' : 'id, full_name, avatar_url, date_of_birth, school_id';
+    const colsSujeto = o.subjectType === 'profile' ? 'id, full_name, avatar_url, date_of_birth, gender' : 'id, full_name, avatar_url, date_of_birth, gender, school_id';
     const suj = (await leer((db as any).from(SUJETO_TABLA[o.subjectType]).select(colsSujeto).eq('id', o.subjectId), 'sujeto'))[0];
     if (!suj) return null;
     if (o.subjectType !== 'profile' && suj.school_id !== o.schoolId) return null;
@@ -323,7 +438,7 @@ export async function armarFicha(db: SupabaseClient, o: OpcionesFicha): Promise<
         teamId ? leer((db as any).from('teams').select('id, name, sport').eq('id', teamId), 'equipo') : Promise.resolve([]),
         perfil?.sport_key && perfil?.position_key
             ? leer((db as any).from('ficha_jugador_posiciones')
-                .select('school_id, position_key, sigla, nombre, zona_texto')
+                .select('school_id, position_key, sigla, nombre, zona_texto, lineup_code')
                 .eq('sport_key', perfil.sport_key).eq('position_key', perfil.position_key).eq('activo', true), 'posicion')
             : Promise.resolve([]),
         teamId
@@ -348,12 +463,12 @@ export async function armarFicha(db: SupabaseClient, o: OpcionesFicha): Promise<
             leer((db as any).from('ficha_jugador_evaluacion_firmas').select('evaluacion_id, nombre_impreso, cargo, firmado_en').in('evaluacion_id', ids), 'firmas'),
         ])
         : [[], [], []];
-    const evals = evalsDb.map((e) => {
+    const evals: EvaluacionCompleta[] = evalsDb.map((e) => {
         const puntajes = aPuntajes(puntajesDb.filter((p) => p.evaluacion_id === e.id));
         const m = mediasDb.find((x) => x.evaluacion_id === e.id);
         // La media congelada manda; en borrador se calcula con la misma fórmula.
         const mediaCalc = e.status === 'firmada' && m ? { media: num(m.media), completa: !!m.completa } : mediaPonderada(puntajes);
-        return { ...e, puntajes, media: mediaCalc.media, status: e.status as 'borrador' | 'firmada' };
+        return { ...e, puntajes, media: mediaCalc.media, status: e.status as 'borrador' | 'firmada' } as EvaluacionCompleta;
     });
 
     // 5. Periodo elegido: el pedido; si no, el más reciente CON evaluación; si no, el que contiene hoy.
@@ -401,13 +516,67 @@ export async function armarFicha(db: SupabaseClient, o: OpcionesFicha): Promise<
     const verMedia = esStaff || o.verMedia;
     const mediaOculta = !verMedia && mediaPeriodo !== null;
 
-    // 9. Asistencia del mismo rango del periodo (o de la temporada en curso si no hay periodo).
+    // 9. Asistencia: una sola lectura de la temporada; el periodo (mismo rango que «Día por día»)
+    //    y la temporada se calculan en memoria sobre las mismas filas.
     const desde = periodo?.inicio ?? `${hoy.slice(0, 4)}-01-01`;
     const hasta = periodo?.fin ?? `${hoy.slice(0, 4)}-12-31`;
+    const temporada = Number(hasta.slice(0, 4));
+    const tIni = `${temporada}-01-01`, tFin = `${temporada}-12-31`;
     const asistFilas = await leer((db as any).from('attendance_records')
         .select('status, excuse_reason, attendance_date')
         .eq('school_id', o.schoolId).eq(ASIST_COL[o.subjectType], o.subjectId)
-        .gte('attendance_date', desde).lte('attendance_date', hasta), 'asistencia');
+        .gte('attendance_date', desde < tIni ? desde : tIni).lte('attendance_date', hasta > tFin ? hasta : tFin), 'asistencia');
+    const aAsist = (f: Fila) => ({ status: String(f.status), excuse_reason: f.excuse_reason ?? null });
+    const asistencia = calcularAsistencia(asistFilas.filter((f) => f.attendance_date >= desde && f.attendance_date <= hasta).map(aAsist));
+    const asistenciaTemporada = calcularAsistencia(asistFilas.filter((f) => f.attendance_date >= tIni && f.attendance_date <= tFin).map(aAsist));
+
+    // 9b. Estadísticas de temporada (las 4 de su deporte y posición) y pruebas físicas.
+    const sportKey: string | null = perfil?.sport_key ?? equipo?.sport ?? null;
+    const defsDb = await leer((db as any).from('ficha_jugador_estadisticas_def')
+        .select('sport_key, position_key, stat_key, nombre, fuente, orden').in('sport_key', [sportKey ?? 'generico', 'generico']), 'estadisticas_def');
+    const defs = elegirDefiniciones(defsDb as any, sportKey, perfil?.position_key ?? null);
+    const usaFutbol = defs.some((d) => d.fuente.startsWith('futbol_')) && !!teamId;
+    const futbol = usaFutbol
+        ? (await calcularStatsTemporada(db, { schoolId: o.schoolId, teamId: teamId!, from: tIni, to: tFin }))
+            .stats.find((x) => x.subject_type === o.subjectType && x.subject_id === o.subjectId) ?? null
+        : null;
+    const evaluacionesFirmadas = evals.filter((e) => e.status === 'firmada').length;
+    const primeraInscripcion = inscr.map((e) => String(e.created_at ?? '')).filter(Boolean).sort()[0];
+    const antiguedadMeses = primeraInscripcion
+        ? Math.max(0, (Number(hoy.slice(0, 4)) - Number(primeraInscripcion.slice(0, 4))) * 12 + Number(hoy.slice(5, 7)) - Number(primeraInscripcion.slice(5, 7)))
+        : null;
+    const estadisticas = valoresEstadisticas(defs, { futbol, lineupCode: posFila?.lineup_code ?? null, asistenciaTemporada, evaluacionesFirmadas, antiguedadMeses });
+
+    const clavesFisicas = [...CLAVES_PRUEBA, ...CLAVES_MEDIDA];
+    const entradas = (await leer((db as any).from('performance_entries')
+        .select('metric_key, value, recorded_at, context_type')
+        .eq('school_id', o.schoolId).eq('subject_type', o.subjectType).eq('subject_id', o.subjectId)
+        .in('metric_key', clavesFisicas), 'pruebas'))
+        .filter((e) => e.value !== null && e.value !== undefined)
+        .map((e) => ({ metric_key: String(e.metric_key), valor: Number(e.value), fecha: String(e.recorded_at).slice(0, 10), contexto: String(e.context_type ?? '') }));
+    const vigentes = ultimoPorClave(entradas, hasta);
+    const clavesConPrueba = CLAVES_PRUEBA.filter((k) => vigentes.has(k) && vigentes.get(k)!.contexto !== 'ficha');
+    const [defsMetricas, baremosDb] = clavesConPrueba.length
+        ? await Promise.all([
+            leer((db as any).from('sport_metric_definitions').select('metric_key, display_name, unit').in('metric_key', clavesConPrueba), 'metricas'),
+            leer((db as any).from('ficha_jugador_baremos')
+                .select('school_id, metric_key, sexo, edad_min, edad_max, corte_medio, corte_bueno, corte_excelente').in('metric_key', clavesConPrueba), 'baremos'),
+        ])
+        : [[], []];
+    const baremos: Baremo[] = baremosDb.map((b) => ({
+        school_id: b.school_id ?? null, metric_key: String(b.metric_key), sexo: b.sexo, edad_min: Number(b.edad_min), edad_max: Number(b.edad_max),
+        corte_medio: Number(b.corte_medio), corte_bueno: Number(b.corte_bueno), corte_excelente: Number(b.corte_excelente),
+    }));
+    const pruebas: PruebaFisica[] = clavesConPrueba.map((k) => {
+        const v = vigentes.get(k)!;
+        const d = defsMetricas.find((x) => x.metric_key === k);
+        return {
+            metric_key: k, nombre: String(d?.display_name ?? k), unidad: d?.unit ?? null, valor: v.valor, fecha: v.fecha,
+            // Edad cumplida a la FECHA de la prueba, no a hoy.
+            nivel: nivelPrueba(o.schoolId, k, v.valor, edadEn(suj.date_of_birth ?? null, v.fecha), suj.gender ?? null, baremos),
+        };
+    });
+    const medida = (k: string) => vigentes.get(k)?.valor ?? null;
 
     // 10. Historial declarado por el club, observaciones del club, firmas.
     const [historial, extra] = await Promise.all([
@@ -443,6 +612,7 @@ export async function armarFicha(db: SupabaseClient, o: OpcionesFicha): Promise<
             deporte: perfil?.sport_key ?? equipo?.sport ?? null,
             posicion: posFila ? { key: String(posFila.position_key), sigla: String(posFila.sigla), nombre: String(posFila.nombre), zona_texto: posFila.zona_texto ?? null } : null,
             lado_habil: perfil?.lado_habil ?? null,
+            medidas: { estatura_cm: medida('estatura_cm'), peso_kg: medida('peso_kg'), envergadura_cm: medida('envergadura_cm') },
         },
         periodo: periodo ? {
             id: periodo.id, nombre: periodo.nombre, tipo: periodo.tipo, inicio: periodo.inicio, fin: periodo.fin,
@@ -455,7 +625,10 @@ export async function armarFicha(db: SupabaseClient, o: OpcionesFicha): Promise<
         // Sin permiso para la media, la línea de medias y sus deltas tampoco salen.
         serie: verMedia ? serie : serie.map((s) => ({ ...s, media: null })),
         avance: avance && !verMedia ? { ...avance, media_vs_anterior: null, media_vs_inicio: null } : avance,
-        asistencia: calcularAsistencia(asistFilas.map((f) => ({ status: String(f.status), excuse_reason: f.excuse_reason ?? null }))),
+        asistencia,
+        estadisticas,
+        temporada,
+        pruebas,
         historial_manual: historial.map((h) => ({
             anio: Number(h.anio), club: String(h.club_nombre), categoria: h.categoria ?? null, rol: h.rol ?? null, partidos: num(h.partidos),
         })),
