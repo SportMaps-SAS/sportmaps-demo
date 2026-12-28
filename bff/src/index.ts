@@ -123,6 +123,7 @@ import ogPreviewRouter from './routes/og-preview.routes';
 import certificatesRouter from './routes/certificates';
 import athleteReportsPdfRouter from './routes/athlete-reports-pdf';
 import bateriaRouter from './routes/bateria.routes';
+import fichaJugadorRouter from './routes/ficha-jugador.routes';
 import bateriaEnviosRouter from './routes/bateria-envios.routes';
 import bateriaIaRouter from './routes/bateria-ia.routes';
 import equipmentActaRouter from './routes/equipment.route';
@@ -591,6 +592,8 @@ app.use('/api/v1/bateria/ia', generalLimiter, bateriaIaRouter);
 // Informe por WhatsApp a quien no tiene cuenta (aspirantes).
 app.use('/api/v1/bateria', generalLimiter, bateriaEnviosRouter);
 app.use('/api/v1/bateria', generalLimiter, bateriaRouter);
+// Ficha del deportista (U3): lectura de la ficha viva, autorizada con ficha_jugador_puede_ver.
+app.use('/api/v1/fichas', generalLimiter, fichaJugadorRouter);
 app.use('/api/v1/join-qr', generalLimiter, joinQrRouter);
 app.use('/api/v1/access', generalLimiter, accessApiRouter);
 // Canal para scripts locales (SDK pyzk, ej. scripts/gymrm-door-bridge/) que
