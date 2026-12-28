@@ -105,6 +105,7 @@ export default function JoinSchoolPublicPage() {
   const [authTab, setAuthTab] = useState<'login' | 'register'>('register');
   const [authLoading, setAuthLoading] = useState(false);
   const { captchaToken, captchaWidget, resetCaptcha, captchaPendiente } = useTurnstile();
+  const captchaActivo = captchaPendiente || !!captchaToken;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [parentName, setParentName] = useState('');
@@ -330,7 +331,11 @@ export default function JoinSchoolPublicPage() {
       if (error) throw error;
       // Si la confirmación de email es opcional, ya hay session. Si no, intentamos signIn.
       if (!signUp.session) {
-        const { error: signInErr } = await supabase.auth.signInWithPassword({ email, password });
+        // El token de captcha es de UN solo uso y el signUp ya lo gastó: con el captcha activo
+        // no se puede reintentar el signIn aquí; se le pide confirmar el correo y volver.
+        const { error: signInErr } = captchaActivo
+          ? { error: new Error('captcha') }
+          : await supabase.auth.signInWithPassword({ email, password });
         if (signInErr) {
           toast({
             title: 'Cuenta creada',
