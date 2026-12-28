@@ -71,6 +71,31 @@ export function leerPreferencia(userId?: string | null): PreferenciaV2 {
   }
 }
 
+/**
+ * Último tipo de cuenta que respondió el BFF para este usuario en esta escuela.
+ * Permite decidir la V2 sin esperar la red: la pantalla nunca se frena por esto.
+ */
+const claveTipoCuenta = (userId: string, schoolId: string) => `sm_escuela_tipo:${userId}:${schoolId}`;
+
+export function recordarTipoCuenta(userId: string | null | undefined, schoolId: string | null | undefined, tipo: 'real' | 'test'): void {
+  if (!userId || !schoolId) return;
+  try {
+    window.localStorage.setItem(claveTipoCuenta(userId, schoolId), tipo);
+  } catch {
+    // Sin almacenamiento (modo privado, cuota llena): se decide con la respuesta del BFF.
+  }
+}
+
+export function leerTipoCuenta(userId: string | null | undefined, schoolId: string | null | undefined): 'real' | 'test' | null {
+  if (!userId || !schoolId) return null;
+  try {
+    const v = window.localStorage.getItem(claveTipoCuenta(userId, schoolId));
+    return v === 'real' || v === 'test' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Para código fuera de React (menús, redirecciones). */
 export function escuelaV2Activa(tipoCuenta?: TipoCuenta, pilotoEscuela?: boolean | null, userId?: string | null): boolean {
   return resolverEscuelaV2({
