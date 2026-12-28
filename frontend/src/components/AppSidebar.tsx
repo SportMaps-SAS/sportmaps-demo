@@ -268,6 +268,13 @@ export function AppSidebar() {
     if (activeGroupTitle) setOpenGroup(activeGroupTitle);
   }, [activeGroupTitle]);
 
+  // «Más» de la barra inferior (MobileBottomNav vive fuera del proveedor del menú).
+  useEffect(() => {
+    const abrir = () => { if (isMobile) setOpenMobile(true); };
+    window.addEventListener('sm:abrir-menu', abrir);
+    return () => window.removeEventListener('sm:abrir-menu', abrir);
+  }, [isMobile, setOpenMobile]);
+
   const toggleGroup = (title: string) => {
     setOpenGroup(prev => {
       const next = prev === title ? null : title;

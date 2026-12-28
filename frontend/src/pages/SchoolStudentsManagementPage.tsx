@@ -32,6 +32,7 @@ import { formatHourBankMinutes } from '@/lib/hourBank';
 import { StudentReportPanel } from '@/components/access/StudentReportPanel';
 import { ServiciosAdicionalesCard } from '@/components/students/ServiciosAdicionalesCard';
 import { useToast } from '@/hooks/use-toast';
+import { useEscuelaV2 } from '@/hooks/useEscuelaV2';
 import { useMemberships } from '@/hooks/useMemberships';
 import { MembershipBadge } from '@/components/memberships/MembershipBadge';
 import { z } from 'zod';
@@ -258,6 +259,7 @@ const getPlanKey = (student: any): string | null =>
 const NOMBRE_COLLATOR = new Intl.Collator('es', { sensitivity: 'base', numeric: true });
 
 export default function SchoolStudentsManagementPage() {
+  const { activa: escuelaV2 } = useEscuelaV2();
   const { user, profile } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -1643,7 +1645,7 @@ export default function SchoolStudentsManagementPage() {
     <div className="space-y-6 animate-in fade-in duration-500">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">Atletas</h1>
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">{escuelaV2 ? 'Deportistas' : 'Atletas'}</h1>
           <p className="text-muted-foreground mt-1 text-sm">
             {totalBranches > 1 ? (
               // Multisede (S1): deja claro qué sede está mirando el selector del menú.
