@@ -18,12 +18,14 @@ import {
 import { User, Shield, Activity, Heart, Save, Loader2, Camera, Lock } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { useTurnstile } from '@/components/auth/TurnstileCaptcha';
 import { getAgeCategory } from '@/lib/athlete/queries';
 import { comprimirParaSubir } from '@/lib/imageCompression';
 
 export function AthleteProfileTabs() {
   const { user, profile, updateProfile } = useAuth();
   const { toast } = useToast();
+  const { captchaToken, captchaWidget, resetCaptcha, captchaPendiente } = useTurnstile();
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
 
@@ -368,10 +370,21 @@ export function AthleteProfileTabs() {
                 <span className="text-xs text-muted-foreground">No editable</span>
               </div>
             </div>
+            {captchaWidget}
             <Button
               variant="outline"
+              disabled={captchaPendiente}
               onClick={async () => {
-                await supabase.auth.resetPasswordForEmail(profile?.email || '');
+                const { error } = await supabase.auth.resetPasswordForEmail(profile?.email || '', { captchaToken });
+                resetCaptcha(); // el token es de un solo uso
+                if (error) {
+                  toast({
+                    title: 'No pudimos enviar el correo',
+                    description: 'Inténtalo de nuevo en un momento.',
+                    variant: 'destructive',
+                  });
+                  return;
+                }
                 toast({
                   title: 'Email enviado',
                   description: 'Revisa tu correo para cambiar tu contraseña.',
