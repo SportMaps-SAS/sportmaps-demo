@@ -24,6 +24,13 @@ export type PreferenciaV2 = 'on' | 'off' | null;
 
 export const CLAVE_ESCUELA_V2 = 'sm_escuela_v2';
 
+/**
+ * La preferencia es POR USUARIO: en un navegador compartido, lo que un dueño
+ * probó con `?v2=escuela` no se le aplica al siguiente que inicie sesión.
+ * Sin id de usuario (sesión sin resolver) se usa la clave base.
+ */
+export const claveEscuelaV2 = (userId?: string | null) => (userId ? `${CLAVE_ESCUELA_V2}:${userId}` : CLAVE_ESCUELA_V2);
+
 export interface EntradaEscuelaV2 {
   /** `entitlements.account_type`. */
   tipoCuenta?: TipoCuenta;
@@ -49,14 +56,15 @@ export function resolverEscuelaV2(e: EntradaEscuelaV2): boolean {
  * Lee `?v2=` de la URL y la preferencia guardada; aplica lo que pida la URL.
  * Separada de `resolverEscuelaV2` para que esta siga siendo pura.
  */
-export function leerPreferencia(): PreferenciaV2 {
+export function leerPreferencia(userId?: string | null): PreferenciaV2 {
   try {
+    const clave = claveEscuelaV2(userId);
     if (typeof window === 'undefined') return null;
     const param = new URLSearchParams(window.location.search).get('v2');
-    if (param === 'escuela') { window.localStorage.setItem(CLAVE_ESCUELA_V2, 'on'); return 'on'; }
-    if (param === 'clasica') { window.localStorage.setItem(CLAVE_ESCUELA_V2, 'off'); return 'off'; }
-    if (param === 'auto') { window.localStorage.removeItem(CLAVE_ESCUELA_V2); return null; }
-    const guardada = window.localStorage.getItem(CLAVE_ESCUELA_V2);
+    if (param === 'escuela') { window.localStorage.setItem(clave, 'on'); return 'on'; }
+    if (param === 'clasica') { window.localStorage.setItem(clave, 'off'); return 'off'; }
+    if (param === 'auto') { window.localStorage.removeItem(clave); return null; }
+    const guardada = window.localStorage.getItem(clave);
     return guardada === 'on' || guardada === 'off' ? guardada : null;
   } catch {
     return null;
@@ -64,11 +72,11 @@ export function leerPreferencia(): PreferenciaV2 {
 }
 
 /** Para código fuera de React (menús, redirecciones). */
-export function escuelaV2Activa(tipoCuenta?: TipoCuenta, pilotoEscuela?: boolean | null): boolean {
+export function escuelaV2Activa(tipoCuenta?: TipoCuenta, pilotoEscuela?: boolean | null, userId?: string | null): boolean {
   return resolverEscuelaV2({
     tipoCuenta,
     pilotoEscuela,
-    preferencia: leerPreferencia(),
+    preferencia: leerPreferencia(userId),
     envFlag: import.meta.env.VITE_ESCUELA_V2,
   });
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CLAVE_ESCUELA_V2, escuelaV2Activa, leerPreferencia, resolverEscuelaV2 } from './escuelaV2';
+import { CLAVE_ESCUELA_V2, claveEscuelaV2, escuelaV2Activa, leerPreferencia, resolverEscuelaV2 } from './escuelaV2';
 
 describe('resolverEscuelaV2 (pura)', () => {
   it('escuela real: clásica por defecto', () => {
@@ -68,5 +68,34 @@ describe('interruptor del navegador (?v2=)', () => {
     vi.stubEnv('VITE_ESCUELA_V2', 'false');
     window.localStorage.setItem(CLAVE_ESCUELA_V2, 'on');
     expect(escuelaV2Activa('test')).toBe(false);
+  });
+});
+
+describe('la preferencia es por usuario', () => {
+  beforeEach(() => { window.localStorage.clear(); window.history.replaceState({}, '', '/'); });
+  afterEach(() => { window.localStorage.clear(); window.history.replaceState({}, '', '/'); });
+
+  it('lo que un usuario enciende no se le aplica a otro del mismo navegador', () => {
+    window.history.replaceState({}, '', '/?v2=escuela');
+    expect(leerPreferencia('ana')).toBe('on');
+    window.history.replaceState({}, '', '/dashboard');
+    expect(leerPreferencia('ana')).toBe('on');
+    expect(leerPreferencia('beto')).toBeNull();
+    expect(escuelaV2Activa('real', undefined, 'beto')).toBe(false);
+    expect(window.localStorage.getItem(claveEscuelaV2('ana'))).toBe('on');
+    expect(window.localStorage.getItem(CLAVE_ESCUELA_V2)).toBeNull();
+  });
+
+  it('?v2=auto solo olvida la preferencia de quien lo pide', () => {
+    window.localStorage.setItem(claveEscuelaV2('ana'), 'on');
+    window.localStorage.setItem(claveEscuelaV2('beto'), 'on');
+    window.history.replaceState({}, '', '/?v2=auto');
+    expect(leerPreferencia('ana')).toBeNull();
+    expect(window.localStorage.getItem(claveEscuelaV2('beto'))).toBe('on');
+  });
+
+  it('una preferencia de la clave sin usuario no se le cuela a un usuario concreto', () => {
+    window.localStorage.setItem(CLAVE_ESCUELA_V2, 'on');
+    expect(leerPreferencia('ana')).toBeNull();
   });
 });
