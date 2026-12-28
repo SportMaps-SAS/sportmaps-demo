@@ -10,6 +10,7 @@ import { useNavigate } from 'react-router-dom';
 import { useToast } from '@/hooks/use-toast';
 import { Eye, EyeOff, Lock, Mail, User, Users, UserCircle } from 'lucide-react';
 import { savePendingEnrollment } from '@/lib/pending-enrollment';
+import { useTurnstile } from '@/components/auth/TurnstileCaptcha';
 
 interface EnrollmentAuthModalProps {
   open: boolean;
@@ -31,6 +32,7 @@ export function EnrollmentAuthModal({ open, onOpenChange, team, school }: Enroll
   const [loading, setLoading] = useState(false);
   const [selectedRole, setSelectedRole] = useState<'parent' | 'athlete'>('parent');
   const { signIn, signUp } = useAuth();
+  const { captchaToken, captchaWidget, resetCaptcha, captchaPendiente } = useTurnstile();
   const { toast } = useToast();
   const navigate = useNavigate();
 
@@ -67,7 +69,7 @@ export function EnrollmentAuthModal({ open, onOpenChange, team, school }: Enroll
     setLoading(true);
 
     try {
-      await signIn(loginEmail, loginPassword);
+      await signIn(loginEmail, loginPassword, captchaToken);
       toast({
         title: '¡Bienvenido!',
         description: 'Has iniciado sesión correctamente',
@@ -80,6 +82,7 @@ export function EnrollmentAuthModal({ open, onOpenChange, team, school }: Enroll
         variant: 'destructive',
       });
     } finally {
+      resetCaptcha();
       setLoading(false);
     }
   };
@@ -111,7 +114,7 @@ export function EnrollmentAuthModal({ open, onOpenChange, team, school }: Enroll
       await signUp(registerEmail, registerPassword, {
         full_name: registerName,
         role: selectedRole
-      });
+      }, captchaToken);
 
       toast({
         title: '¡Registro exitoso!',
@@ -126,6 +129,7 @@ export function EnrollmentAuthModal({ open, onOpenChange, team, school }: Enroll
         variant: 'destructive',
       });
     } finally {
+      resetCaptcha();
       setLoading(false);
     }
   };
@@ -273,11 +277,13 @@ export function EnrollmentAuthModal({ open, onOpenChange, team, school }: Enroll
                 </div>
               </div>
 
+              {captchaWidget}
+
               <Button 
                 type="submit" 
                 className="w-full h-12 text-lg font-bold"
                 style={{ backgroundColor: selectedRole === 'parent' ? '#248223' : '#FB9F1E' }}
-                disabled={loading}
+                disabled={loading || captchaPendiente}
               >
                 {loading ? 'Creando cuenta...' : 'Crear Cuenta'}
               </Button>
@@ -324,10 +330,12 @@ export function EnrollmentAuthModal({ open, onOpenChange, team, school }: Enroll
                 </div>
               </div>
 
+              {captchaWidget}
+
               <Button 
                 type="submit" 
                 className="w-full h-12 text-lg font-bold bg-[#248223] hover:bg-[#248223]/90" 
-                disabled={loading}
+                disabled={loading || captchaPendiente}
               >
                 {loading ? 'Iniciando sesión...' : 'Iniciar Sesión'}
               </Button>

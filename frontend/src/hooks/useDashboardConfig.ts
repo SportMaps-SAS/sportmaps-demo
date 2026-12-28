@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { DashboardConfig, UserRole } from '@/types/dashboard';
 import { DashboardStats } from './useDashboardStats';
 import { QUICK_ACTIONS_CATALOG_SCHOOL, DEFAULT_QUICK_ACTIONS_SCHOOL } from '@/config/quickActionsCatalog';
+import { rutaVigente } from '@/lib/v2/retiradas';
 import {
   Users,
   Calendar,
@@ -92,13 +93,13 @@ export function useDashboardConfig(
         { id: 'enroll_program', title: 'Inscribirse en Equipo', description: 'Busca una academia y únete.', icon: Trophy, href: '/explore', completed: false }
       ],
       wellness_professional: [
-        { id: 'complete_profile', title: 'Perfil Profesional', description: 'Tarjeta profesional, especialidad y datos.', icon: Heart, href: '/vendor/onboarding', completed: false },
+        { id: 'complete_profile', title: 'Perfil Profesional', description: 'Tarjeta profesional, especialidad y datos.', icon: Heart, href: '/vendor/public-profile', completed: false },
         { id: 'set_availability', title: 'Tu disponibilidad', description: 'Define tus horarios de atención.', icon: Clock, href: '/disponibilidad', completed: false },
         { id: 'add_patient', title: 'Primer paciente', description: 'Registra un paciente y su consentimiento.', icon: Users, href: '/pacientes', completed: false }
       ],
       store_owner: [
         { id: 'create_store', title: 'Configurar Tienda', description: 'Nombre y detalles de tu comercio.', icon: ShoppingBag, href: '/settings', completed: false },
-        { id: 'add_product', title: 'Primer Producto', description: 'Sube artículos al catálogo.', icon: Plus, href: '/products', completed: false }
+        { id: 'add_product', title: 'Primer Producto', description: 'Sube artículos al catálogo.', icon: Plus, href: rutaVigente('/products'), completed: false }
       ],
       organizer: [
         { id: 'complete_profile', title: 'Perfil de Organizador', description: 'Datos fiscales y de contacto.', icon: UserCircle, href: '/profile', completed: false },
@@ -358,7 +359,7 @@ export function useDashboardConfig(
           ],
           activities: [],
           quickActions: [
-            { label: 'Ver Productos', icon: ShoppingBag, href: '/products', variant: 'default' },
+            { label: 'Ver Productos', icon: ShoppingBag, href: rutaVigente('/products'), variant: 'default' },
             { label: 'Ver Pedidos', icon: Clock, href: '/orders', variant: 'outline' },
             { label: 'Inventario', icon: BarChart3, href: '/inventory', variant: 'outline' }
           ],
@@ -442,6 +443,25 @@ export function useDashboardConfig(
             { label: 'Mis torneos', icon: Trophy, href: '/school/tournaments', variant: 'outline' }
           ],
           onboardingSteps: onboardingConfigs.organizer
+        };
+
+      // Community manager: solo Comunicación. DashboardPage la manda a /whatsapp;
+      // esto es el respaldo si alguna pantalla pinta su panel.
+      case 'community_manager':
+        return {
+          role: 'community_manager' as UserRole,
+          title: 'Comunicación',
+          description: 'WhatsApp, campañas y anuncios de la escuela',
+          stats: [
+            { title: 'WhatsApp', value: '→', description: 'Conversaciones y campañas', icon: Bell },
+            { title: 'Notificaciones', value: stats.unreadNotifications, description: 'Sin leer', icon: Bell },
+          ],
+          activities: [],
+          quickActions: [
+            { label: 'WhatsApp', icon: Bell, href: '/whatsapp', variant: 'default' },
+            { label: 'Anuncios', icon: Bell, href: '/announcements', variant: 'outline' },
+          ],
+          onboardingSteps: []
         };
 
       case 'accountant':

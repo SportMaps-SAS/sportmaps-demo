@@ -5,6 +5,7 @@ import { Smartphone, Store, MapPin, CreditCard } from 'lucide-react';
 import { MobileAppPreviewModal } from '@/components/modals/MobileAppPreviewModal';
 import { useNavigate } from 'react-router-dom';
 import { SHOW_EXPLORE } from '@/lib/feature-flags';
+import { rutaVigente } from '@/lib/v2/retiradas';
 
 export function DemoQuickLinks() {
   const [showMobileModal, setShowMobileModal] = useState(false);
@@ -49,7 +50,7 @@ export function DemoQuickLinks() {
           <Button
             variant="outline"
             className="h-auto flex-col gap-2 p-4"
-            onClick={() => navigate('/shop')}
+            onClick={() => navigate(rutaVigente('/shop'))}
           >
             <Store className="h-6 w-6 text-primary" />
             <span className="text-xs text-center">Tienda Uniformes</span>

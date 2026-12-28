@@ -27,6 +27,21 @@ export interface SiblingPreview {
   amount: number;
 }
 
+/** Propuesta de hermano que devuelve first-payment-preview (por correo/teléfono del acudiente). */
+export interface SiblingSuggestion {
+  suggested_child_id: string | null;
+  suggested_name: string | null;
+  matched_by: Array<'email' | 'phone'>;
+  ambiguous: boolean;
+  candidates: Array<{ child_id: string; full_name: string; matched_by: Array<'email' | 'phone'> }>;
+}
+
+/** «el correo», «el teléfono» o «el correo y el teléfono» del acudiente. */
+export function siblingMatchText(by: Array<'email' | 'phone'>): string {
+  const parts = [by.includes('email') ? 'el correo' : null, by.includes('phone') ? 'el teléfono' : null].filter(Boolean);
+  return parts.join(' y ');
+}
+
 /** 2 → «2.º». */
 export function siblingOrdinal(n: number): string {
   return `${n}.º`;
@@ -224,7 +239,7 @@ export function siblingRankText(m: SiblingFamilyMember): string {
  * (unlink_sibling, solo filas via='vinculo'). Solo admin/owner: el caller
  * decide si se monta; la base vuelve a exigirlo (42501).
  */
-export function SiblingFamilySection({ schoolId, childId }: { schoolId: string; childId: string }) {
+export function SiblingFamilySection({ schoolId, childId, onChanged }: { schoolId: string; childId: string; onChanged?: () => void }) {
   const { toast } = useToast();
   const [family, setFamily] = useState<SiblingFamilyMember[]>([]);
   const [loading, setLoading] = useState(true);
@@ -260,6 +275,7 @@ export function SiblingFamilySection({ schoolId, childId }: { schoolId: string; 
     setPickedId(null);
     setPickerOpen(false);
     load();
+    onChanged?.();
   };
 
   const handleUnlink = async (m: SiblingFamilyMember) => {
@@ -275,6 +291,7 @@ export function SiblingFamilySection({ schoolId, childId }: { schoolId: string; 
       ? { title: `${m.full_name} quedó desvinculado`, description: 'El cambio se refleja desde el próximo cobro.' }
       : { title: 'No había vínculo que quitar', description: 'Puede que alguien más ya lo haya quitado.' });
     load();
+    onChanged?.();
   };
 
   const excludeIds = [childId, ...family.map(f => f.child_id)];

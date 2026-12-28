@@ -28,7 +28,7 @@ import {
 } from '../services/cobro-enlace-publico.service';
 import { appPublica, enlaceDeCobro } from '../utils/url-publica-familias';
 import {
-    resumenPorToken, guardarPorToken, MENSAJE_ERROR, type DatosFactura,
+    resumenPorToken, guardarPorToken, confirmarPorToken, MENSAJE_ERROR, type DatosFactura,
 } from '../services/factura-pagador.service';
 import { TOKEN_COBRO_RE } from '../services/cobro-enlace-publico.service';
 
@@ -281,6 +281,30 @@ router.put('/:token/factura', facturaLimiter, async (req: Request, res: Response
         return res.status(status).json({ code: r.error, error: MENSAJE_ERROR[r.error] ?? MENSAJE_ERROR.no_disponible });
     } catch (err: any) {
         (req as any).log?.error({ err: err?.message }, 'cobro-publico PUT factura falló');
+        return res.status(500).json({ error: MENSAJE_ERROR.no_disponible });
+    }
+});
+
+/**
+ * «Mis datos están bien»: confirma lo que la escuela precargó, sin reenviarlo
+ * (el enlace solo ve el resumen enmascarado). Si falta algo responde 422 con
+ * `faltan` y el formulario pide solo eso por el PUT de arriba.
+ */
+router.post('/:token/factura/confirmar', facturaLimiter, async (req: Request, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        const token = String(req.params.token);
+        if (!TOKEN_COBRO_RE.test(token)) return respuestaTokenInvalido(res, 'no_existe');
+        const r = await confirmarPorToken(token);
+        if (r.ok) return res.json({ ok: true });
+        if (r.error === 'token_invalido') return respuestaTokenInvalido(res, 'no_existe');
+        if (r.error === 'faltan_datos') {
+            return res.status(422).json({ code: r.error, faltan: r.faltan ?? [], error: MENSAJE_ERROR.faltan_datos });
+        }
+        const status = r.error === 'no_disponible' ? 503 : r.error === 'sin_pagador' ? 409 : 400;
+        return res.status(status).json({ code: r.error, error: MENSAJE_ERROR[r.error] ?? MENSAJE_ERROR.no_disponible });
+    } catch (err: any) {
+        (req as any).log?.error({ err: err?.message }, 'cobro-publico POST factura/confirmar falló');
         return res.status(500).json({ error: MENSAJE_ERROR.no_disponible });
     }
 });

@@ -240,7 +240,7 @@ function pages(I) {
   // ── Cap. 6 — Pagos ──
   pgs.push(
     chapter(6, 'Pagos', 'Pestaña Pagos → Por pagar · Pagados',
-      'Arriba ves cuánto debes en total. Cada cobro viene <b>ya marcado</b>: si los quieres pagar todos, no tienes que tocar nada más.') +
+      'Arriba ves cuánto debes en total. Si tienes varios hijos, paga <b>primero todo lo de un hijo</b> y después todo lo del otro: desmarca los cobros del otro hijo antes de pagar.') +
     srow(1, 'Por pagar',
       p('Cada cobro dice el concepto, de qué hijo es, desde cuándo está vencido (y si incluye recargo por mora) y el valor. Para dejar uno por fuera, <b>desmárcalo</b>: el botón de abajo se recalcula solo (por ejemplo de 7 a 6 cobros).') +
       p('Los cobros que ya tienen un comprobante enviado salen abajo como <b>«En revisión»</b>.'),
@@ -257,7 +257,7 @@ function pages(I) {
       phone('18-transferencia.png', 'Datos de la cuenta y subir comprobante.', 168)) +
     srow(4, 'En revisión',
       p('Ese cobro pasa a <b>«En revisión»</b> hasta que la escuela compare el comprobante con su cuenta. Cuando lo aprueba, pasa a <b>Pagados</b> y te llega un aviso <b>«Pago confirmado»</b>.') +
-      tip('Un comprobante por cobro', 'Si hiciste una sola transferencia por varios cobros, súbela en uno y avísale a la escuela para que la reparta.'),
+      tip('Una transferencia por hijo', 'Nunca juntes en una misma transferencia los cobros de dos hijos. Haz <b>una por cada hijo</b> y sube su comprobante en un cobro de ese hijo. Si cubre varios cobros del mismo hijo, avísale a la escuela para que la aplique a todos.'),
       phone('c-revision.png', 'Cobros con comprobante enviado.', 168)) +
     I('<b>B7 cerrado (re-probado el 28-oct):</b> «Ya transferí» abre con Transferencia marcada (<code>initialMethod</code>). <b>Hallazgo nuevo N1:</b> el encabezado de la ventana dice «Mensualidad Octubre 2026 · Pago para Sofía Herrera — Octubre 2026» aunque el cobro es la mensualidad de <b>agosto</b>: en un cobro existente el título usa el periodo siguiente calculado (<code>PaymentCheckoutModal.tsx:1100-1107</code>, <code>effectivePeriod</code> sale de <code>nextPeriod</code>), no el del cobro. El cobro no se reescribe (l.740 lo protege), pero la familia puede creer que paga otro mes. Comprobante de prueba del 26-oct («Mensualidad Julio 2026 — Tenis (Tomás)»): sigue en revisión.')
   );

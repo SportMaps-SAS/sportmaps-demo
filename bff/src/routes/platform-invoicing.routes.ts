@@ -18,6 +18,7 @@
  */
 
 import { Router, Response, NextFunction } from 'express';
+import { invalidarCacheMora } from '../middlewares/moraSaas';
 import { z } from 'zod';
 import { requireAuth, AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { supabase } from '../config/supabase';
@@ -111,6 +112,9 @@ router.post('/:id/mark-paid', requireSuperAdminStrict, async (req: Authenticated
 
         const { data, error } = await markInvoicePaid(parse.data.id, req.user.id);
         if (error) return res.status(500).json({ error: 'mark_paid_failed', detail: error.message });
+
+        // Pagó → que la mora deje de contar ya en esta instancia (las otras, en ≤60 s).
+        invalidarCacheMora((data as { school_id?: string } | null)?.school_id);
 
         return res.json({ ok: true, invoice: data });
     } catch (err) {

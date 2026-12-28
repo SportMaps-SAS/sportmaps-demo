@@ -16,7 +16,9 @@
  *    sale directo por la ventana recién abierta aunque el bot esté en asistido
  *    (respeta conversación tomada y modo discreto); queda el lead en
  *    Deportistas (`registrarLeadDeProspecto`), la conversación abierta en el
- *    buzón y el aviso «X respondió Sí» a la administración.
+ *    buzón y el aviso «X respondió Sí» a la administración. Si la oferta de la
+ *    campaña ya terminó (su servicio no está vigente o sus fechas pasaron,
+ *    2026-11-25), NO sale ese texto: una línea neutra y a la escuela.
  *  - Texto libre «no me interesa / no más / no me escriban» con la plantilla de
  *    la campaña como último saliente (< 72 h) → `excluido='no_interesa'` (A-06
  *    de la auditoría 10-28: la baja de la ingesta reconoce 6 palabras exactas).
@@ -32,6 +34,7 @@ import { conversacionTomada } from './whatsapp-tomada.service';
 import { registrarBajaDePromos } from './whatsapp-optin.service';
 import { escuelaActiva, modoDiscreto } from './whatsapp-modo-discreto';
 import { modoDiscretoEfectivo } from './whatsapp-ajustes-escuela.service';
+import { puedeEscribirleAFamilias } from './whatsapp-interruptor';
 import { registrarLeadDeProspecto } from './whatsapp-prospecto-lead.service';
 import { etiquetaDeContacto } from './avisos-correo.service';
 import { nombreDeEscuela } from './plataforma-wa.service';
@@ -39,7 +42,9 @@ import {
     ACCIONES_CAMPANA, PREFIJO_BOTON_CAMPANA, avisarAdministracion, type AccionCampana,
 } from './whatsapp-campanas.service';
 import { entranteConIntencion } from './whatsapp-audiencias.service';
-import { motivoDeServicio, serviciosDeAnuncio, type ItemConFicha } from './whatsapp-anuncio-destino';
+import {
+    motivoDeServicio, serviciosDeAnuncio, serviciosNoVigentes, textoVentaCerrada, ventaCerradaDeItem, type ItemConFicha,
+} from './whatsapp-anuncio-destino';
 import { MARCA_VENTA, itemNombradoEn } from './whatsapp-venta-contexto';
 import {
     BOTONES_DE_ENTRADA, MAX_CUERPO_CON_BOTONES, botonesDeVenta, lineaDeSaludoDeVenta, type BotonDeVenta,
@@ -55,9 +60,19 @@ export const PASO_CAMPANA = 'campana';
 export const PASO_RESPUESTA_SI = 'campana_respuesta_si';
 export const PASO_RESPUESTA_LUEGO = 'campana_respuesta_luego';
 export const PASO_BAJA = 'opt_out_confirmado';
+/** Paso del mensaje fijo de una venta cerrada (el bot lo usa en el chat y la campaña). */
+export const PASO_VENTA_CERRADA = 'venta_cerrada';
 export const PASO_NO_INTERESA = 'campana_no_interesa';
+/** «Sí» a una campaña cuya oferta ya terminó: línea neutra y a la escuela (2026-11-25). */
+export const PASO_CAMPANA_TERMINADA = 'campana_si_oferta_terminada';
 
 export const TEXTO_LUEGO = '¡Entendido! 🙌 Cuando quieras, escríbenos por aquí y te contamos.';
+/**
+ * La respuesta al «Sí» de una campaña cuya oferta ya terminó. Neutra a propósito: no nombra el servicio, ni fechas,
+ * ni precios (Monster 2026-11-25, «la clínica tampoco debe salir»). Sale igual que el mensaje fijo de una venta
+ * cerrada (quien toca un botón espera respuesta; el silencio lo hace tocar otra vez o escribir de nuevo).
+ */
+export const TEXTO_CAMPANA_TERMINADA = '¡Gracias por escribirnos! 🙌 La escuela te responde por aquí.';
 export const TEXTO_NO_INTERESA = 'Entendido, no te escribiremos más sobre esto. ¡Gracias por avisarnos! 🙏';
 export const TEXTO_QUE_QUIERES = '¿Qué quieres hacer? 👇';
 export const textoBaja = (escuela: string) =>
@@ -104,7 +119,27 @@ export function esPosibleRespuestaDeCampana(msg: Pick<ParsedInboundMessage, 'typ
 
 export type ResultadoRespuesta = 'no_aplica' | 'baja' | 'luego' | 'si' | 'no_interesa' | 'repetido';
 
-interface CampanaMin { id: string; school_id: string; integration_id: string; nombre: string; respuesta_si: string | null }
+interface CampanaMin {
+    id: string; school_id: string; integration_id: string; nombre: string; respuesta_si: string | null;
+    /** (2026-11-25) Para saber si la oferta ya terminó. Pueden no venir (base vieja). */
+    estado?: string | null; vence_at?: string | null; servicio_id?: string | null;
+    /** (2026-11-26) `destino: 'convocatorias'`: el «Sí» arranca la convocatoria guiada del bot. */
+    filtro?: { destino?: string | null } | null;
+    /** (2026-11-27, R05) Para vencer una campaña sin `vence_at`. Pueden no venir (base vieja). */
+    aprobada_at?: string | null; created_at?: string | null;
+}
+
+/**
+ * (2026-11-27, R05) Una campaña SIN fecha de vencimiento deja de responder su oferta pasados estos días desde que se
+ * aprobó (o se creó): su `respuesta_si` (precios, fechas, cupos) envejece, y un «Sí» semanas después recibía la oferta
+ * vieja.
+ */
+export const DIAS_OFERTA_SIN_VENCIMIENTO = 30;
+
+/** ¿El «Sí» de esta campaña arranca la convocatoria guiada? Pura. */
+export function esCampanaDeConvocatorias(c: Pick<CampanaMin, 'filtro'> | null | undefined): boolean {
+    return c?.filtro?.destino === 'convocatorias';
+}
 
 /**
  * Manda un texto fuera de `deliver` y lo deja en el buzón. Respeta la
@@ -160,7 +195,7 @@ async function enviarDirecto(a: {
  */
 async function servicioDeLaCampana(schoolId: string, campana: CampanaMin): Promise<ItemConFicha | null> {
     try {
-        const items = await serviciosDeAnuncio(schoolId);
+        const items = await serviciosDeAnuncio(schoolId, Date.now(), { ventaAbierta: true });
         if (!items.length) return null;
         return itemNombradoEn(campana.respuesta_si, items) ?? itemNombradoEn(campana.nombre, items);
     } catch {
@@ -168,10 +203,72 @@ async function servicioDeLaCampana(schoolId: string, campana: CampanaMin): Promi
     }
 }
 
+/** El servicio vigente de la campaña cuya venta YA cerró (null si no es de un servicio o sigue en venta). Nunca lanza. */
+async function servicioCerradoDeLaCampana(schoolId: string, campana: CampanaMin): Promise<ItemConFicha | null> {
+    try {
+        const cerrados = (await serviciosDeAnuncio(schoolId)).filter((it) => ventaCerradaDeItem(it));
+        if (!cerrados.length) return null;
+        return itemNombradoEn(campana.respuesta_si, cerrados) ?? itemNombradoEn(campana.nombre, cerrados);
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * (2026-11-25) ¿La campaña ya terminó, se canceló o venció (`vence_at`: cuando las fechas de su texto pasan)?
+ * Entonces su `respuesta_si` NUNCA sale: era de una oferta que ya pasó (precios, fechas, descuentos). Pura.
+ */
+export function campanaYaNoVigente(
+    c: Pick<CampanaMin, 'estado' | 'vence_at'> & Partial<Pick<CampanaMin, 'aprobada_at' | 'created_at'>>, ahora = Date.now(),
+): boolean {
+    if (c.estado === 'terminada' || c.estado === 'cancelada') return true;
+    const vence = c.vence_at ? new Date(c.vence_at).getTime() : NaN;
+    if (Number.isFinite(vence)) return vence <= ahora;
+    // (R05) Sin vencimiento: vence sola a los DIAS_OFERTA_SIN_VENCIMIENTO días.
+    const desde = new Date(String(c.aprobada_at ?? c.created_at ?? '')).getTime();
+    return Number.isFinite(desde) && ahora - desde > DIAS_OFERTA_SIN_VENCIMIENTO * 86_400_000;
+}
+
+/**
+ * (2026-11-25) ¿La oferta de la campaña ya terminó? null = sigue (con su servicio en venta, o el camino de
+ * siempre). Nunca lanza. Se pregunta después de buscar el servicio EN VENTA que nombra (`enVenta`) y la venta cerrada:
+ *  (a) el servicio que la campaña declara (`servicio_id`) ya no está vigente (inactivo o terminado), aunque su
+ *      texto calce con otro servicio en venta (el texto era de aquel);
+ *  (b) sin servicio en venta: su texto o su nombre nombran un servicio que ya no está vigente;
+ *  (c) sin servicio en venta: la campaña ya no está vigente (`campanaYaNoVigente`).
+ * Con su servicio EN VENTA (sin `servicio_id` distinto) no se lee nada más: si la campaña ya no está vigente, quien
+ * llama manda el saludo genérico de la venta en lugar de su `respuesta_si`.
+ *
+ * Monster 2026-11-25: cuatro campañas de la clínica (21–22 nov, `active=false`) contestaban su «Sí» con el texto de
+ * venta de la clínica, aun con el bot apagado (la respuesta a una campaña no depende del asistente).
+ */
+async function ofertaTerminadaDeLaCampana(
+    schoolId: string, campana: CampanaMin, enVenta: ItemConFicha | null, ahora = Date.now(),
+): Promise<{ razon: 'servicio_no_vigente' | 'vencida'; item: ItemConFicha | null } | null> {
+    try {
+        if (enVenta && (!campana.servicio_id || campana.servicio_id === enVenta.id)) return null;
+        const noVigentes = await serviciosNoVigentes(schoolId, ahora);
+        const declarado = campana.servicio_id ? noVigentes.find((it) => it.id === campana.servicio_id) ?? null : null;
+        if (declarado) return { razon: 'servicio_no_vigente', item: declarado };
+        if (enVenta) return null;
+        const nombrado = noVigentes.length
+            ? itemNombradoEn(campana.respuesta_si, noVigentes) ?? itemNombradoEn(campana.nombre, noVigentes)
+            : null;
+        if (nombrado) return { razon: 'servicio_no_vigente', item: nombrado };
+        return campanaYaNoVigente(campana, ahora) ? { razon: 'vencida', item: null } : null;
+    } catch {
+        return null;
+    }
+}
+
 async function campanaPorId(id: string): Promise<CampanaMin | null> {
-    const { data, error } = await supabase.from('whatsapp_campanas')
-        .select('id, school_id, integration_id, nombre, respuesta_si').eq('id', id).maybeSingle();
-    return error ? null : ((data as CampanaMin) ?? null);
+    const leer = (cols: string) => supabase.from('whatsapp_campanas').select(cols).eq('id', id).maybeSingle();
+    const base = 'id, school_id, integration_id, nombre, respuesta_si';
+    let { data, error } = await leer(`${base}, estado, vence_at, servicio_id, filtro, aprobada_at, created_at`);
+    if (error) ({ data, error } = await leer(`${base}, estado, vence_at, servicio_id, filtro`));
+    // Base vieja sin alguna de esas columnas: las de siempre (la campaña se atiende igual).
+    if (error) ({ data, error } = await leer(base));
+    return error ? null : ((data as unknown as CampanaMin) ?? null);
 }
 
 async function envioDe(campanaId: string, contactWaId: string): Promise<{ id: string; estado: string } | null> {
@@ -198,9 +295,31 @@ export async function atenderRespuestaDeCampana(p: {
     integration: WhatsAppIntegration;
     conversationId: string;
     msg: ParsedInboundMessage;
+    /**
+     * (2026-11-26) Arranca la convocatoria guiada del bot (lo inyecta el webhook: este módulo no importa el bot, por
+     * el ciclo). true = salió la primera pregunta o la convocatoria; false = la escuela no tiene preguntas u ofertas
+     * vigentes, y sale la respuesta de siempre.
+     */
+    iniciarConvocatoria?: () => Promise<boolean>;
 }): Promise<ResultadoRespuesta> {
     try {
         const boton = parsearBotonDeCampana(p.msg.botonId);
+        // (2026-11-27, F2) Interruptor único: con el asistente apagado (o la integración inactiva) no se le contesta
+        // nada a nadie. Lo único que se hace es registrar la baja («No recibir más» se respeta siempre), sin
+        // confirmarla por mensaje. Lo demás sigue el camino de siempre (que, apagado, tampoco responde).
+        if (!(await puedeEscribirleAFamilias(p.integration as { id: string; status?: string | null })).ok) {
+            if (boton?.accion === 'baja') {
+                await registrarBajaDePromos(p.integration, p.msg.contactWaId, p.msg.waMessageId);
+                await excluirDeAudiencia(p.integration.id, p.msg.contactWaId, 'baja');
+                const campana = await campanaPorId(boton.campanaId);
+                if (campana && campana.integration_id === p.integration.id) {
+                    const envio = await envioDe(campana.id, p.msg.contactWaId);
+                    if (envio?.estado !== 'baja') await marcarEnvio(envio?.id, 'baja');
+                }
+                return 'baja';
+            }
+            return 'no_aplica';
+        }
         if (boton) return await atenderBoton(p, boton);
         if (p.msg.type === 'text' && esNoMeInteresa(p.msg.textBody)) return await atenderNoMeInteresa(p);
         return 'no_aplica';
@@ -211,7 +330,7 @@ export async function atenderRespuestaDeCampana(p: {
 }
 
 async function atenderBoton(
-    p: { integration: WhatsAppIntegration; conversationId: string; msg: ParsedInboundMessage },
+    p: { integration: WhatsAppIntegration; conversationId: string; msg: ParsedInboundMessage; iniciarConvocatoria?: () => Promise<boolean> },
     boton: { campanaId: string; accion: AccionCampana },
 ): Promise<ResultadoRespuesta> {
     const { integration, conversationId, msg } = p;
@@ -256,14 +375,94 @@ async function atenderBoton(
     // ¿La campaña es la venta de un servicio vigente (la clínica, un torneo)? Entonces
     // la respuesta lleva la marca de la venta y lo que escriba después lo atiende la
     // venta (frente A, Monster 2026-11-08).
-    const item = await servicioDeLaCampana(integration.school_id, campana);
-    const marca = item ? { [MARCA_VENTA]: item.id } : undefined;
+    // (2026-11-26, auditoría Monster) La retoma de convocatorias (`filtro.destino = 'convocatorias'`) NO es la venta de
+    // un servicio: no se busca ninguno por su texto. Su «Sí» («…tu experiencia en el voleibol…») calzaba con el
+    // «Vacacional de voleibol» y salía como esa venta (o como su venta cerrada / su oferta terminada) en lugar de la
+    // convocatoria guiada.
+    const deConvocatorias = esCampanaDeConvocatorias(campana);
+    const item = deConvocatorias ? null : await servicioDeLaCampana(integration.school_id, campana);
+    // (2026-11-20) La campaña es la de un servicio cuya VENTA ya cerró: un mensaje fijo (sin ficha, botones ni
+    // cotización) y a la escuela. Quien ya abonó sigue con su saldo y sus comprobantes por el camino de siempre.
+    if (!item && !deConvocatorias) {
+        const cerrado = await servicioCerradoDeLaCampana(integration.school_id, campana);
+        if (cerrado) {
+            await enviarDirecto({
+                integration, conversationId, contactWaId: msg.contactWaId, texto: textoVentaCerrada(cerrado),
+                step: PASO_VENTA_CERRADA, campanaId: campana.id,
+                extra: { venta_cerrada: cerrado.id, pendiente_escuela: `venta cerrada: ${cerrado.name}`.slice(0, 300) },
+            });
+            await supabase.from('whatsapp_conversations')
+                .update({ status: 'open', updated_at: new Date().toISOString() }).eq('id', conversationId);
+            await avisarAdministracion({
+                schoolId: integration.school_id,
+                clave: `wa_campana_si:${campana.id}:${msg.contactWaId}`,
+                titulo: `${etiquetaDeContacto(msg.contactName, msg.contactWaId)} respondió «Sí» a una venta cerrada`,
+                mensaje: `A la campaña «${campana.nombre}», cuya venta ya cerró. Se le dijo que la escuela le responde: escríbele.`,
+                link: `/whatsapp?conversacion=${conversationId}`,
+                data: { tipo: 'whatsapp_campana_si', campana_id: campana.id, conversation_id: conversationId },
+            });
+            return 'si';
+        }
+    }
+    // (2026-11-25) La oferta de la campaña ya terminó (su servicio ya no está vigente, o sus fechas pasaron): NO sale
+    // su respuesta al «Sí» (era la venta de algo que ya no existe), ni botones, ni lead, ni esperado. Una línea
+    // neutra, la conversación abierta para la escuela y el aviso a la administración, como en la venta cerrada.
+    // Convocatorias: solo cuenta que la campaña misma haya terminado o vencido (sin mirar servicios).
+    const terminada = deConvocatorias
+        ? (campanaYaNoVigente(campana) ? { razon: 'vencida' as const, item: null } : null)
+        : await ofertaTerminadaDeLaCampana(integration.school_id, campana, item);
+    if (terminada) {
+        await enviarDirecto({
+            integration, conversationId, contactWaId: msg.contactWaId, texto: TEXTO_CAMPANA_TERMINADA,
+            step: PASO_CAMPANA_TERMINADA, campanaId: campana.id,
+            extra: {
+                oferta_terminada: terminada.razon,
+                ...(terminada.item ? { servicio_no_vigente: terminada.item.id } : {}),
+                pendiente_escuela: `respondió «Sí» a una campaña que ya terminó: ${campana.nombre}`.slice(0, 300),
+            },
+        });
+        await supabase.from('whatsapp_conversations')
+            .update({ status: 'open', updated_at: new Date().toISOString() }).eq('id', conversationId);
+        const que = terminada.item ? `«${terminada.item.name}» ya no está vigente` : 'la campaña ya terminó o venció';
+        await avisarAdministracion({
+            schoolId: integration.school_id,
+            clave: `wa_campana_si:${campana.id}:${msg.contactWaId}`,
+            titulo: `${etiquetaDeContacto(msg.contactName, msg.contactWaId)} respondió «Sí» a una campaña que ya terminó`,
+            mensaje: `A la campaña «${campana.nombre}» (${que}). No se le envió la respuesta de la campaña; se le dijo que la escuela le responde: escríbele.`,
+            link: `/whatsapp?conversacion=${conversationId}`,
+            data: { tipo: 'whatsapp_campana_si', campana_id: campana.id, conversation_id: conversationId, oferta_terminada: terminada.razon },
+        });
+        return 'si';
+    }
+    // (2026-11-25) Campaña terminada, cancelada o vencida con su servicio EN VENTA: nunca su `respuesta_si` (fechas,
+    // precios o descuentos que ya pasaron); el saludo genérico de la venta con los mismos botones.
+    const vieja = campanaYaNoVigente(campana);
+    const marca: Record<string, unknown> | undefined = item
+        ? { [MARCA_VENTA]: item.id, ...(vieja ? { respuesta_campana_omitida: true } : {}) } : undefined;
     // Venta de un servicio (Monster 2026-11-09, «que todo sea más fácil y concreto, vender
     // más rápido»): la respuesta va con [Separar mi cupo] [Ver detalles] [Hablar con alguien];
     // los datos de pago salen al tocar «Separar mi cupo» (los atiende el bot: id `vs:`).
     // Texto largo (Meta no deja botones bajo más de 1024 caracteres): el texto y los botones aparte.
-    const textoSi = campana.respuesta_si?.trim() || (item ? lineaDeSaludoDeVenta(item) : '');
-    if (textoSi) {
+    const textoSi = (!vieja && campana.respuesta_si?.trim()) || (item ? lineaDeSaludoDeVenta(item) : '');
+    // (2026-11-26) Retoma de convocatorias: la respuesta de la campaña (si hay) y enseguida la conversación guiada
+    // del bot (género → año → … → la convocatoria que le aplica, con botones). Sin ofertas vigentes, lo de siempre.
+    if (!vieja && !item && esCampanaDeConvocatorias(campana) && p.iniciarConvocatoria) {
+        if (textoSi) {
+            await enviarDirecto({
+                integration, conversationId, contactWaId: msg.contactWaId, texto: textoSi,
+                step: PASO_RESPUESTA_SI, campanaId: campana.id,
+            });
+        }
+        let guiada = false;
+        try { guiada = await p.iniciarConvocatoria(); } catch { guiada = false; }
+        if (!guiada && !textoSi) {
+            await enviarDirecto({
+                integration, conversationId, contactWaId: msg.contactWaId, texto: TEXTO_CAMPANA_TERMINADA,
+                step: PASO_RESPUESTA_SI, campanaId: campana.id,
+                extra: { pendiente_escuela: `respondió «Sí» a «${campana.nombre}» y no hay convocatorias vigentes`.slice(0, 300) },
+            });
+        }
+    } else if (textoSi) {
         const botones = item ? botonesDeVenta(item, BOTONES_DE_ENTRADA) : undefined;
         const caben = !botones || textoSi.length <= MAX_CUERPO_CON_BOTONES;
         await enviarDirecto({

@@ -168,6 +168,8 @@ async function tryWhatsApp(
         telefono: contact.contactPhone,
         tokenBoton: await tokenDelBoton(p.id),
         paymentId: p.id,
+        // (D1) Un cobro, por el valor que dice el mensaje: puede contar como «el recordatorio al que responde».
+        cobrosCubiertos: [p.id], montoCobrado: Number(p.amount),
         parentId: contact.contactProfileId,
         datos: {
             nombreContacto: contact.contactName,

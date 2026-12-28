@@ -7,6 +7,11 @@ import { supabase } from '../config/supabase';
  *   'group'   → mueve el PIN a Grupo 2 (DATA UPDATE USERINFO Grp=2). Requiere
  *               que el torniquete soporte Zonas Horarias/Grupos. Probado en
  *               campo en GYM RM (F22ID) — Grp=2 sí bloquea el paso ahí.
+ *   'delete_restore' → «borrar y restaurar» (2026-12-13): BORRA al usuario del lector de
+ *               ENTRADA (con respaldo cifrado en la PC de la sede) y lo devuelve al pagar.
+ *               Lo ejecuta `bloqueo_lector_sdk.ps1` por SDK, disparado por el bridge con las
+ *               órdenes `block_user_sdk` / `restore_user_sdk`. Es lo único que frena el paso en
+ *               el MB360/ID de Dreamers. Solo toca lectores de entrada: la salida nunca se bloquea.
  *   'disable' → apaga el bit 0 de USERINFO.Privilege (Enable=0/1 en términos
  *               ADMS). Universal en cualquier ZKTeco, no requiere Grupos.
  *               Usado por Dreamers (MB360/ID, confirmado 2026-09-05 que no
@@ -20,7 +25,7 @@ import { supabase } from '../config/supabase';
  * sentido de "bloqueado" — no basta con uno solo, ver caso Edna 2026-09-05).
  */
 
-export type AccessBlockMechanism = 'group' | 'disable';
+export type AccessBlockMechanism = 'group' | 'disable' | 'delete_restore';
 
 const mechanismCache = new Map<string, { value: AccessBlockMechanism; at: number }>();
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -35,7 +40,8 @@ export async function getAccessBlockMechanism(schoolId: string): Promise<AccessB
     .eq('school_id', schoolId)
     .maybeSingle();
 
-  const value = (data?.access_block_mechanism === 'disable' ? 'disable' : 'group') as AccessBlockMechanism;
+  const raw = data?.access_block_mechanism;
+  const value: AccessBlockMechanism = raw === 'disable' || raw === 'delete_restore' ? raw : 'group';
   mechanismCache.set(schoolId, { value, at: Date.now() });
   return value;
 }
@@ -63,7 +69,16 @@ export function athleteKey(row: {
 }
 
 /** Tipos de comando que este módulo considera al calcular "¿está bloqueado?". */
-export const BLOCK_COMMAND_TYPES = ['set_group', 'disable_user', 'enable_user'] as const;
+export const BLOCK_COMMAND_TYPES = ['set_group', 'disable_user', 'enable_user', 'block_user_sdk', 'restore_user_sdk'] as const;
+
+/**
+ * A qué lectores se les manda la orden de bloquear/restaurar. 'delete_restore' SOLO va al de
+ * entrada (la herramienta lo exige y la salida nunca se bloquea); los otros mecanismos van a todos.
+ * Sirve igual para calcular «bloqueado»: con 'delete_restore' solo cuentan los lectores de entrada.
+ */
+export function devicesForBlock<T extends { direction?: string | null }>(mechanism: AccessBlockMechanism, devices: T[]): T[] {
+  return mechanism === 'delete_restore' ? devices.filter((d) => d.direction === 'entry') : devices;
+}
 
 /**
  * Arma el device_command (sin school_id/device_id/direction/status/expires_at
@@ -77,6 +92,12 @@ export function buildBlockCommand(
   action: 'block' | 'unblock',
   extraMetadata?: Record<string, unknown>
 ): { command_type: string; metadata: Record<string, unknown> } {
+  if (mechanism === 'delete_restore') {
+    return {
+      command_type: action === 'block' ? 'block_user_sdk' : 'restore_user_sdk',
+      metadata: { pin, ...extraMetadata },
+    };
+  }
   if (mechanism === 'disable') {
     return {
       command_type: action === 'block' ? 'disable_user' : 'enable_user',
@@ -114,6 +135,7 @@ export function computeIsBlocked(
   const isDeviceBlocked = (pin: number, deviceId: string): boolean => {
     const last = lastByPinDevice[`${pin}:${deviceId}`];
     if (!last) return false;
+    if (mechanism === 'delete_restore') return last.command_type === 'block_user_sdk';
     if (mechanism === 'disable') return last.command_type === 'disable_user';
     return last.command_type === 'set_group' && last.group === 2;
   };

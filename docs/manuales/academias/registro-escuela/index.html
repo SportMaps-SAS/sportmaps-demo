@@ -1,0 +1,414 @@
+<title>Registro de escuelas</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap">
+<style>
+/* Guía de cancha: columna de pasos con la pantalla real al lado; las elecciones de arriba
+   recortan la lista a tu camino. Verde SportMaps + naranja de los números de paso. */
+:root {
+  --bg: #f5f8f4; --panel: #ffffff; --tinta: #16241a; --suave: #4d5c51; --linea: #d9e4da;
+  --verde: #248223; --verde-fondo: #e6f3e6; --naranja: #e86f1c; --naranja-fondo: #fff1e5;
+  --aviso: #7a4413; --sombra: 0 1px 2px rgba(22,36,26,.06), 0 8px 24px rgba(22,36,26,.06);
+  --f-titulo: 'Baloo 2', 'Trebuchet MS', system-ui, sans-serif;
+  --f-texto: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0d1a11; --panel: #13241a; --tinta: #e9f1ea; --suave: #a3b5a7; --linea: #24382a;
+  --verde: #4fbf4e; --verde-fondo: #173a1b; --naranja: #ff9a4d; --naranja-fondo: #3a2413;
+  --aviso: #ffd2a8; --sombra: 0 1px 2px rgba(0,0,0,.3); color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0d1a11; --panel: #13241a; --tinta: #e9f1ea; --suave: #a3b5a7; --linea: #24382a;
+  --verde: #4fbf4e; --verde-fondo: #173a1b; --naranja: #ff9a4d; --naranja-fondo: #3a2413;
+  --aviso: #ffd2a8; --sombra: 0 1px 2px rgba(0,0,0,.3); color-scheme: dark; }
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--tinta); font: 400 16px/1.6 var(--f-texto);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.envoltura { max-width: 1120px; margin: 0 auto; padding-block: 32px 64px; display: grid; gap: 40px; }
+h1, h2, h3 { font-family: var(--f-titulo); line-height: 1.15; text-wrap: balance; margin: 0; }
+.portada { display: grid; gap: 14px; }
+.marca { font: 700 13px/1 var(--f-texto); letter-spacing: .08em; text-transform: uppercase; color: var(--verde); }
+.portada h1 { font-size: clamp(2.2rem, 5vw, 3.4rem); font-weight: 800; }
+.portada p { max-width: 62ch; margin: 0; color: var(--suave); font-size: 1.05rem; }
+.elecciones { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px;
+  background: var(--panel); border: 1px solid var(--linea); border-radius: 16px; padding: 20px; box-shadow: var(--sombra); }
+.eleccion { display: grid; gap: 10px; min-width: 0; border: 0; padding: 0; margin: 0; }
+.eleccion legend { font: 600 13px/1.3 var(--f-texto); color: var(--suave); padding: 0; margin-bottom: 10px; }
+.opciones { display: flex; flex-wrap: wrap; gap: 8px; }
+.opciones label { position: relative; }
+.opciones input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.opciones span { display: inline-block; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--linea);
+  font-weight: 600; font-size: 14px; color: var(--tinta); background: var(--bg); transition: background .15s, border-color .15s; }
+.opciones input:checked + span { background: var(--verde); border-color: var(--verde); color: #fff; }
+.opciones input:focus-visible + span { outline: 3px solid var(--naranja); outline-offset: 2px; }
+.video-completo { display: grid; gap: 12px; }
+.video-completo h2 { font-size: 1.4rem; }
+.video-completo video { width: 100%; max-width: 100%; border-radius: 12px; border: 1px solid var(--linea); background: #000; }
+.video-completo p { margin: 0; color: var(--suave); font-size: 14px; }
+.capitulo { display: grid; gap: 18px; }
+.cap-cabeza { display: flex; gap: 14px; align-items: center; }
+.cap-num { flex: none; width: 44px; height: 44px; border-radius: 12px; background: var(--verde); color: #fff;
+  display: grid; place-items: center; font: 800 22px/1 var(--f-titulo); }
+.cap-cabeza h2 { font-size: 1.8rem; }
+.ruta { margin: 2px 0 0; color: var(--suave); font-size: 14px; }
+.cap-intro { margin: 0; max-width: 68ch; }
+.pasos { list-style: none; margin: 0; padding: 0; display: grid; gap: 20px; }
+.paso { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 24px; align-items: start;
+  background: var(--panel); border: 1px solid var(--linea); border-radius: 16px; padding: 22px; }
+.paso[hidden] { display: none; }
+.paso-texto { display: grid; gap: 10px; min-width: 0; }
+.paso h3 { font-size: 1.25rem; display: flex; gap: 10px; align-items: baseline; }
+.num { flex: none; min-width: 30px; height: 30px; border-radius: 999px; background: var(--naranja); color: #fff;
+  font: 700 14px/30px var(--f-texto); text-align: center; font-variant-numeric: tabular-nums; }
+.paso p { margin: 0; }
+.aviso { border-radius: 10px; padding: 10px 14px; display: grid; gap: 4px; font-size: 14px; }
+.aviso-tip { background: var(--verde-fondo); }
+.aviso-warn { background: var(--naranja-fondo); color: var(--aviso); }
+.aviso-tag { font-weight: 700; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
+.paso-media { margin: 0; display: grid; gap: 10px; min-width: 0; }
+.marco { border: 1px solid var(--linea); border-radius: 12px; overflow: hidden; background: var(--bg); }
+.marco img, .marco video { display: block; width: 100%; max-width: 100%; height: auto; }
+body.vista-celular .marco { max-width: 300px; justify-self: center; }
+.ver-clip { justify-self: start; border: 1px solid var(--verde); color: var(--verde); background: transparent;
+  border-radius: 999px; padding: 7px 14px; font: 600 14px/1 var(--f-texto); cursor: pointer; }
+.ver-clip:hover { background: var(--verde-fondo); }
+.ver-clip:focus-visible { outline: 3px solid var(--naranja); outline-offset: 2px; }
+.pie { color: var(--suave); font-size: 13px; border-top: 1px solid var(--linea); padding-top: 16px; }
+@media (max-width: 760px) {
+  .paso { grid-template-columns: minmax(0, 1fr); padding: 16px; }
+  .cap-cabeza h2 { font-size: 1.5rem; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+<div class="envoltura">
+  <header class="portada">
+    <span class="marca">SportMaps · Guía para escuelas</span>
+    <h1>Registro de escuelas</h1>
+    <p>Cómo crea una escuela su cuenta en SportMaps y deja lista su academia: la cuenta, el asistente de configuración paso a paso y qué hacer si quieres terminar después. Elige abajo cómo lo vas a hacer y la guía te muestra solo tus pasos.</p>
+  </header>
+
+  <form class="elecciones" id="elecciones" aria-label="Tu camino">
+    <fieldset class="eleccion"><legend>¿Cómo creas tu cuenta?</legend>
+      <div class="opciones">
+        <label><input type="radio" name="via" id="via-correo" value="correo" checked><span>Con correo y contraseña</span></label>
+        <label><input type="radio" name="via" id="via-google" value="google"><span>Con Google</span></label>
+      </div></fieldset>
+    <fieldset class="eleccion"><legend>¿Cómo organizas a tus deportistas?</legend>
+      <div class="opciones">
+        <label><input type="radio" name="modelo" id="modelo-teams" value="teams"><span>Equipos</span></label>
+        <label><input type="radio" name="modelo" id="modelo-plans" value="plans"><span>Planes</span></label>
+        <label><input type="radio" name="modelo" id="modelo-both" value="both" checked><span>Ambos</span></label>
+      </div></fieldset>
+    <fieldset class="eleccion"><legend>¿Desde dónde lo haces?</legend>
+      <div class="opciones">
+        <label><input type="radio" name="vista" id="vista-computador" value="computador" checked><span>Computador</span></label>
+        <label><input type="radio" name="vista" id="vista-celular" value="celular"><span>Celular</span></label>
+      </div></fieldset>
+  </form>
+
+  <section class="video-completo" aria-labelledby="h-video">
+    <h2 id="h-video">El registro completo en video</h2>
+    <video controls preload="none" poster="img/computador/paso-07.jpg" src="registro-escuela.mp4"></video>
+    <p>3 minutos, con voz y subtítulos: correo, asistente con modelo «Ambos», «Terminar después», «Te falta», cobros y, al final, el camino con Google.</p>
+  </section>
+
+  <section class="capitulo" id="cuenta" aria-labelledby="h-cuenta">
+      <header class="cap-cabeza">
+        <span class="cap-num">1</span>
+        <div><h2 id="h-cuenta">Crea tu cuenta</h2><p class="ruta">sportmaps.co → Registrarse</p></div>
+      </header>
+      <p class="cap-intro">La cuenta es de la persona que administra la escuela. Al crearla también nace tu academia, con un mes de prueba gratis. No necesitas tarjeta.</p>
+      <ol class="pasos"><li class="paso" data-via="correo" data-modelo="" data-foto="01">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Entra y toca «Registrarse»</h3>
+        <p>Abre <b>sportmaps.co</b> y toca <b>«Registrarse»</b>, arriba a la derecha. Llegas a la pantalla <b>«Crear cuenta»</b>.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Entra y toca «Registrarse»" data-src-base="paso-01" src="img/computador/paso-01.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Entra y toca «Registrarse»">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="correo" data-modelo="" data-foto="02">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Correo y contraseña</h3>
+        <p>Escribe el correo con el que vas a entrar y una contraseña de <b>al menos 8 caracteres</b>. Las cuatro barritas debajo muestran qué tan segura es: suben con más largo, mayúsculas, números y símbolos.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Correo y contraseña" data-src-base="paso-02" src="img/computador/paso-02.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Correo y contraseña">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="correo" data-modelo="" data-foto="03">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Tu nombre y tu WhatsApp</h3>
+        <p>Escribe tu <b>nombre completo</b>. El <b>WhatsApp</b> es opcional para una escuela, pero te sirve para que el equipo de SportMaps te contacte.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Tu nombre y tu WhatsApp" data-src-base="paso-03" src="img/computador/paso-03.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Tu nombre y tu WhatsApp">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="correo" data-modelo="" data-foto="04">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>En «Soy…», elige «Escuela»</h3>
+        <p>De las tarjetas de <b>«Soy…»</b> toca <b>«Escuela»</b>. Debajo aparecen tres datos de tu academia.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="En «Soy…», elige «Escuela»" data-src-base="paso-04" src="img/computador/paso-04.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: En «Soy…», elige «Escuela»">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="correo" data-modelo="" data-foto="05">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Nombre, tipo y deporte de tu academia</h3>
+        <p>Escribe el <b>nombre de la academia</b>, elige el <b>tipo de organización</b> (Escuela Deportiva, Club Deportivo, Academia o Gimnasio/Fitness) y busca tu <b>deporte principal</b>. El deporte llega ya elegido cuando crees tu primer equipo.</p><aside class="aviso aviso-tip"><span class="aviso-tag">Si te falta un dato</span><p>El formulario te dice qué falta: «Elige el tipo de organización», «El deporte es requerido para academias», «El nombre es requerido».</p></aside>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Nombre, tipo y deporte de tu academia" data-src-base="paso-05" src="img/computador/paso-05.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Nombre, tipo y deporte de tu academia">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="correo" data-modelo="" data-foto="06">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Acepta los términos y toca «Crear mi cuenta»</h3>
+        <p>Marca la casilla de <b>Términos y Condiciones</b> y toca <b>«Crear mi cuenta»</b>. Entras de una vez: <b>no tienes que confirmar ningún correo</b>. Sale el aviso <b>«¡Registro exitoso!»</b> y empieza el asistente.</p><aside class="aviso aviso-warn"><span class="aviso-tag">Si el correo ya tiene cuenta</span><p>Aparece «Cuenta registrada — Este correo ya tiene un perfil». Toca «Ir al inicio de sesión» y entra con tu contraseña.</p></aside>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Acepta los términos y toca «Crear mi cuenta»" data-src-base="paso-06" src="img/computador/paso-06.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Acepta los términos y toca «Crear mi cuenta»">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="google" data-modelo="" data-foto="18">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>«Registrarme con Google»</h3>
+        <p>En <b>«Crear cuenta»</b> toca <b>«Registrarme con Google»</b> y elige tu cuenta de Google. No escribes contraseña.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="«Registrarme con Google»" data-src-base="paso-18" src="img/computador/paso-18.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: «Registrarme con Google»">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="google" data-modelo="" data-foto="19">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>«¿Cómo usarás SportMaps?» → «Escuela / Centro»</h3>
+        <p>Al volver de Google, SportMaps te pregunta cómo la vas a usar. Toca <b>«Escuela / Centro — Administro mi academia»</b> y <b>«Continuar»</b>.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="«¿Cómo usarás SportMaps?» → «Escuela / Centro»" data-src-base="paso-19" src="img/computador/paso-19.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: «¿Cómo usarás SportMaps?» → «Escuela / Centro»">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="google" data-modelo="" data-foto="20">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>«Registra tu Academia»</h3>
+        <p>Escribe el <b>nombre de la academia</b>, elige el <b>tipo de organización</b> y busca tu <b>deporte principal</b>. Toca <b>«Continuar al Dashboard»</b>: se crea la academia y empieza el mismo asistente.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="«Registra tu Academia»" data-src-base="paso-20" src="img/computador/paso-20.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: «Registra tu Academia»">▶ Ver el clip de este paso</button>
+      </figure>
+    </li></ol>
+    </section><section class="capitulo" id="asistente" aria-labelledby="h-asistente">
+      <header class="cap-cabeza">
+        <span class="cap-num">2</span>
+        <div><h2 id="h-asistente">Configura tu academia</h2><p class="ruta">Asistente «Configura tu academia»</p></div>
+      </header>
+      <p class="cap-intro">Un asistente te lleva por lo básico para empezar a operar. Los pasos obligatorios van primero; los opcionales los puedes saltar o dejar para después.</p>
+      <ol class="pasos"><li class="paso" data-via="" data-modelo="" data-foto="07">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Cómo se lee el asistente</h3>
+        <p>Arriba dice <b>«Paso N de M»</b> y qué toca ahora. Las píldoras muestran todos los pasos: las que tienen <b>chulo</b> ya están hechas y puedes tocar cualquiera para ir a ella. Abajo tienes <b>«Anterior»</b>, <b>«Saltar»</b> (solo en pasos opcionales) y <b>«Siguiente»</b>, que se activa cuando el paso está completo.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Cómo se lee el asistente" data-src-base="paso-07" src="img/computador/paso-07.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Cómo se lee el asistente">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="" data-modelo="" data-foto="08">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Tu Sede: dirección y ciudad</h3>
+        <p>Escribe la <b>dirección</b> de tu sede principal y elige la <b>ciudad</b>. El teléfono es opcional. Toca <b>«Confirmar Sede»</b>. Sin dirección y ciudad el paso no queda hecho: sale «Ingresa la dirección y la ciudad de tu sede».</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Tu Sede: dirección y ciudad" data-src-base="paso-08" src="img/computador/paso-08.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Tu Sede: dirección y ciudad">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="" data-modelo="" data-foto="09">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Modelo: ¿cómo organizas a tus deportistas?</h3>
+        <p>Elige una de tres tarjetas. <b>«Equipos / grupos»</b>: fútbol sub-15, natación intermedia… <b>«Planes / membresías»</b>: mensualidad de gimnasio, paquete de 10 clases… <b>«Ambos»</b>: tienes equipos y también planes libres. Esto decide los siguientes pasos y lo puedes cambiar después en Configuraciones.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Modelo: ¿cómo organizas a tus deportistas?" data-src-base="paso-09" src="img/computador/paso-09.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Modelo: ¿cómo organizas a tus deportistas?">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="" data-modelo="teams both" data-foto="10">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Primer Equipo</h3>
+        <p>Escribe el <b>nombre del equipo</b> (por ejemplo «Fútbol Sub-12»). El <b>deporte</b> ya viene con el que elegiste al registrarte; si es fútbol, también eliges la modalidad. Revisa el <b>precio mensual</b> y toca <b>«Crear Equipo»</b>.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Primer Equipo" data-src-base="paso-10" src="img/computador/paso-10.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Primer Equipo">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="" data-modelo="plans both" data-foto="11">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Primer Plan</h3>
+        <p>Escribe el <b>nombre del plan</b> (por ejemplo «Mensualidad ilimitada»), el <b>precio</b>, <b>cada cuánto se cobra</b> (mes, trimestre o año) y las <b>sesiones</b> (vacío = ilimitado). Toca <b>«Crear Plan»</b>. Con este plan inscribes a tus deportistas.</p><aside class="aviso aviso-tip"><span class="aviso-tag">Inscripción o seguro no son planes</span><p>Si escribes un nombre como «Inscripción» o «Seguro», el asistente te avisa «Ese nombre no es un plan»: esos son cobros únicos y se crean aparte.</p></aside>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Primer Plan" data-src-base="paso-11" src="img/computador/paso-11.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Primer Plan">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="" data-modelo="" data-foto="12">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Entrenador (opcional)</h3>
+        <p>Escribe el <b>nombre</b> y el <b>correo</b> de tu entrenador principal y toca <b>«Invitar Entrenador»</b>. Queda en tu staff y le llega una <b>invitación</b> para crear su cuenta ya unido a tu academia. Sale «Entrenador contratado».</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Entrenador (opcional)" data-src-base="paso-12" src="img/computador/paso-12.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Entrenador (opcional)">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="" data-modelo="" data-foto="13">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Primer deportista (opcional)</h3>
+        <p>Escribe el <b>nombre del deportista</b>. Si es <b>menor de edad</b>, agrega el correo o el teléfono de su acudiente para invitarlo; si es mayor, marca <b>«El atleta es mayor de edad»</b>. Toca <b>«Registrar Atleta»</b>, o sigue sin hacerlo.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Primer deportista (opcional)" data-src-base="paso-13" src="img/computador/paso-13.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Primer deportista (opcional)">▶ Ver el clip de este paso</button>
+      </figure>
+    </li></ol>
+    </section><section class="capitulo" id="despues" aria-labelledby="h-despues">
+      <header class="cap-cabeza">
+        <span class="cap-num">3</span>
+        <div><h2 id="h-despues">Termina cuando quieras</h2><p class="ruta">Panel de Escuela → «Te falta»</p></div>
+      </header>
+      <p class="cap-intro">No tienes que hacerlo todo de una vez. Lo que dejes pendiente queda a la vista en tu panel, y lo retomas con un clic.</p>
+      <ol class="pasos"><li class="paso" data-via="" data-modelo="" data-foto="14">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>«Terminar después» y la lista «Te falta»</h3>
+        <p>Cuando los pasos obligatorios están hechos aparece <b>«Terminar después»</b>. Te lleva al <b>Panel de Escuela</b>, donde arriba queda <b>«Te falta»</b>: el avance en porcentaje, el siguiente paso y la lista de lo pendiente.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="«Terminar después» y la lista «Te falta»" data-src-base="paso-14" src="img/computador/paso-14.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: «Terminar después» y la lista «Te falta»">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="" data-modelo="" data-foto="15">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Retoma un paso desde «Te falta»</h3>
+        <p>Toca cualquier paso pendiente de la lista y el asistente se abre <b>justo en ese paso</b>. Por ejemplo, <b>«Cobros»</b>.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Retoma un paso desde «Te falta»" data-src-base="paso-15" src="img/computador/paso-15.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Retoma un paso desde «Te falta»">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="" data-modelo="" data-foto="16">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Cobros: cómo te pagan las familias</h3>
+        <p>Agrega al menos un método: <b>número Nequi</b>, <b>llave Bre-B</b> (celular, correo, NIT, cédula o un alias) o <b>cuenta bancaria</b> (banco, número y tipo). Puedes sumar un WhatsApp de contacto. Toca <b>«Guardar y Finalizar»</b>.</p><aside class="aviso aviso-tip"><span class="aviso-tag">Con un método basta</span><p>Nequi solo, o Bre-B sola, ya cuenta como paso hecho. Si no pones ninguno, sale «Necesitas al menos un método de cobro».</p></aside>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Cobros: cómo te pagan las familias" data-src-base="paso-16" src="img/computador/paso-16.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Cobros: cómo te pagan las familias">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="" data-modelo="" data-foto="17">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Academia lista y tu prueba gratis</h3>
+        <p>Cuando ya no falta nada, la lista desaparece. Arriba verás <b>«Tu periodo de prueba termina en N días»</b>: tienes <b>un mes gratis</b>. Si termina sin un plan activo, la cuenta pasa a solo lectura: <b>tu información no se borra</b>, pero no podrás registrar nueva hasta activar un plan.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Academia lista y tu prueba gratis" data-src-base="paso-17" src="img/computador/paso-17.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Academia lista y tu prueba gratis">▶ Ver el clip de este paso</button>
+      </figure>
+    </li><li class="paso" data-via="" data-modelo="" data-foto="21">
+      <div class="paso-texto">
+        <h3><span class="num" aria-hidden="true"></span>Si sales a mitad del camino</h3>
+        <p>Si cierras el navegador a mitad del asistente, al volver a entrar llegas <b>al primer paso que te falta</b>, con lo que ya guardaste. Lo que escribiste en un paso sin guardarlo no se conserva.</p>
+      </div>
+      <figure class="paso-media">
+        <div class="marco">
+          <img loading="lazy" alt="Si sales a mitad del camino" data-src-base="paso-21" src="img/computador/paso-21.jpg">
+        </div>
+        <button type="button" class="ver-clip" aria-label="Ver el clip de este paso: Si sales a mitad del camino">▶ Ver el clip de este paso</button>
+      </figure>
+    </li></ol>
+    </section>
+
+  <footer class="pie">SportMaps © 2026 · noviembre 2026. Pantallas reales de SportMaps con datos de ejemplo (Academia Los Tigres).</footer>
+</div>
+<script>
+(() => {
+  const form = document.getElementById('elecciones');
+  const leer = (k, d) => { try { return localStorage.getItem('registro-escuela:' + k) || d; } catch { return d; } };
+  const guardar = (k, v) => { try { localStorage.setItem('registro-escuela:' + k, v); } catch {} };
+  const vistaInicial = window.matchMedia('(max-width: 760px)').matches ? 'celular' : 'computador';
+  const estado = { via: leer('via', 'correo'), modelo: leer('modelo', 'both'), vista: leer('vista', vistaInicial) };
+  for (const [k, v] of Object.entries(estado)) { const el = document.getElementById(k + '-' + v); if (el) el.checked = true; }
+
+  function aplicar() {
+    document.body.classList.toggle('vista-celular', estado.vista === 'celular');
+    for (const cap of document.querySelectorAll('.capitulo')) {
+      let n = 0;
+      for (const p of cap.querySelectorAll('.paso')) {
+        const via = p.dataset.via, modelos = p.dataset.modelo ? p.dataset.modelo.split(' ') : null;
+        const ver = (!via || via === estado.via) && (!modelos || modelos.includes(estado.modelo));
+        p.hidden = !ver;
+        if (ver) p.querySelector('.num').textContent = ++n;
+        const marco = p.querySelector('.marco');
+        const vid = marco.querySelector('video');
+        if (vid) { vid.pause(); vid.remove(); marco.querySelector('img').hidden = false; p.querySelector('.ver-clip').textContent = '▶ Ver el clip de este paso'; }
+        const img = marco.querySelector('img');
+        const src = 'img/' + estado.vista + '/' + img.dataset.srcBase + '.jpg';
+        if (img.getAttribute('src') !== src) img.setAttribute('src', src);
+      }
+    }
+  }
+  form.addEventListener('change', (e) => { estado[e.target.name] = e.target.value; guardar(e.target.name, e.target.value); aplicar(); });
+  form.addEventListener('submit', (e) => e.preventDefault());
+
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.ver-clip'); if (!b) return;
+    const p = b.closest('.paso'); const marco = p.querySelector('.marco'); const img = marco.querySelector('img');
+    const actual = marco.querySelector('video');
+    if (actual) { actual.pause(); actual.remove(); img.hidden = false; b.textContent = '▶ Ver el clip de este paso'; return; }
+    const v = document.createElement('video');
+    v.controls = true; v.playsInline = true; v.preload = 'auto';
+    v.src = 'clips/' + estado.vista + '/paso-' + p.dataset.foto + '.mp4';
+    v.poster = img.getAttribute('src');
+    img.hidden = true; marco.appendChild(v); b.textContent = '■ Volver a la foto';
+    v.play().catch(() => {});
+  });
+  aplicar();
+})();
+</script>

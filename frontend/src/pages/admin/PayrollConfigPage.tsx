@@ -78,8 +78,8 @@ export default function PayrollConfigPage() {
                 <AlertCircle className="h-4 w-4" />
                 <AlertTitle>Cómo funciona</AlertTitle>
                 <AlertDescription className="text-sm">
-                    Cada año es una fila. Al iniciar un nuevo año se <strong>agrega</strong> una fila (no se editan los años pasados,
-                    para que el recálculo histórico use el parámetro de su año). Los porcentajes vienen por defecto de la ley;
+                    Cada año es una fila. Al iniciar un nuevo año se <strong>agrega</strong> una fila. Evita editar los años pasados
+                    (el recálculo histórico usa el parámetro de su año): usa «Editar» solo para corregir un error de digitación. Los porcentajes vienen por defecto de la ley;
                     normalmente solo cambias <strong>SMMLV, auxilio de transporte y UVT</strong> cada año.
                 </AlertDescription>
             </Alert>

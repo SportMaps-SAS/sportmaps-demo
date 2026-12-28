@@ -55,7 +55,7 @@ vi.mock('../middlewares/authMiddleware', () => ({
     requireAuth: (req: any, _res: any, next: any) => { req.user = { id: est.usuario }; next(); },
 }));
 vi.mock('./whatsapp-admin.routes', () => ({
-    administraEstaEscuela: vi.fn(async (uid: string) => est.admins.has(uid)),
+    rolDeComunicacion: vi.fn(async (uid: string) => (est.admins.has(uid) ? 'admin' : null)),
 }));
 
 import router from './whatsapp-anuncios.routes';

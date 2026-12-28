@@ -129,6 +129,22 @@ const ERRORES: Record<string, string> = {
     sin_destinatarios: 'Nadie de la lista puede recibir este mensaje ahora.',
 };
 
+const TEXTO_REQUIERE_APROBACION =
+    'Tu escuela pide que un administrador apruebe las campañas antes de enviarlas. Avísale para que la apruebe.';
+
+/**
+ * Community manager con el interruptor «necesitan aprobación de un administrador»
+ * prendido: el BFF responde 403 con `code: 'requiere_aprobacion_admin'` y el
+ * motivo en `error`. Es un aviso (la campaña queda en borrador), no una falla.
+ * Devuelve el texto del aviso, o null si el error es otro.
+ */
+export function avisoDeAprobacionAdmin(e: unknown): string | null {
+    const err = e as { status?: number; body?: { code?: string; error?: string } } | null;
+    if (err?.status !== 403 || err.body?.code !== 'requiere_aprobacion_admin') return null;
+    const texto = typeof err.body.error === 'string' ? err.body.error.trim() : '';
+    return texto || TEXTO_REQUIERE_APROBACION;
+}
+
 /** Enviados hasta ahora (lo que ya salió, con o sin respuesta). */
 export function enviadosDe(a: Avance | null | undefined): number {
     if (!a) return 0;
@@ -165,6 +181,8 @@ export function Campanas({ schoolId }: { schoolId: string }) {
     const [aceptoActivar, setAceptoActivar] = useState(false);
     const [aceptoMotivo, setAceptoMotivo] = useState(false);
     const [creando, setCreando] = useState(false);
+    // Aviso de «necesita aprobación de un administrador» (community manager). No es un error.
+    const [avisoAprobacion, setAvisoAprobacion] = useState<string | null>(null);
     // Campaña cuyo reporte está abierto. `?campana=<id>` lo abre de una (el enlace del aviso al equipo de SportMaps).
     const [reporteDe, setReporteDe] = useState<string | null>(() => campanaDelEnlace());
     const [nueva, setNueva] = useState({ nombre: '', plantilla: '', intereses: [] as string[], respuestaSi: '', servicioId: '', venceAt: '' });
@@ -189,6 +207,8 @@ export function Campanas({ schoolId }: { schoolId: string }) {
             toast({ title: que === 'pausar' ? 'Campaña en pausa' : 'Campaña reanudada' });
             await cargar();
         } catch (e: any) {
+            const aviso = avisoDeAprobacionAdmin(e);
+            if (aviso) { setAvisoAprobacion(aviso); return; }
             toast({ title: 'No se pudo', description: e?.message, variant: 'destructive' });
         } finally {
             setOcupado(null);
@@ -234,8 +254,16 @@ export function Campanas({ schoolId }: { schoolId: string }) {
                 description: 'Sale de a poco y en horario. Te avisamos cuando alguien responda «Sí».',
             });
             setAprobando(null); setAcepto(false);
+            setAvisoAprobacion(null);
             await cargar();
         } catch (e: any) {
+            const aviso = avisoDeAprobacionAdmin(e);
+            if (aviso) {
+                setAvisoAprobacion(aviso);
+                setAprobando(null); setAcepto(false);
+                toast({ title: 'Necesita aprobación de un administrador', description: aviso });
+                return;
+            }
             toast({ title: 'No se pudo aprobar', description: ERRORES[e?.body?.error] ?? e?.message, variant: 'destructive' });
         } finally {
             setOcupado(null);
@@ -257,6 +285,8 @@ export function Campanas({ schoolId }: { schoolId: string }) {
             setNueva({ nombre: '', plantilla: '', intereses: [], respuestaSi: '', servicioId: '', venceAt: '' });
             await cargar();
         } catch (e: any) {
+            const aviso = avisoDeAprobacionAdmin(e);
+            if (aviso) { setAvisoAprobacion(aviso); return; }
             toast({ title: 'No se pudo crear', description: e?.message, variant: 'destructive' });
         } finally {
             setOcupado(null);
@@ -305,6 +335,21 @@ export function Campanas({ schoolId }: { schoolId: string }) {
                         <ShieldAlert className="h-5 w-5 text-amber-600 shrink-0" />
                         <p><span className="font-medium">Las campañas están detenidas por SportMaps</span> para todas las escuelas, por
                             precaución. No se aprueba ni se envía nada hasta que las reactivemos; tus borradores no se pierden.</p>
+                    </CardContent>
+                </Card>
+            )}
+
+            {avisoAprobacion && (
+                <Card className="border-sky-300 bg-sky-50 dark:bg-sky-950/20" data-testid="aviso-aprobacion-admin" role="status">
+                    <CardContent className="pt-6 flex gap-3 text-sm">
+                        <ShieldAlert className="h-5 w-5 text-sky-600 shrink-0" />
+                        <div className="flex-1">
+                            <p className="font-medium">Necesita aprobación de un administrador</p>
+                            <p className="text-muted-foreground">{avisoAprobacion}</p>
+                        </div>
+                        <Button size="sm" variant="ghost" className="shrink-0" onClick={() => setAvisoAprobacion(null)}>
+                            Entendido
+                        </Button>
                     </CardContent>
                 </Card>
             )}

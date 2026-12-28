@@ -4,7 +4,7 @@ import { UserRole } from '@/types/dashboard';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   Trophy, Users, GraduationCap, HeartPulse,
-  ShoppingBag, Shield, Dumbbell
+  ShoppingBag, Shield, Dumbbell, Megaphone
 } from 'lucide-react';
 
 interface WelcomeMessageProps {
@@ -91,6 +91,12 @@ const welcomeConfig: Record<UserRole, {
     title: '¡Bienvenido!',
     message: 'Consulta la contabilidad de la escuela: libro de caja, nómina, proveedores y estado de resultados.',
     icon: Shield,
+    gradient: 'from-primary/20 to-accent/10',
+  },
+  community_manager: {
+    title: '¡Hola!',
+    message: 'Atiende las conversaciones de WhatsApp, arma campañas y publica anuncios para las familias.',
+    icon: Megaphone,
     gradient: 'from-primary/20 to-accent/10',
   },
   personal_trainer: {

@@ -1,0 +1,75 @@
+1
+00:00:00,034 --> 00:00:10,187
+Las constancias están en Carnets, constancias y QR, en la sección Constancias. Mientras no haya plantillas, ni tú puedes emitir ni las familias pueden pedir.
+
+2
+00:00:10,821 --> 00:00:18,717
+Toca Plantillas. Cada plantilla es un tipo de constancia: su título, su texto, quién la firma y el pie de página.
+
+3
+00:00:19,319 --> 00:00:25,679
+La primera vez aparece Crear las plantillas sugeridas: con un toque crea las más pedidas, con un texto listo.
+
+4
+00:00:26,287 --> 00:00:32,959
+Quedan creadas y activas, así que las familias ya las pueden pedir. Toca Editar en la que quieras ajustar.
+
+5
+00:00:33,593 --> 00:00:42,304
+Escribe el texto como quieres que salga. Donde va un dato del deportista, toca la variable del panel: queda entre llaves y se llena sola al emitir.
+
+6
+00:00:42,937 --> 00:00:51,818
+Más abajo pones quién firma y su cargo. Si quieres, sube la imagen de la firma: una foto sobre papel blanco o un PNG con fondo transparente.
+
+7
+00:00:52,470 --> 00:00:59,022
+Activa deja que las familias la pidan; Predeterminada es la que sale elegida al emitir. Toca Guardar.
+
+8
+00:00:59,652 --> 00:01:05,004
+Con Vista previa ves el PDF con datos de ejemplo y la marca vista previa, sin emitir nada.
+
+9
+00:01:06,920 --> 00:01:14,456
+Cuando te la piden por WhatsApp o en la recepción, la emites tú. Abre Ver todas las constancias y toca Nueva constancia.
+
+10
+00:01:15,064 --> 00:01:19,288
+Escribe el nombre del deportista, elígelo y escoge la plantilla.
+
+11
+00:01:22,236 --> 00:01:28,836
+Toca Emitir constancia: sale de una vez con su PDF y un folio que nunca se repite, y a la familia le llega el aviso.
+
+12
+00:01:29,433 --> 00:01:38,313
+Si a la ficha le faltaba un dato, te dice cuál. Lo completas en la ficha y tocas Actualizar datos: el PDF se rehace con el mismo folio.
+
+13
+00:01:38,899 --> 00:01:44,827
+En cada constancia tienes el PDF, el link de verificación para copiarlo y el botón para anularla.
+
+14
+00:01:45,439 --> 00:01:53,263
+Las familias y los deportistas adultos también la piden desde su app. Te llega el aviso y la solicitud aparece en el filtro Por aprobar.
+
+15
+00:01:53,904 --> 00:02:01,200
+Emitir la aprueba, genera el PDF y le avisa a la familia. No aprobar la cierra con un motivo, que también le llega.
+
+16
+00:02:01,821 --> 00:02:11,349
+El paz y salvo solo sale si la familia está al día. Si tiene cobros vencidos, ni la familia lo puede pedir ni tú lo puedes emitir: la pantalla te dice cuántos.
+
+17
+00:02:17,257 --> 00:02:26,017
+Si una constancia salió con un error, no se borra: se anula. Toca anular, escribe el motivo y confirma; a la familia le llega el aviso.
+
+18
+00:02:26,648 --> 00:02:33,344
+Quien recibe la constancia, un colegio o una liga, escanea el código QR del PDF y ve si es válida o fue anulada.
+
+19
+00:02:34,291 --> 00:02:43,099
+Así de simple: las plantillas se hacen una vez y cada constancia sale con su folio y su QR. Las familias y los deportistas tienen su propia guía.

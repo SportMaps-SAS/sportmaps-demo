@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   enrolled: true,
   dup: null as { id: string; full_name: string } | null,
   captured: {} as Record<string, any>,
+  unregOr: '' as string,
 }));
 
 vi.mock('../../config/supabase', () => ({
@@ -21,6 +22,7 @@ vi.mock('../../config/supabase', () => ({
         eq: () => obj,
         neq: () => obj,
         is: () => obj,
+        or: (f: string) => { if (table === 'unregistered_athletes') state.unregOr = f; return obj; },
         limit: async () => ({ data: table === 'children' && state.dup ? [state.dup] : [], error: null }),
         maybeSingle: async () => ({ data: state.enrolled ? { id: 'enr-1' } : null }),
         update: (payload: any) => { state.captured = { table, payload }; return obj; },
@@ -68,6 +70,11 @@ describe('PUT /clients/:id documentos', () => {
     const ok = await put('unregistered', { doc_type: 'TI', doc_number: '12345678', allow_duplicate: true });
     expect(ok.status).toBe(200);
     expect(state.captured.payload.doc_number).toBe('12345678');
+  });
+  it('no cuenta como duplicado la ficha vieja absorbida por la cuenta del acudiente', async () => {
+    state.unregOr = '';
+    await put('child', { doc_type: 'TI', doc_number: '12345678' });
+    expect(state.unregOr).toBe('is_active.eq.true,linked_profile_id.is.null');
   });
   it('guarda guardian_doc_* validados', async () => {
     expect((await put('child', { guardian_doc_type: 'RC', guardian_doc_number: '12345678' })).status).toBe(400);

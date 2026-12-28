@@ -21,6 +21,7 @@ import { whatsappDeLaEscuela } from '@/lib/whatsappEscuela';
 import { cn } from '@/lib/utils';
 import { SupportChatModal } from '@/components/support/SupportChatModal';
 import { armarMas, menuClasicoFiltrado, type FilaMas } from './coachMasModel';
+import { useBateriaHabilitada } from '@/lib/bateria/useBateriaHabilitada';
 import { iniciales } from './asistenciaModel';
 
 function Grupo({ titulo, filas, onAccion }: { titulo: string; filas: FilaMas[]; onAccion: (a: FilaMas['accion']) => void }) {
@@ -71,9 +72,15 @@ export default function CoachMorePage() {
     ? getVendorNavGroup({ canSellProducts, canSellServices, verificationStatus, storeEnabled })
     : null;
   const escuelas = new Set((availableSchools ?? []).map((s) => s.schoolId));
+  // Batería de pruebas: solo si la escuela activa tiene una activa (Monster primero).
+  const bateria = useBateriaHabilitada();
   const grupos = armarMas({
     // El menú clásico completo (podado por moduleKey) + lo que traiga el menú actual del coach.
-    menu: [...menuClasicoFiltrado(isModuleEnabled as (k: string) => boolean), ...getNavigationByRole('coach', hasAddon, isModuleEnabled, storeEnabled)],
+    menu: [
+      ...(bateria ? [{ items: [{ title: 'Pruebas', href: '/pruebas' }] }] : []),
+      ...menuClasicoFiltrado(isModuleEnabled as (k: string) => boolean),
+      ...getNavigationByRole('coach', hasAddon, isModuleEnabled, storeEnabled),
+    ],
     servicios,
     whatsapp: whatsappDeLaEscuela(phone),
     puedeCambiar: roleContexts.length > 0 || escuelas.size > 1,

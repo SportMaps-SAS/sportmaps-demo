@@ -14,7 +14,7 @@ do $$ begin
   if (public.run_payroll('school', '00000000-0000-4000-b000-000000000001', 2026, 8)->>'error') is distinct from 'forbidden' then
     raise exception 'FALLO: run_payroll sin JWT no devolvió forbidden';
   end if;
-  if (public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 1000, current_date)->>'error') is distinct from 'forbidden' then
+  if (public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 1000, (now() AT TIME ZONE 'America/Bogota')::date)->>'error') is distinct from 'forbidden' then
     raise exception 'FALLO: pay_supplier_bill sin JWT no devolvió forbidden';
   end if;
   raise notice 'OK: sin JWT → forbidden';
@@ -27,7 +27,7 @@ do $$ begin
   if (public.run_payroll('school', '00000000-0000-4000-b000-000000000001', 2026, 8)->>'error') is distinct from 'forbidden' then
     raise exception 'FALLO: owner B liquidó la nómina de A';
   end if;
-  if (public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 1000, current_date)->>'error') is distinct from 'forbidden' then
+  if (public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 1000, (now() AT TIME ZONE 'America/Bogota')::date)->>'error') is distinct from 'forbidden' then
     raise exception 'FALLO: owner B pagó una factura de A';
   end if;
   raise notice 'OK: admin de otra escuela → forbidden en run_payroll y pay_supplier_bill';
@@ -42,11 +42,11 @@ declare
   v jsonb; v_run uuid; v_int numeric; v_exp numeric;
 begin
   -- proveedor: abono parcial de 150.000 sobre 400.000
-  v := public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 150000, current_date, 'transfer', 'QA');
+  v := public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 150000, (now() AT TIME ZONE 'America/Bogota')::date, 'transfer', 'QA');
   if not (v->>'ok')::boolean or (v->>'amount_paid')::numeric <> 150000 or v->>'status' <> 'partially_paid' then
     raise exception 'FALLO: pay_supplier_bill parcial → %', v;
   end if;
-  v := public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 10000000, current_date);
+  v := public.pay_supplier_bill('00000000-0000-4000-9000-000000000011', 10000000, (now() AT TIME ZONE 'America/Bogota')::date);
   if v->>'error' is distinct from 'amount_exceeds_balance' or (v->>'saldo')::numeric <> 250000 then
     raise exception 'FALLO: pago mayor al saldo → %', v;
   end if;

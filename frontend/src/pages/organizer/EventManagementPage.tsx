@@ -1,3 +1,4 @@
+// V2-A retirada 2026-11-26: borrar después del 2026-12-26 si nadie la reclamó
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useEvents, useEventRegistrations } from '@/hooks/useEvents';

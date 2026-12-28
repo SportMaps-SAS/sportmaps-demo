@@ -25,6 +25,7 @@ import {
 import { CompactSessionSlot } from '@/components/booking/CompactSessionSlot';
 import { HourGridPicker } from '@/components/booking/HourGridPicker';
 import { HourBankBalanceCard, type HourBankBalance } from '@/components/access/HourBankBalanceCard';
+import { useTurnstile } from '@/components/auth/TurnstileCaptcha';
 
 /**
  * Link público NUEVO y separado de /agendar/:slug (facilities + cortesía,
@@ -229,6 +230,7 @@ export default function PublicTrialClassBookingPage() {
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { captchaToken, captchaWidget, resetCaptcha, captchaPendiente } = useTurnstile();
   // Solo para el aviso link_disabled: ¿hay sesión de Supabase activa?
   const [hasSession, setHasSession] = useState(false);
 
@@ -661,7 +663,7 @@ export default function PublicTrialClassBookingPage() {
     setBusy(true);
     setErrorMsg(null);
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+      const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password, options: { captchaToken } });
       if (error || !data.session) {
         setErrorMsg('Correo o contraseña incorrectos.');
         return;
@@ -688,6 +690,7 @@ export default function PublicTrialClassBookingPage() {
     } catch (err: any) {
       setErrorMsg(err.message || 'No se pudo iniciar sesión.');
     } finally {
+      resetCaptcha();
       setBusy(false);
     }
   };
@@ -896,7 +899,8 @@ export default function PublicTrialClassBookingPage() {
                   <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" className="pl-9 h-11" onKeyDown={(e) => e.key === 'Enter' && handleLogin()} />
                 </div>
               </div>
-              <Button onClick={handleLogin} disabled={!password || busy || loadingChildren} className="w-full">
+              {captchaWidget}
+              <Button onClick={handleLogin} disabled={!password || busy || loadingChildren || captchaPendiente} className="w-full">
                 {busy || loadingChildren ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Iniciar sesión y agendar'}
               </Button>
             </div>

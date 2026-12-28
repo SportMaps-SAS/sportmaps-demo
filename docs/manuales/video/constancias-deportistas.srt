@@ -1,0 +1,39 @@
+1
+00:00:00,010 --> 00:00:06,441
+Tus constancias están en la app. Toca Más y, en Mi actividad, Constancias.
+
+2
+00:00:06,441 --> 00:00:12,172
+Aquí ves las que ya están listas y las que la escuela está revisando, cada una con su folio.
+
+3
+00:00:12,172 --> 00:00:17,639
+Con Descargar guardas el PDF en el celular, para enviarlo al colegio o a la liga.
+
+4
+00:00:17,639 --> 00:00:21,735
+Para pedir una nueva, toca Pedir una constancia.
+
+5
+00:00:21,735 --> 00:00:29,067
+En Para quién elige Yo, y después qué constancia necesitas. Solo aparecen las que tu escuela ofrece.
+
+6
+00:00:29,067 --> 00:00:37,242
+Toca Pedirla. Queda En revisión y la escuela recibe el aviso. Si la pides dos veces, no se duplica.
+
+7
+00:00:37,242 --> 00:00:43,143
+Cuando la escuela la emite, te llega un aviso y aparece como lista, con su PDF.
+
+8
+00:00:43,143 --> 00:00:57,869
+El paz y salvo solo sale si estás al día. Si tienes cobros vencidos, la app te dice cuántos y que pagues primero en Pagos.
+
+9
+00:00:57,869 --> 00:01:05,294
+Y con Verificar, cualquiera comprueba que la constancia es válida: es la misma página que abre el código QR del PDF.
+
+10
+00:01:05,294 --> 00:01:10,742
+Así de fácil: pides la constancia desde el celular y la descargas apenas la escuela la emite.

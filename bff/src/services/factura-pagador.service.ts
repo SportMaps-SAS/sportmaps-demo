@@ -23,8 +23,15 @@
 import { supabase } from '../config/supabase';
 import type { InvoiceCustomer, ProviderConfig } from './invoicing/types';
 
+/** Lo que el pagador puede ELEGIR. */
 export type PreferenciaFactura = 'quiere' | 'no_quiere' | 'sin_respuesta';
 export const PREFERENCIAS: readonly PreferenciaFactura[] = ['quiere', 'no_quiere', 'sin_respuesta'];
+/**
+ * Lo que puede tener la fila: además, 'por_confirmar' = datos precargados por la
+ * escuela (migración 20261204124558) que el pagador aún no confirma. Nunca se
+ * recibe de un canal: solo la escribe factura_pagador_precargar.
+ */
+export type EstadoFactura = PreferenciaFactura | 'por_confirmar';
 
 export const TIPOS_DOCUMENTO = ['CC', 'CE', 'NIT', 'PASAPORTE', 'TI', 'RC'] as const;
 export type TipoDocumento = (typeof TIPOS_DOCUMENTO)[number];
@@ -146,7 +153,7 @@ export function envioPorCorreoHabilitado(cfg: ProviderConfig | null | undefined)
 // ─── Lectura ───────────────────────────────────────────────────────────────
 
 export interface FilaFactura {
-    preference: PreferenciaFactura;
+    preference: EstadoFactura;
     document_type: string | null;
     document_number: string | null;
     legal_name: string | null;
@@ -154,23 +161,32 @@ export interface FilaFactura {
     address: string | null;
     city_dane: string | null;
     department: string | null;
+    /** Solo con 'por_confirmar': hasta cuándo la emisión espera la confirmación. */
+    deadline_at?: string | null;
 }
 
 export type DuenoFactura =
     | { tipo: 'perfil'; profileId: string }
     | { tipo: 'telefono'; schoolId: string; phone10: string };
 
-const COLS = 'preference, document_type, document_number, legal_name, invoice_email, address, city_dane, department';
+const COLS = 'preference, document_type, document_number, legal_name, invoice_email, address, city_dane, department, deadline_at';
+// Sin la migración 20261204124558 la columna deadline_at no existe: se reintenta
+// con las columnas de siempre para que la emisión siga como antes.
+const COLS_V1 = 'preference, document_type, document_number, legal_name, invoice_email, address, city_dane, department';
 
 /** null si no hay fila o si la tabla todavía no existe (migración sin aplicar). */
 export async function filaDe(dueno: DuenoFactura): Promise<FilaFactura | null> {
     try {
-        const q = supabase.from('payer_billing_profiles').select(COLS);
-        const { data, error } = dueno.tipo === 'perfil'
-            ? await q.eq('profile_id', dueno.profileId).limit(1).maybeSingle()
-            : await q.eq('school_id', dueno.schoolId).eq('phone10', dueno.phone10).limit(1).maybeSingle();
+        const leer = (cols: string) => {
+            const q = supabase.from('payer_billing_profiles').select(cols);
+            return dueno.tipo === 'perfil'
+                ? q.eq('profile_id', dueno.profileId).limit(1).maybeSingle()
+                : q.eq('school_id', dueno.schoolId).eq('phone10', dueno.phone10).limit(1).maybeSingle();
+        };
+        let { data, error } = await leer(COLS);
+        if (error && /deadline_at/.test(error.message ?? '')) ({ data, error } = await leer(COLS_V1));
         if (error || !data) return null;
-        return data as FilaFactura;
+        return data as unknown as FilaFactura;
     } catch {
         return null;
     }
@@ -206,7 +222,39 @@ export async function duenoDelCobro(p: {
 
 // ─── Decisión de la emisión (pura, probada) ────────────────────────────────
 
-export type OrigenCliente = 'preferencia' | 'perfil' | 'consumidor_final';
+export type OrigenCliente = 'preferencia' | 'precarga' | 'perfil' | 'consumidor_final';
+
+/** Qué le falta a una fila para facturar a nombre propio (mismo criterio que el SQL). */
+export function faltanEnFila(
+    fila: Pick<FilaFactura, 'document_type' | 'document_number' | 'legal_name'> | null,
+): Array<'documento' | 'nombre'> {
+    const f: Array<'documento' | 'nombre'> = [];
+    if (!fila || !esTipoDocumento(fila.document_type) || !fila.document_number) f.push('documento');
+    if (!fila || !nombreValido(fila.legal_name)) f.push('nombre');
+    return f;
+}
+
+/** ¿La fila está precargada y su plazo de confirmación sigue corriendo? */
+export function esperandoConfirmacion(fila: FilaFactura | null, ahora: Date = new Date()): boolean {
+    if (fila?.preference !== 'por_confirmar' || !fila.deadline_at) return false;
+    const d = new Date(fila.deadline_at);
+    return !Number.isNaN(d.getTime()) && d > ahora;
+}
+
+function clienteDesdeFila(fila: FilaFactura, clientePerfil: InvoiceCustomer | null): InvoiceCustomer {
+    const ciudad = (fila.city_dane ?? '').trim();
+    return {
+        documentType: fila.document_type as TipoDocumento,
+        identification: String(fila.document_number).replace(/\s+/g, ''),
+        name: normalizarNombre(fila.legal_name),
+        email: fila.invoice_email || clientePerfil?.email || null,
+        phone: clientePerfil?.phone ?? null,
+        address: fila.address || clientePerfil?.address || null,
+        department: fila.department || (ciudad ? null : clientePerfil?.department) || null,
+        city: ciudad || clientePerfil?.city || null,
+        municipalityCode: ciudad || clientePerfil?.municipalityCode || null,
+    };
+}
 
 /**
  * A nombre de quién sale la factura.
@@ -219,31 +267,27 @@ export type OrigenCliente = 'preferencia' | 'perfil' | 'consumidor_final';
  *   sin_respuesta / sin fila → como hoy: el perfil si tiene documento; si no,
  *                              consumidor final solo con el flag; si no, nada
  *                              (el pago queda en "datos fiscales faltantes").
+ *   por_confirmar (precarga) → mientras corre el plazo: ESPERA (esperando=true,
+ *                              sin cliente), así el pagador alcanza a confirmar
+ *                              o corregir antes de gastar un número de la DIAN.
+ *                              Vencido: con lo precargado si está completo; si
+ *                              no, las mismas reglas de sin_respuesta.
  */
 export function decidirClienteDeFactura(p: {
     fila: FilaFactura | null;
     clientePerfil: InvoiceCustomer | null;
     consumidorFinal: boolean;
-}): { customer: InvoiceCustomer | null; origen: OrigenCliente | null } {
+    ahora?: Date;
+}): { customer: InvoiceCustomer | null; origen: OrigenCliente | null; esperando?: boolean } {
     const { fila, clientePerfil, consumidorFinal } = p;
+    const completa = !!fila && faltanEnFila(fila).length === 0;
 
-    if (fila?.preference === 'quiere' && esTipoDocumento(fila.document_type)
-        && fila.document_number && nombreValido(fila.legal_name)) {
-        const ciudad = (fila.city_dane ?? '').trim();
-        return {
-            origen: 'preferencia',
-            customer: {
-                documentType: fila.document_type,
-                identification: fila.document_number.replace(/\s+/g, ''),
-                name: normalizarNombre(fila.legal_name),
-                email: fila.invoice_email || clientePerfil?.email || null,
-                phone: clientePerfil?.phone ?? null,
-                address: fila.address || clientePerfil?.address || null,
-                department: fila.department || (ciudad ? null : clientePerfil?.department) || null,
-                city: ciudad || clientePerfil?.city || null,
-                municipalityCode: ciudad || clientePerfil?.municipalityCode || null,
-            },
-        };
+    if (fila?.preference === 'quiere' && completa) {
+        return { origen: 'preferencia', customer: clienteDesdeFila(fila, clientePerfil) };
+    }
+    if (fila?.preference === 'por_confirmar') {
+        if (esperandoConfirmacion(fila, p.ahora)) return { customer: null, origen: null, esperando: true };
+        if (completa) return { origen: 'precarga', customer: clienteDesdeFila(fila, clientePerfil) };
     }
 
     if (fila?.preference === 'no_quiere' && consumidorFinal) {
@@ -254,13 +298,22 @@ export function decidirClienteDeFactura(p: {
     return { customer: null, origen: null };
 }
 
-/** ¿La escuela emite factura electrónica hoy? (facturador activo). */
+/**
+ * ¿La escuela factura electrónicamente (o está por empezar)? Facturador
+ * activo, o el módulo de facturación contratado. Lo segundo es para que bot,
+ * app y correo pidan y confirmen datos ANTES de prender el facturador (la
+ * escuela espera el rango de la DIAN): si no, el primer mes de facturas sale
+ * sin datos (spec factura-electronica-precarga-y-confirmacion, P7).
+ */
 export async function escuelaFacturaElectronicamente(schoolId: string): Promise<boolean> {
     try {
         const { data } = await supabase.from('electronic_invoice_providers')
             .select('id').eq('owner_type', 'school').eq('owner_id', schoolId).eq('enabled', true)
             .limit(1).maybeSingle();
-        return !!data;
+        if (data) return true;
+        const { data: ent } = await supabase.from('v_school_entitlements')
+            .select('has_invoicing').eq('school_id', schoolId).maybeSingle();
+        return (ent as any)?.has_invoicing === true;
     } catch {
         return false;
     }
@@ -288,6 +341,24 @@ export function errorDeDatos(d: DatosFactura): string | null {
     if (!esTipoDocumento(d.tipoDocumento)) return 'tipo_documento_invalido';
     if (errorDeDocumento(d.tipoDocumento, normalizarDocumento(d.tipoDocumento, d.numeroDocumento))) return 'documento_invalido';
     if (!nombreValido(d.nombre)) return 'nombre_invalido';
+    if (d.correo && !correoValido(d.correo)) return 'correo_invalido';
+    if (d.ciudadDane && !/^\d{4,5}$/.test(d.ciudadDane)) return 'municipio_invalido';
+    return null;
+}
+
+/**
+ * Como errorDeDatos, pero solo sobre los campos que vinieron: con datos
+ * precargados el formulario manda únicamente lo que faltaba.
+ */
+export function errorDeCamposDados(d: DatosFactura): string | null {
+    if (!PREFERENCIAS.includes(d.preferencia)) return 'preferencia_invalida';
+    if (d.preferencia !== 'quiere') return null;
+    if (d.tipoDocumento && !esTipoDocumento(d.tipoDocumento)) return 'tipo_documento_invalido';
+    if (d.numeroDocumento) {
+        if (!esTipoDocumento(d.tipoDocumento)) return 'tipo_documento_invalido';
+        if (errorDeDocumento(d.tipoDocumento, normalizarDocumento(d.tipoDocumento, d.numeroDocumento))) return 'documento_invalido';
+    }
+    if (d.nombre && !nombreValido(d.nombre)) return 'nombre_invalido';
     if (d.correo && !correoValido(d.correo)) return 'correo_invalido';
     if (d.ciudadDane && !/^\d{4,5}$/.test(d.ciudadDane)) return 'municipio_invalido';
     return null;
@@ -340,11 +411,19 @@ export interface ResumenPorToken {
     tipoDocumento: string | null;
     documentoTermina: string | null;
     correoEnmascarado: string | null;
+    /** La escuela precargó datos que el pagador aún no confirma. */
+    porConfirmar: boolean;
+    /** Lo que falta para facturar a su nombre (solo con porConfirmar). */
+    faltan: Array<'documento' | 'nombre'>;
+    /** «Sandra L. C. B.» — para reconocerse sin exponer el nombre completo. */
+    nombreEnmascarado: string | null;
+    tieneDireccion: boolean;
 }
 
 const SIN_RESUMEN: ResumenPorToken = {
     disponible: false, pagador: false, preferencia: 'sin_respuesta', tieneDatos: false,
     tipoDocumento: null, documentoTermina: null, correoEnmascarado: null,
+    porConfirmar: false, faltan: [], nombreEnmascarado: null, tieneDireccion: false,
 };
 
 /**
@@ -367,13 +446,157 @@ export async function resumenPorToken(token: string): Promise<ResumenPorToken | 
             tipoDocumento: r.tipoDocumento ?? null,
             documentoTermina: r.documentoTermina ?? null,
             correoEnmascarado: r.correoEnmascarado ?? null,
+            porConfirmar: r.porConfirmar === true,
+            faltan: Array.isArray(r.faltan) ? r.faltan.filter((x: unknown) => x === 'documento' || x === 'nombre') : [],
+            nombreEnmascarado: typeof r.nombreEnmascarado === 'string' && r.nombreEnmascarado ? r.nombreEnmascarado : null,
+            tieneDireccion: r.tieneDireccion === true,
         };
     } catch {
         return { ...SIN_RESUMEN };
     }
 }
 
-export async function guardarPorToken(token: string, d: DatosFactura): Promise<ResultadoGuardar> {
+// ─── Confirmar lo precargado (migración 20261204124558) ────────────────────
+
+export type ResultadoConfirmar =
+    | { ok: true }
+    | { ok: false; error: string; faltan?: Array<'documento' | 'nombre'> };
+
+function resultadoConfirmar(data: any, error: any): ResultadoConfirmar {
+    if (error) return { ok: false, error: 'no_disponible' };
+    const r = (Array.isArray(data) ? data[0] : data) as { ok?: boolean; error?: string; faltan?: unknown } | null;
+    if (r?.ok) return { ok: true };
+    const faltan = Array.isArray(r?.faltan)
+        ? (r!.faltan as unknown[]).filter((x): x is 'documento' | 'nombre' => x === 'documento' || x === 'nombre')
+        : undefined;
+    return { ok: false, error: r?.error || 'no_disponible', ...(faltan ? { faltan } : {}) };
+}
+
+/** «Sí, mis datos están bien» desde el bot (el dueño lo resolvió el bot). */
+export async function confirmarParaDueno(dueno: DuenoFactura, fuente: 'whatsapp' | 'escuela'): Promise<ResultadoConfirmar> {
+    try {
+        const { data, error } = await supabase.rpc('factura_pagador_confirmar', {
+            p_profile_id: dueno.tipo === 'perfil' ? dueno.profileId : null,
+            p_school_id: dueno.tipo === 'telefono' ? dueno.schoolId : null,
+            p_phone10: dueno.tipo === 'telefono' ? dueno.phone10 : null,
+            p_fuente: fuente,
+        });
+        return resultadoConfirmar(data, error);
+    } catch {
+        return { ok: false, error: 'no_disponible' };
+    }
+}
+
+/** «Sí, mis datos están bien» desde /p/<token>. */
+export async function confirmarPorToken(token: string): Promise<ResultadoConfirmar> {
+    try {
+        const { data, error } = await supabase.rpc('factura_pagador_confirmar_por_token', { p_token: token });
+        return resultadoConfirmar(data, error);
+    } catch {
+        return { ok: false, error: 'no_disponible' };
+    }
+}
+
+/**
+ * Completa SOLO lo que falta: toma la fila precargada y le pone encima lo que
+ * el pagador acaba de escribir, para guardarla como 'quiere' sin pedirle lo que
+ * ya estaba. Lo que el pagador escribe siempre gana.
+ */
+export function completarConPrecarga(fila: FilaFactura | null, nuevo: Omit<DatosFactura, 'preferencia'>): DatosFactura {
+    const pre = fila?.preference === 'por_confirmar' || fila?.preference === 'quiere' ? fila : null;
+    const tipoNuevo = nuevo.tipoDocumento || null;
+    return {
+        preferencia: 'quiere',
+        tipoDocumento: tipoNuevo || pre?.document_type || null,
+        // El número va con SU tipo: si cambió el tipo, el número viejo no sirve.
+        numeroDocumento: nuevo.numeroDocumento || (!tipoNuevo || tipoNuevo === pre?.document_type ? pre?.document_number : null) || null,
+        nombre: nuevo.nombre || pre?.legal_name || null,
+        correo: nuevo.correo || pre?.invoice_email || null,
+        direccion: nuevo.direccion || pre?.address || null,
+        ciudadDane: nuevo.ciudadDane || pre?.city_dane || null,
+        departamento: nuevo.departamento || pre?.department || null,
+    };
+}
+
+// ─── Precarga de la escuela ─────────────────────────────────────────────────
+
+export interface FilaPrecarga {
+    profile_id?: string | null;
+    phone10?: string | null;
+    tipo?: string | null;
+    numero?: string | null;
+    nombre?: string | null;
+    correo?: string | null;
+    direccion?: string | null;
+    ciudad?: string | null;
+    depto?: string | null;
+}
+
+export interface ResultadoPrecarga {
+    ok: boolean;
+    error?: string;
+    insertadas?: number;
+    actualizadas?: number;
+    respetadas?: number;
+    ajenas?: number;
+    invalidas?: number;
+    doc_descartado?: number;
+}
+
+/** Plazo de confirmación por defecto (spec P4). */
+export const PLAZO_CONFIRMACION_DIAS = 10;
+
+export async function precargar(params: {
+    schoolId: string;
+    filas: FilaPrecarga[];
+    plazoDias?: number;
+    origen?: string;
+}): Promise<ResultadoPrecarga> {
+    const dias = Math.min(Math.max(Math.round(params.plazoDias ?? PLAZO_CONFIRMACION_DIAS), 1), 60);
+    const deadline = new Date(Date.now() + dias * 86_400_000).toISOString();
+    try {
+        const { data, error } = await supabase.rpc('factura_pagador_precargar', {
+            p_school_id: params.schoolId,
+            p_filas: params.filas,
+            p_deadline: deadline,
+            p_origen: params.origen ?? null,
+        });
+        if (error) return { ok: false, error: 'no_disponible' };
+        return (Array.isArray(data) ? data[0] : data) as ResultadoPrecarga;
+    } catch {
+        return { ok: false, error: 'no_disponible' };
+    }
+}
+
+/** Dueño de la preferencia del cobro de un token vigente (service_role). */
+async function duenoPorToken(token: string): Promise<DuenoFactura | null> {
+    try {
+        const { data: pago } = await supabase.rpc('factura_pagador_cobro_del_token', { p_token: token });
+        if (!pago) return null;
+        const { data } = await supabase.rpc('factura_pagador_de_cobro', { p_payment_id: pago });
+        const d = (Array.isArray(data) ? data[0] : data) as { profile_id?: string; school_id?: string; phone10?: string } | null;
+        if (d?.profile_id) return { tipo: 'perfil', profileId: d.profile_id };
+        if (d?.school_id && d?.phone10) return { tipo: 'telefono', schoolId: d.school_id, phone10: d.phone10 };
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+export async function guardarPorToken(token: string, entrada: DatosFactura): Promise<ResultadoGuardar> {
+    // Con datos precargados el formulario solo pide lo que falta (no ve el
+    // resto: el enlace es reenviable). Se completa acá, del lado del servidor.
+    // Lo que SÍ vino tiene que estar bien escrito antes de ir a la base.
+    const errDados = errorDeCamposDados(entrada);
+    if (errDados) return { ok: false, error: errDados };
+    let d = entrada;
+    if (entrada.preferencia === 'quiere') {
+        const dueno = await duenoPorToken(token);
+        const fila = dueno ? await filaDe(dueno) : null;
+        if (fila && (fila.preference === 'por_confirmar' || fila.preference === 'quiere')) {
+            d = completarConPrecarga(fila, entrada);
+        }
+    }
     const err = errorDeDatos(d);
     if (err) return { ok: false, error: err };
     try {
@@ -395,6 +618,7 @@ export const MENSAJE_ERROR: Record<string, string> = {
     correo_invalido: 'Revisa el correo electrónico.',
     municipio_invalido: 'Elige el municipio de la lista.',
     sin_pagador: 'Este cobro no tiene un pagador registrado. Pídele a la escuela que lo revise.',
+    faltan_datos: 'Nos falta un dato para emitir la factura a tu nombre.',
     token_invalido: 'Este enlace ya no está disponible.',
     no_disponible: 'No pudimos guardar tus datos en este momento. Intenta de nuevo más tarde.',
 };

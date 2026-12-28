@@ -103,8 +103,8 @@ vi.mock('./whatsapp-plantillas.service', async (orig) => {
 });
 
 import {
-    agruparPorFamilia, claveEstadoDeCuenta, cobrosDeAtletaInactivo, cuerpoCorreoEstado, datosWhatsAppDeFamilia, elegirCanal, enviarEstadoDeCuenta,
-    escuelasConEstadoPendiente, esDiaHabil, esHoraDelEnvioMensual, primerDiaHabilDesde, runEstadoDeCuentaMensual,
+    agruparPorFamilia, claveEstadoDeCuenta, cobrosDeAtletaInactivo, cuerpoCorreoEstado, datosWhatsAppCobroUnico, datosWhatsAppDeFamilia, elegirCanal, enviarEstadoDeCuenta,
+    duenoDeSaldo, escuelasConEstadoPendiente, esDiaHabil, esHoraDelEnvioMensual, primerDiaHabilDesde, runEstadoDeCuentaMensual,
     type Familia, type PagoEstado,
 } from './estado-de-cuenta.service';
 import { mediosDePago } from './whatsapp-medios-de-pago.service';
@@ -255,6 +255,30 @@ describe('agrupación por familia', () => {
         ], datos(), MAR_3_NOV_0800, '2026-11');
         expect(familias[0].filas.filter((r) => r.delMes)).toHaveLength(0);
         expect(elegirCanal({ pedido: 'auto', whatsappEscuela: true, waId: '573001234567', email: 'caro@x.co', filasDelMes: 0 })).toBe('correo');
+        // Con la plantilla de cobro único aprobada, esa familia SÍ puede ir por WhatsApp.
+        expect(elegirCanal({ pedido: 'auto', whatsappEscuela: true, waId: '573001234567', email: 'caro@x.co', filasDelMes: 0, filasUnicas: 1 })).toBe('whatsapp_o_correo');
+        expect(elegirCanal({ pedido: 'correo', whatsappEscuela: true, waId: '573001234567', email: 'caro@x.co', filasDelMes: 0, filasUnicas: 1 })).toBe('correo');
+        expect(elegirCanal({ pedido: 'auto', whatsappEscuela: false, waId: '573001234567', email: 'caro@x.co', filasDelMes: 0, filasUnicas: 1 })).toBe('correo');
+    });
+
+    it('datosWhatsAppCobroUnico: nombre del cobro sin el deportista, suma y primer vencimiento', () => {
+        const { familias } = agruparPorFamilia([
+            pago('t1', { amount: 85000, concept: 'Copa Navidad Cuervos — Ada Luz Valencia', payment_type: 'one_time', payment_category: 'torneo', due_date: '2026-11-30' }),
+            pago('t2', { amount: 85000, concept: 'Copa Navidad Cuervos — Ada Luz Valencia', payment_type: 'one_time', payment_category: 'torneo', due_date: '2026-11-28' }),
+        ], datos(), MAR_3_NOV_0800, '2026-11');
+        const f = familias[0];
+        expect(f.filas.every((r) => r.unico && !r.delMes)).toBe(true);
+        const d = datosWhatsAppCobroUnico(f, 'Monster');
+        expect(d.conceptoPago).toBe('Copa Navidad Cuervos');
+        expect(d.monto.replace(/\D/g, '')).toBe('170000');
+        expect(d.fechaVencimiento).toBe('28 de noviembre');
+        expect(d.nombreEscuela).toBe('Monster');
+        expect(['t1', 't2']).toContain(d.paymentIdBoton);
+    });
+
+    it('una mensualidad NO es cobro único', () => {
+        const { familias } = agruparPorFamilia([pago('mens', { payment_category: 'mensualidad' })], datos(), MAR_3_NOV_0800, '2026-11');
+        expect(familias[0].filas[0].unico).toBe(false);
     });
 });
 
@@ -305,6 +329,18 @@ describe('link de pago (payment_link)', () => {
         expect(html).toContain('Pagar con tarjeta, PSE o Nequi (Wompi)');
         expect(html).toContain('súbelo en la app para que la escuela lo aplique');
         expect(cuerpoCorreoEstado(base)).not.toContain('Wompi');
+    });
+
+    it('si la familia tiene saldo a favor lo dice; sin saldo no menciona nada', () => {
+        const f: Familia = {
+            clave: 'a@b.co', email: 'a@b.co', waId: null, nombre: 'Ana', perfilId: null, avisadaHoy: false, saldoAFavor: 40000,
+            filas: [{ paymentId: 'p', atleta: 'Ana', concepto: 'Mensualidad', vence: '2026-11-10', saldo: 1, vencido: false, delMes: true, status: 'pending', token: 'Tok' }],
+        };
+        const base = { escuela: 'E', familia: f, appBase: 'https://app.sportmaps.co', bffBase: 'https://bffprod.sportmaps.co', medios: [], qrEscuelaUrl: null, whatsappComprobante: null };
+        expect(cuerpoCorreoEstado(base)).toContain('saldo a favor de');
+        expect(cuerpoCorreoEstado({ ...base, familia: { ...f, saldoAFavor: undefined } })).not.toContain('saldo a favor');
+        expect(duenoDeSaldo({ child_id: 'c1', user_id: 'u1' })).toBe('c:c1');
+        expect(duenoDeSaldo({ user_id: null, parent_id: 'p1' })).toBe('p:p1');
     });
 });
 
@@ -495,6 +531,10 @@ describe('WhatsApp o correo (uno solo)', () => {
         expect(wa.datos.periodo).toBe('noviembre 2026');
         expect(wa.datos.monto).toBe('$270.000');              // solo los del mes, no el vencido de octubre
         expect(wa.tokenBoton).toMatch(/^Tk/);
+        // (N08, auditoría 6) El mensaje es de la FAMILIA: guarda los DOS cobros del mes y su total (no solo el del
+        // botón). Con dos cobros, ninguno cuenta como «el recordatorio al que responde» (regla 4).
+        expect([...wa.cobrosCubiertos].sort()).toEqual(['pay-a', 'pay-b']);
+        expect(wa.montoCobrado).toBe(270000);
     });
 
     it('si WhatsApp no sale (sin opt-in) cae al correo en la misma corrida', async () => {

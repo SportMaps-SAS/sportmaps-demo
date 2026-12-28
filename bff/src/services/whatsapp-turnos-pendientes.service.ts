@@ -155,7 +155,26 @@ const DEPS: DepsBarrido = {
     soltar: soltarTurno,
     async relanzar(integ, f) {
         const { correrTurnoAgrupado } = await import('./whatsapp-turno-agrupado.service');
-        const { runBotTurn } = await import('./whatsapp-bot.service');
+        const { runBotTurn, atenderDesconocido, rafagaDelDesconocido } = await import('./whatsapp-bot.service');
+        // (2026-12-01) El turno de un DESCONOCIDO (anotado por la puerta del webhook) se relanza por la misma puerta,
+        // no por el bot de las familias. Solo en las condiciones del webhook (bot encendido, no tomada, sin baja ni
+        // audio); si no, como el webhook: callado. Una familia o cualquier otro contacto sigue como siempre.
+        const { debeAtender } = await import('./whatsapp-atencion.service');
+        const decision = await debeAtender(integ, f.conversation_id, f.contact_wa_id).catch(() => null);
+        if (decision && !decision.atender && decision.tipo === 'desconocido') {
+            if (decision.botEncendido !== true || decision.tomada === true || f.opted_out || f.origen === 'audio') return;
+            await correrTurnoAgrupado({
+                conversationId: f.conversation_id,
+                waMessageId: f.wa_message_id,
+                esperaMs: 0,
+                inmediato: Boolean(f.boton_id),
+                correr: async () => {
+                    const rafaga = f.boton_id ? null : await rafagaDelDesconocido(f.conversation_id, f.texto, f.wa_message_id);
+                    await atenderDesconocido(integ, f.conversation_id, f.contact_wa_id, f.texto, f.boton_id ?? null, rafaga);
+                },
+            });
+            return;
+        }
         // Sin la espera de la ráfaga (ya pasó) y con el mismo candado: si otro
         // turno de la conversación está corriendo, espera a que termine.
         await correrTurnoAgrupado({

@@ -30,6 +30,7 @@ const ROL_VISIBLE: Record<string, string> = {
   store_owner: 'Tienda',
   personal_trainer: 'Entrenador personal',
   organizer: 'Organizador',
+  community_manager: 'Community manager',
 };
 
 interface ProfileSectionProps {

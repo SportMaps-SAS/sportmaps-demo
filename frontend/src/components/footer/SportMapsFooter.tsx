@@ -2,6 +2,7 @@ import { Facebook, Instagram, Linkedin, Mail, MapPin, Phone, ShieldCheck, Twitte
 import { Button } from "@/components/ui/button";
 import { Link } from "react-router-dom";
 import { SHOW_EXPLORE } from "@/lib/feature-flags";
+import { estaRetirada } from "@/lib/v2/retiradas";
 import { SALES_PHONE_TEL, SALES_PHONE_DISPLAY } from "@/lib/salesContact";
 
 export function SportMapsFooter() {
@@ -52,7 +53,7 @@ export function SportMapsFooter() {
           <div className="space-y-4">
             <h4 className="text-white font-semibold text-lg">SportMaps Tech</h4>
             <ul className="space-y-3">
-              <FooterLink text="Marketplace" href="/shop" />
+              {!estaRetirada("/shop") && <FooterLink text="Marketplace" href="/shop" />}
               {SHOW_EXPLORE && <FooterLink text="Explorar" href="/explorar" />}
               <FooterLink text="Blog Deportivo" href="/blog" />
               <FooterLink text="Centro de Ayuda" href="/help" />

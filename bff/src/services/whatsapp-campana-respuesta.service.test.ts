@@ -100,7 +100,7 @@ vi.mock('./plataforma-wa.service', () => ({
 
 import {
     atenderRespuestaDeCampana, esNoMeInteresa, esPosibleRespuestaDeCampana, parsearBotonDeCampana, TEXTO_LUEGO,
-    TEXTO_NO_INTERESA,
+    TEXTO_NO_INTERESA, TEXTO_CAMPANA_TERMINADA, PASO_CAMPANA_TERMINADA,
 } from './whatsapp-campana-respuesta.service';
 
 const ESC = 'eb3ebc77-4ea4-4992-96c8-3c8ec574578c';
@@ -130,6 +130,8 @@ beforeEach(() => {
             { conversation_id: 'conv-1', direction: 'inbound', text_body: 'Quiero una clase de prueba para mi hija' },
         ],
         notifications: [],
+        // (2026-11-27) Interruptor único: asistente encendido.
+        whatsapp_settings: [{ integration_id: INTEG.id, ai_enabled: true }],
     };
 });
 
@@ -159,6 +161,52 @@ describe('filtros puros', () => {
         expect(esPosibleRespuestaDeCampana({ type: 'text', textBody: 'Hola, buenas tardes', botonId: null })).toBe(false);
         expect(esPosibleRespuestaDeCampana({ type: 'text', textBody: 'No me interesa', botonId: null })).toBe(true);
         expect(esPosibleRespuestaDeCampana({ type: 'audio', textBody: 'No me interesa', botonId: null })).toBe(false);
+    });
+});
+
+describe('(2026-11-27) interruptor único: con el asistente apagado no se le contesta nada a nadie', () => {
+    it('«Sí» con el bot apagado → no_aplica: sin texto, sin lead, sin envío marcado', async () => {
+        db.t.whatsapp_settings[0].ai_enabled = false;
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('no_aplica');
+        expect(est.enviados).toHaveLength(0);
+        expect(est.leads).toHaveLength(0);
+        expect(db.t.whatsapp_campana_envios[0].estado).toBe('enviado');
+    });
+
+    it('«No recibir más» con el bot apagado → la baja se registra, pero SIN mensaje de confirmación', async () => {
+        db.t.whatsapp_settings[0].ai_enabled = false;
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('baja') })).toBe('baja');
+        expect(db.rpcLlamadas.some((l) => l.fn === 'wa_registrar_baja_promos')).toBe(true);
+        expect(db.t.whatsapp_audiencia[0].excluido).toBe('baja');
+        expect(db.t.whatsapp_campana_envios[0].estado).toBe('baja');
+        expect(est.enviados).toHaveLength(0);
+    });
+
+    it('«no me interesa» y «Más adelante» con el bot apagado → no_aplica, nada sale', async () => {
+        db.t.whatsapp_settings[0].ai_enabled = false;
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('luego') })).toBe('no_aplica');
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: texto('No me interesa') })).toBe('no_aplica');
+        expect(est.enviados).toHaveLength(0);
+    });
+
+    it('sin fila de ajustes = apagado', async () => {
+        db.t.whatsapp_settings = [];
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('no_aplica');
+        expect(est.enviados).toHaveLength(0);
+    });
+});
+
+describe('(2026-11-27, R05) campaña sin vencimiento: su oferta no se responde pasados los días', () => {
+    it('aprobada hace 45 días y sin vence_at → no sale su respuesta_si (línea neutra)', async () => {
+        db.t.whatsapp_campanas[0].aprobada_at = new Date(Date.now() - 45 * 86_400_000).toISOString();
+        await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') });
+        expect(est.enviados.map((e) => e.texto).join(' ')).not.toContain('noviembre gratis');
+    });
+
+    it('aprobada hace 5 días y sin vence_at → sí sale', async () => {
+        db.t.whatsapp_campanas[0].aprobada_at = new Date(Date.now() - 5 * 86_400_000).toISOString();
+        await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') });
+        expect(est.enviados.map((e) => e.texto).join(' ')).toContain('noviembre gratis');
     });
 });
 
@@ -287,6 +335,238 @@ describe('botones', () => {
         expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('no_aplica');
         expect(est.enviados).toHaveLength(0);
         expect(db.t.whatsapp_campana_envios[0].estado).toBe('enviado');
+    });
+});
+
+describe('«Sí» a una retoma de convocatorias (filtro.destino, Monster 2026-11-26)', () => {
+    it('arranca la convocatoria guiada después del texto de la escuela; lead y aviso igual', async () => {
+        Object.assign(db.t.whatsapp_campanas[0], { filtro: { destino: 'convocatorias' }, respuesta_si: '¡Qué bueno! Te hago unas preguntas.' });
+        const iniciar = vi.fn(async () => true);
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si'), iniciarConvocatoria: iniciar })).toBe('si');
+        expect(iniciar).toHaveBeenCalledTimes(1);
+        expect(est.enviados.map((e) => e.texto)).toEqual(['¡Qué bueno! Te hago unas preguntas.']);
+        expect(est.leads).toHaveLength(1);
+        expect(db.t.notifications).toHaveLength(1);
+        expect(db.t.whatsapp_campana_envios[0].estado).toBe('respondio_si');
+    });
+
+    it('sin texto de la escuela: solo la convocatoria guiada; sin convocatorias vigentes, la línea neutra para la escuela', async () => {
+        Object.assign(db.t.whatsapp_campanas[0], { filtro: { destino: 'convocatorias' }, respuesta_si: null });
+        const iniciar = vi.fn(async () => true);
+        await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si'), iniciarConvocatoria: iniciar });
+        expect(iniciar).toHaveBeenCalledTimes(1);
+        expect(est.enviados).toHaveLength(0);
+
+        db.t.whatsapp_campana_envios[0].estado = 'enviado';
+        const sinOfertas = vi.fn(async () => false);
+        await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si'), iniciarConvocatoria: sinOfertas });
+        expect(est.enviados.map((e) => e.texto)).toEqual([TEXTO_CAMPANA_TERMINADA]);
+    });
+
+    // (Auditoría 2026-11-26, bug 3) Con el Vacacional EN VENTA, el texto de la retoma («…tu experiencia en el voleibol»,
+    // «después del vacacional…») calzaba con él: `item` dejaba de ser null y el «Sí» salía como la venta del Vacacional
+    // (marca de venta y [Separar mi cupo]) en vez de la convocatoria guiada.
+    describe('con el Vacacional de voleibol EN VENTA (fixture real de Monster)', () => {
+        const VAC = 'fff41827-cd2f-404a-b0ff-f42dc66c59a8';
+        const dias = (k: number) => new Date(Date.now() + k * 86_400_000).toISOString();
+        beforeEach(() => {
+            venta.esperados = [];
+            db.t.school_tournament_items = [{
+                id: VAC, school_id: ESC, name: 'Vacacional de voleibol — Sede Suba', kind: 'vacacional',
+                price: '100000.00', active: true, event_id: null, starts_at: dias(-9), ends_at: dias(15),
+                allow_installments: false, abono_minimo_pct: null, precio_afiliado: null, precios_por_fecha: null,
+                opciones: [{ clave: '1', precio: 100000, etiqueta: '1 semana', precio_afiliado: 80000 }],
+            }];
+        });
+        const RETOMAS: [string, string][] = [
+            ['Retoma convocatorias 2027 — Monster´s Volley', '¡Queremos conocerte y conocer tu experiencia en el voleibol! Para orientarte hacia la convocatoria que mejor se adapte a tu perfil, te hago unas preguntas.'],
+            ['Retoma convocatorias — familias del vacacional', '¡Gracias por acompañarnos en el Vacacional de voleibol — Sede Suba! En diciembre abrimos convocatorias para los equipos 2027: te hago unas preguntas.'],
+        ];
+        for (const [nombre, respuesta_si] of RETOMAS) {
+            it(`«${nombre}» → la convocatoria guiada, nunca la venta del Vacacional`, async () => {
+                Object.assign(db.t.whatsapp_campanas[0], { filtro: { destino: 'convocatorias' }, nombre, respuesta_si, estado: 'enviada', vence_at: null, servicio_id: null });
+                const iniciar = vi.fn(async () => true);
+                expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si'), iniciarConvocatoria: iniciar })).toBe('si');
+                expect(iniciar).toHaveBeenCalledTimes(1);
+                expect(est.enviados.map((e) => e.texto)).toEqual([respuesta_si]);
+                expect(est.enviados.every((e) => !e.botones)).toBe(true);
+                const pagos = db.rpcLlamadas.filter((l) => l.fn === 'wa_record_outbound_message').map((l) => l.args.p_payload);
+                expect(pagos.every((pl) => pl.venta_servicio_id === undefined)).toBe(true);
+                expect(venta.esperados).toHaveLength(0);
+            });
+        }
+    });
+
+    it('una campaña sin destino no arranca la convocatoria aunque el webhook la inyecte', async () => {
+        const iniciar = vi.fn(async () => true);
+        await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si'), iniciarConvocatoria: iniciar });
+        expect(iniciar).not.toHaveBeenCalled();
+        expect(est.enviados).toHaveLength(1);
+    });
+});
+
+describe('«Sí» a una campaña cuya oferta ya terminó (Monster 2026-11-25: «la clínica tampoco debe salir»)', () => {
+    const ITEM = '16766d2e-f8b0-4285-88e3-b1e67dda6d45';
+    const VAC = '33333333-3333-4333-8333-333333333333';
+    const dias = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString();
+    const TEXTO_CLINICA = '🏐 ¡CLÍNICA DE ARMADORES Y ATACANTES MONSTER’S VOLLEY! 21 y 22 de noviembre. Preventa: $300.000. ¿Qué quieres hacer?';
+    // La clínica pasó y la escuela la apagó (active=false); el vacacional sigue en venta.
+    const clinicaApagada = () => ({
+        id: ITEM, school_id: ESC, name: 'Clínica de armadores y atacantes', kind: 'clase_extra',
+        price: '300000.00', active: false, event_id: null, starts_at: dias(-4), ends_at: dias(-3),
+        allow_installments: true, abono_minimo_pct: 50, precio_afiliado: null, precios_por_fecha: null, opciones: null,
+    });
+    const vacacional = () => ({
+        id: VAC, school_id: ESC, name: 'Vacacional de voleibol — Sede Suba', kind: 'vacacional',
+        price: '400000.00', active: true, event_id: null, starts_at: dias(-8), ends_at: dias(16),
+        allow_installments: false, abono_minimo_pct: null, precio_afiliado: null, precios_por_fecha: null, opciones: null,
+    });
+    const sinVentaNiRespuesta = () => {
+        const textos = est.enviados.map((e) => e.texto).join('\n');
+        expect(textos).not.toMatch(/cl[ií]nica|armadores|300\.000|noviembre|Separar mi cupo/i);
+        expect(est.enviados.every((e) => !e.botones)).toBe(true);
+        expect(est.leads).toHaveLength(0);
+        expect(venta.esperados).toHaveLength(0);
+    };
+
+    beforeEach(() => {
+        venta.esperados = [];
+        db.t.school_tournament_items = [clinicaApagada(), vacacional()];
+        Object.assign(db.t.whatsapp_campanas[0], {
+            nombre: 'Clínica de armadores · Sede Norte', respuesta_si: TEXTO_CLINICA, estado: 'terminada', vence_at: null, servicio_id: null,
+        });
+    });
+
+    it('campaña terminada de la clínica APAGADA (sin servicio_id: por su texto) → no sale su respuesta: línea neutra, envío marcado, buzón abierto y aviso', async () => {
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('si');
+        expect(est.enviados.map((e) => e.texto)).toEqual([TEXTO_CAMPANA_TERMINADA]);
+        sinVentaNiRespuesta();
+        expect(db.t.whatsapp_campana_envios[0]).toMatchObject({ estado: 'respondio_si', respondido_at: expect.any(String) });
+        expect(db.t.whatsapp_conversations[0].status).toBe('open');
+        const saliente = db.rpcLlamadas.find((l) => l.fn === 'wa_record_outbound_message')!;
+        expect(saliente.args.p_payload).toMatchObject({
+            step: PASO_CAMPANA_TERMINADA, campana_id: CAMP, oferta_terminada: 'servicio_no_vigente', servicio_no_vigente: ITEM,
+            pendiente_escuela: expect.stringContaining('ya terminó'),
+        });
+        expect(saliente.args.p_payload.venta_servicio_id).toBeUndefined();
+        expect(db.t.notifications).toHaveLength(1);
+        expect(db.t.notifications[0]).toMatchObject({
+            user_id: 'admin-1', link: '/whatsapp?conversacion=conv-1',
+            title: expect.stringMatching(/respondió «Sí» a una campaña que ya terminó/),
+            message: expect.stringMatching(/ya no está vigente.*No se le envió la respuesta de la campaña/),
+        });
+        // Segundo toque: nada más.
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('repetido');
+        expect(est.enviados).toHaveLength(1);
+        expect(db.t.notifications).toHaveLength(1);
+    });
+
+    it('igual con la campaña CANCELADA y sin vence_at (la preventa de la clínica)', async () => {
+        Object.assign(db.t.whatsapp_campanas[0], {
+            nombre: 'Clínica de armadores y atacantes — preventa', estado: 'cancelada',
+            respuesta_si: '¡Hola! 🏐 Gracias por responder.\n\n*Clínica de Armadores y Atacantes* · sábado 21 de noviembre…',
+        });
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('si');
+        expect(est.enviados.map((e) => e.texto)).toEqual([TEXTO_CAMPANA_TERMINADA]);
+        sinVentaNiRespuesta();
+    });
+
+    it('servicio_id de la campaña apagado → neutra aunque su texto calce con otro servicio EN VENTA (el texto era de aquel)', async () => {
+        Object.assign(db.t.whatsapp_campanas[0], {
+            nombre: 'Promo de noviembre', servicio_id: ITEM,
+            respuesta_si: '¡Genial! Vacacional de voleibol en la Sede Suba y la clínica del 21. Preventa: $300.000',
+        });
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('si');
+        expect(est.enviados.map((e) => e.texto)).toEqual([TEXTO_CAMPANA_TERMINADA]);
+        expect(est.leads).toHaveLength(0);
+        expect(db.rpcLlamadas.find((l) => l.fn === 'wa_record_outbound_message')!.args.p_payload)
+            .toMatchObject({ oferta_terminada: 'servicio_no_vigente', servicio_no_vigente: ITEM });
+    });
+
+    it('campaña que no vende un servicio, terminada (con vence_at vencido o sin él) → neutra; activa y sin vencer → su texto, como siempre', async () => {
+        db.t.school_tournament_items = [];
+        const TEXTO = '¡Genial! 20 % en la matrícula hasta el 30 de noviembre.';
+        Object.assign(db.t.whatsapp_campanas[0], { nombre: 'Matrícula con 20 %', respuesta_si: TEXTO, vence_at: dias(-1) });
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('si');
+        expect(est.enviados.map((e) => e.texto)).toEqual([TEXTO_CAMPANA_TERMINADA]);
+        expect(db.rpcLlamadas.find((l) => l.fn === 'wa_record_outbound_message')!.args.p_payload)
+            .toMatchObject({ step: PASO_CAMPANA_TERMINADA, oferta_terminada: 'vencida' });
+        expect(db.t.notifications[0].message).toMatch(/la campaña ya terminó o venció/);
+
+        const otraVez = (cambios: Record<string, unknown>) => {
+            est.enviados = []; est.leads = []; db.rpcLlamadas = []; db.t.notifications = [];
+            db.t.whatsapp_campana_envios[0].estado = 'enviado';
+            Object.assign(db.t.whatsapp_campanas[0], cambios);
+        };
+        // Terminada sin vence_at: tampoco sale su texto.
+        otraVez({ vence_at: null });
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('si');
+        expect(est.enviados.map((e) => e.texto)).toEqual([TEXTO_CAMPANA_TERMINADA]);
+        // Enviándose pero con vence_at vencido: tampoco.
+        otraVez({ estado: 'enviando', vence_at: dias(-1) });
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('si');
+        expect(est.enviados.map((e) => e.texto)).toEqual([TEXTO_CAMPANA_TERMINADA]);
+        // Activa y sin vencer: su texto, lead y aviso, exactamente como hoy.
+        otraVez({ estado: 'enviando', vence_at: dias(5) });
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('si');
+        expect(est.enviados.map((e) => e.texto)).toEqual([TEXTO]);
+        expect(est.leads).toHaveLength(1);
+    });
+
+    describe('su servicio SÍ está en venta', () => {
+        const TEXTO_VIEJO = '¡Genial! 🏐 El Vacacional de voleibol de la Sede Suba con 5 % hasta el jueves. ¿Qué quieres hacer?';
+        const SALUDO = '¿Te ayudo con algo del Vacacional de voleibol — Sede Suba? Si quieres separar tu cupo, te paso los datos.';
+        const venderVacacional = () => {
+            expect(est.enviados).toHaveLength(1);
+            expect(est.enviados[0].ids).toEqual([`vs:${VAC}:separar`, `vs:${VAC}:detalles`, `vs:${VAC}:humano`]);
+            expect(est.leads[0]).toMatchObject({ servicio: { id: VAC, tipo: 'vacacional' } });
+            expect(venta.esperados).toHaveLength(1);
+            expect(db.t.notifications[0].title).toMatch(/respondió «Sí»$/);
+        };
+        beforeEach(() => {
+            Object.assign(db.t.whatsapp_campanas[0], { nombre: 'Vacacional de voleibol', servicio_id: VAC, respuesta_si: TEXTO_VIEJO });
+        });
+
+        it('campaña TERMINADA → el saludo genérico de la venta con sus botones, NUNCA su texto viejo; lead y esperado como siempre', async () => {
+            expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('si');
+            venderVacacional();
+            expect(est.enviados[0].texto).toBe(SALUDO);
+            expect(est.enviados[0].texto).not.toContain('5 %');
+            expect(db.rpcLlamadas.find((l) => l.fn === 'wa_record_outbound_message')!.args.p_payload)
+                .toMatchObject({ step: 'campana_respuesta_si', venta_servicio_id: VAC, respuesta_campana_omitida: true });
+        });
+
+        it('campaña CANCELADA o con vence_at vencido → igual, el saludo genérico', async () => {
+            for (const cambios of [{ estado: 'cancelada', vence_at: null }, { estado: 'enviando', vence_at: dias(-1) }]) {
+                est.enviados = []; est.leads = []; venta.esperados = []; db.rpcLlamadas = []; db.t.notifications = [];
+                db.t.whatsapp_campana_envios[0].estado = 'enviado';
+                Object.assign(db.t.whatsapp_campanas[0], cambios);
+                expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('si');
+                venderVacacional();
+                expect(est.enviados[0].texto).toBe(SALUDO);
+            }
+        });
+
+        it('regresión: campaña ACTIVA y sin vencer → su texto con los botones de venta, lead y esperado (exactamente como hoy)', async () => {
+            Object.assign(db.t.whatsapp_campanas[0], { estado: 'enviando', vence_at: dias(3) });
+            expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('si') })).toBe('si');
+            venderVacacional();
+            expect(est.enviados[0].texto).toBe(TEXTO_VIEJO);
+            const payload = db.rpcLlamadas.find((l) => l.fn === 'wa_record_outbound_message')!.args.p_payload;
+            expect(payload).toMatchObject({ step: 'campana_respuesta_si', venta_servicio_id: VAC });
+            expect(payload.respuesta_campana_omitida).toBeUndefined();
+        });
+    });
+
+
+    it('«Más adelante» y «No recibir más» de una campaña terminada siguen igual (la baja SIEMPRE se confirma)', async () => {
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('luego') })).toBe('luego');
+        expect(est.enviados.map((e) => e.texto)).toEqual([TEXTO_LUEGO]);
+        expect(await atenderRespuestaDeCampana({ integration: INTEG, conversationId: 'conv-1', msg: boton('baja') })).toBe('baja');
+        expect(est.enviados).toHaveLength(2);
+        expect(est.enviados[1].texto).toMatch(/no volverás a recibir promociones/);
+        expect(db.t.whatsapp_campana_envios[0].estado).toBe('baja');
+        expect(db.rpcLlamadas.some((l) => l.fn === 'wa_registrar_baja_promos')).toBe(true);
     });
 });
 

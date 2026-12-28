@@ -1,0 +1,24 @@
+{
+  "name": "monster_retoma_convocatorias",
+  "language": "es_CO",
+  "category": "MARKETING",
+  "components": [
+    {
+      "type": "BODY",
+      "text": "¡Hola {{1}}! 🏐 Hace poco nos escribiste a Monster´s Volley Club. En diciembre abrimos convocatorias para armar nuestros equipos 2027: grupos de formación en la Sede Norte, equipos mayores de competencia para la Superliga y grupos en la Sede Suba (Parque Pinar). Te mostramos fechas, horarios y la convocatoria que va con tu edad. ¿Quieres verlas?",
+      "example": { "body_text": [["Carolina"]] }
+    },
+    {
+      "type": "FOOTER",
+      "text": "Puedes dejar de recibir promociones cuando quieras"
+    },
+    {
+      "type": "BUTTONS",
+      "buttons": [
+        { "type": "QUICK_REPLY", "text": "Ver convocatorias" },
+        { "type": "QUICK_REPLY", "text": "Más adelante" },
+        { "type": "QUICK_REPLY", "text": "No recibir más" }
+      ]
+    }
+  ]
+}

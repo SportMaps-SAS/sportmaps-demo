@@ -155,6 +155,7 @@ export default function ProfilePage() {
       store_owner: 'Tienda/Vendedor',
       admin: 'Administrador',
       reporter: 'Auditoría/Súper Usuario',
+      community_manager: 'Community manager',
 
     };
     return roles[role] || role;

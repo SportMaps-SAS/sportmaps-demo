@@ -1,3 +1,4 @@
+// V2-A retirada 2026-11-26: borrar después del 2026-12-26 si nadie la reclamó
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Trophy, TrendingUp, Calendar } from 'lucide-react';

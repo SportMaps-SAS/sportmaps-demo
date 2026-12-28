@@ -43,16 +43,24 @@ export type GlosaOutcome = 'ACEPTADA' | 'RATIFICADA';
 /** Error que preserva el código Postgres para que la ruta mapee 23505→409, 42501→403, etc. */
 export class GlosaRpcError extends Error {
     code?: string;
-    constructor(message: string, code?: string) {
+    /** (Base v5) El código del trigger del libro llega en `details` (p. ej. `supera_comprobante`). */
+    details?: string;
+    constructor(message: string, code?: string, details?: string) {
         super(message);
         this.name = 'GlosaRpcError';
         this.code = code;
+        this.details = details;
     }
 }
 
+/** (Base v5) Deadlock (40P01) o lock_timeout (55P03): se reintenta UNA vez; lo demás no. */
+export const esBloqueoTransitorio = (e: { code?: string } | null | undefined) => e?.code === '40P01' || e?.code === '55P03';
+
 async function callRpc<T = unknown>(fn: string, args: Record<string, unknown>): Promise<T> {
-    const { data, error } = await supabase.rpc(fn, args);
-    if (error) throw new GlosaRpcError(error.message, (error as { code?: string }).code);
+    let { data, error } = await supabase.rpc(fn, args);
+    // (Base v5) Las RPC de plata toman candados por comprobante: un deadlock o un lock_timeout se reintenta UNA vez.
+    if (error && esBloqueoTransitorio(error as { code?: string })) ({ data, error } = await supabase.rpc(fn, args));
+    if (error) throw new GlosaRpcError(error.message, (error as { code?: string }).code, (error as { details?: string }).details);
     return data as T;
 }
 
@@ -104,6 +112,26 @@ export function resolveGlosa(
         p_outcome: outcome,
         p_resolution_note: resolutionNote,
     });
+}
+
+/**
+ * (2026-11-27, base v3) El estado del cobro de una glosa, RELEÍDO después de resolverla: ACEPTADA puede dejarlo
+ * `partial` (abono) sin lanzar. null si no se pudo leer.
+ */
+export async function estadoDelCobroDeGlosa(glosaId: string): Promise<{ estado: string; esAbono: boolean; revisar?: string | null } | null> {
+    try {
+        const { data } = await supabase.from('payment_glosas')
+            .select('payments!inner(status, requires_review, notes)').eq('id', glosaId).maybeSingle();
+        const p0: any = (data as any)?.payments;
+        const p: any = Array.isArray(p0) ? p0[0] : p0;
+        const estado = String(p?.status ?? '');
+        // (Base v5) ACEPTADA puede dejar el cobro pagado CON revisión: «Revisar: este comprobante también acreditó…».
+        const nota = String(p?.notes ?? '');
+        const revisar = p?.requires_review === true && /^Revisar:/.test(nota) ? nota.split(' · ')[0].slice(0, 300) : null;
+        return estado ? { estado, esAbono: estado === 'partial', revisar } : null;
+    } catch {
+        return null;
+    }
 }
 
 export function reopenGlosa(actor: string, glosaId: string, note: string): Promise<void> {
@@ -179,7 +207,7 @@ export async function listGlosasForParent(parentId: string) {
 // ── Correos branded por evento (fire-and-forget desde las rutas) ─────────────
 
 const GLOSA_EMAIL_SELECT =
-    'reason, responds_by, payments!inner(school_id, concept, amount, parent_id, user_id, ' +
+    'reason, responds_by, payments!inner(school_id, concept, amount, status, amount_paid, early_payment_discount_applied, parent_id, user_id, ' +
     'parent:profiles!payments_parent_id_fkey(full_name, email), ' +
     'owner:profiles!payments_user_id_fkey(full_name, email))';
 
@@ -255,8 +283,21 @@ export async function sendGlosaResolvedEmail(glosaId: string, outcome: GlosaOutc
             link: `${FRONTEND_URL}/my-payments`,
             schoolId: p.school_id as string | null,
         };
+        // (2026-11-27, base v3) ACEPTADA puede dejar el cobro `partial` (abono) sin lanzar: se lee el estado y nunca se
+        // dice «aprobado» de un abono. Con otro estado que no sea `paid` / `partial`, no se manda nada.
+        const estado = String(p.status ?? '');
+        if (outcome === 'ACEPTADA' && estado !== 'paid' && estado !== 'partial') {
+            (log ?? console).warn?.({ glosaId, estado }, '[glosa] ACEPTADA con un estado inesperado: sin correo');
+            return;
+        }
+        const abono = outcome === 'ACEPTADA' && estado === 'partial'
+            ? {
+                abonado: fmtCop(Number(p.amount_paid) || 0),
+                saldo: fmtCop(Math.max((Number(p.amount) || 0) - Math.max(Number(p.early_payment_discount_applied) || 0, 0) - (Number(p.amount_paid) || 0), 0)),
+            }
+            : null;
         const tpl = outcome === 'ACEPTADA'
-            ? await BrandedEmailTemplates.glosaAceptada(common)
+            ? await BrandedEmailTemplates.glosaAceptada({ ...common, abono })
             : await BrandedEmailTemplates.glosaRatificada(common);
         await emailClient.send({ to: parent.email, subject: tpl.subject, html: tpl.html });
     } catch (err) {

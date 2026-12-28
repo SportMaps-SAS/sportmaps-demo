@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { todayColombia } from '@/lib/dateUtils';
+import { useYearInput } from '@/lib/accounting/year';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useSchoolContext } from '@/hooks/useSchoolContext';
@@ -17,13 +19,16 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { PieChart, Save, Loader2, AlertCircle, RefreshCw } from 'lucide-react';
 
 interface Category { id: string; name: string; }
+/** Clave del ejecutado de gastos sin categoría. */
+const NO_CATEGORY = '__sin_categoria__';
 
 export default function AccountingBudgetPage() {
     const { schoolId } = useSchoolContext();
     const { user } = useAuth();
     const { toast } = useToast();
     const queryClient = useQueryClient();
-    const [year, setYear] = useState(new Date().getFullYear());
+    const { year, text: yearText, setText: setYearText, onBlur: onYearBlur, invalid: yearInvalid } =
+        useYearInput(Number(todayColombia().slice(0, 4)));
     const [amounts, setAmounts] = useState<Record<string, string>>({});
     // Contador = solo lectura (la base le rechaza guardar presupuestos).
     const canManage = useCanManageFinances(schoolId);
@@ -56,34 +61,54 @@ export default function AccountingBudgetPage() {
         queryKey: ['budget-executed', schoolId, year],
         enabled: !!schoolId,
         queryFn: async () => {
-            const { data, error } = await supabase.from('expenses')
-                .select('category_id, amount')
-                .eq('owner_type', 'school').eq('owner_id', schoolId).eq('status', 'paid')
-                .gte('expense_date', `${year}-01-01`).lte('expense_date', `${year}-12-31`);
-            if (error) throw error;
+            // PostgREST corta en 1.000 filas: se pagina para no subestimar lo ejecutado.
             const map: Record<string, number> = {};
-            (data ?? []).forEach((e: any) => { if (e.category_id) map[e.category_id] = (map[e.category_id] || 0) + Number(e.amount); });
+            const PAGE = 1000;
+            for (let from = 0; ; from += PAGE) {
+                const { data, error } = await supabase.from('expenses')
+                    .select('category_id, amount')
+                    .eq('owner_type', 'school').eq('owner_id', schoolId).eq('status', 'paid')
+                    .gte('expense_date', `${year}-01-01`).lte('expense_date', `${year}-12-31`)
+                    .order('id')
+                    .range(from, from + PAGE - 1);
+                if (error) throw error;
+                (data ?? []).forEach((e: any) => {
+                    const k = e.category_id ?? NO_CATEGORY;
+                    map[k] = (map[k] || 0) + Number(e.amount);
+                });
+                if ((data ?? []).length < PAGE) break;
+            }
             return map;
         },
     });
 
-    // Sembrar el formulario cuando cargan los presupuestos.
+    // Sembrar el formulario SOLO en el primer load de cada año: un refetch
+    // (foco de ventana, guardar) no debe pisar lo que la persona está digitando.
+    const [seededYear, setSeededYear] = useState<number | null>(null);
+    // Al cambiar de año se descartan los montos del año anterior: si no, hasta
+    // que cargue el nuevo, Guardar escribiría los de 2026 con period_year 2027.
     useEffect(() => {
-        if (budgetsQuery.data) {
+        setSeededYear(null);
+        setAmounts({});
+    }, [year]);
+    useEffect(() => {
+        if (budgetsQuery.data && seededYear !== year) {
+            setSeededYear(year);
             const seed: Record<string, string> = {};
             budgetsQuery.data.forEach((b) => { seed[b.category_id] = String(Number(b.amount)); });
             setAmounts(seed);
         }
-    }, [budgetsQuery.data]);
+    }, [budgetsQuery.data, year, seededYear]);
+    const listoParaGuardar = seededYear === year && !budgetsQuery.isFetching;
 
-    const executed = executedQuery.data ?? {};
+    const executedReady = !executedQuery.isLoading && !executedQuery.isError && !!executedQuery.data;
+    const executed = useMemo(() => executedQuery.data ?? {}, [executedQuery.data]);
     const totals = useMemo(() => {
         const cats = categoriesQuery.data ?? [];
-        let budget = 0, exec = 0;
-        for (const c of cats) {
-            budget += Number(amounts[c.id] || 0);
-            exec += executed[c.id] || 0;
-        }
+        let budget = 0;
+        for (const c of cats) budget += Number(amounts[c.id] || 0);
+        // El ejecutado total incluye lo que no tiene categoría.
+        const exec = Object.values(executed).reduce((a, v) => a + v, 0);
         return { budget, exec };
     }, [categoriesQuery.data, amounts, executed]);
 
@@ -97,8 +122,11 @@ export default function AccountingBudgetPage() {
                 const n = Number(raw);
                 if (!Number.isFinite(n) || n < 0) throw new Error(`"${c.name}": el presupuesto debe ser un número ≥ 0`);
             }
+            // Una categoría que ya tenía presupuesto y ahora quedó vacía se guarda en 0
+            // (antes se omitía y el valor viejo volvía al recargar).
+            const saved = new Set((budgetsQuery.data ?? []).map((b) => b.category_id));
             const rows = (categoriesQuery.data ?? [])
-                .filter((c) => amounts[c.id] !== undefined && amounts[c.id] !== '')
+                .filter((c) => (amounts[c.id] !== undefined && amounts[c.id] !== '') || saved.has(c.id))
                 .map((c) => ({
                     owner_type: 'school', owner_id: schoolId, category_id: c.id,
                     period_year: year, period_month: 0, amount: Number(amounts[c.id]) || 0,
@@ -110,13 +138,16 @@ export default function AccountingBudgetPage() {
             if (error) throw error;
         },
         onError: (e: any) => toast({ title: 'No se pudo guardar', description: e.message, variant: 'destructive' }),
-        onSuccess: () => {
+        onSuccess: async () => {
             toast({ title: 'Presupuesto guardado' });
-            queryClient.invalidateQueries({ queryKey: ['budgets', schoolId, year] });
+            // Lo guardado ya es lo digitado: se vuelve a sembrar con lo de la base,
+            // pero solo cuando el refetch ya trajo datos nuevos.
+            await queryClient.invalidateQueries({ queryKey: ['budgets', schoolId, year] });
+            setSeededYear(null);
         },
     });
 
-    if (categoriesQuery.isError || budgetsQuery.isError) {
+    if (categoriesQuery.isError || budgetsQuery.isError || executedQuery.isError) {
         return (
             <div className="container mx-auto p-6 space-y-6">
                 <h1 className="text-3xl font-bold flex items-center gap-2"><PieChart className="h-7 w-7 text-primary" /> Presupuesto</h1>
@@ -125,7 +156,7 @@ export default function AccountingBudgetPage() {
                     <AlertTitle>No se pudo cargar</AlertTitle>
                     <AlertDescription className="mt-1 flex flex-col items-start gap-3">
                         <span>Error de conexión.</span>
-                        <Button size="sm" variant="outline" onClick={() => { categoriesQuery.refetch(); budgetsQuery.refetch(); }}>
+                        <Button size="sm" variant="outline" onClick={() => { categoriesQuery.refetch(); budgetsQuery.refetch(); executedQuery.refetch(); }}>
                             <RefreshCw className="mr-2 h-4 w-4" /> Reintentar
                         </Button>
                     </AlertDescription>
@@ -152,9 +183,10 @@ export default function AccountingBudgetPage() {
                 <div className="flex items-end gap-2">
                     <div className="grid gap-1.5">
                         <Label className="text-xs">Año</Label>
-                        <Input type="number" className="w-28" value={year} onChange={(e) => setYear(Number(e.target.value))} />
+                        <Input type="number" min={2000} max={2100} className="w-28" value={yearText} aria-invalid={yearInvalid}
+                            onChange={(e) => setYearText(e.target.value)} onBlur={onYearBlur} />
                     </div>
-                    {canManage && <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
+                    {canManage && <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending || !listoParaGuardar}>
                         {saveMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />} Guardar
                     </Button>}
                 </div>
@@ -164,15 +196,15 @@ export default function AccountingBudgetPage() {
                 <Card><CardHeader className="pb-2"><CardTitle className="text-sm font-medium">Presupuestado</CardTitle></CardHeader>
                     <CardContent><div className="text-2xl font-bold">{formatCurrency(totals.budget)}</div></CardContent></Card>
                 <Card><CardHeader className="pb-2"><CardTitle className="text-sm font-medium">Ejecutado</CardTitle></CardHeader>
-                    <CardContent><div className="text-2xl font-bold">{formatCurrency(totals.exec)}</div></CardContent></Card>
+                    <CardContent><div className="text-2xl font-bold">{executedReady ? formatCurrency(totals.exec) : '—'}</div></CardContent></Card>
                 <Card><CardHeader className="pb-2"><CardTitle className="text-sm font-medium">Disponible</CardTitle></CardHeader>
-                    <CardContent><div className={`text-2xl font-bold ${totals.budget - totals.exec >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{formatCurrency(totals.budget - totals.exec)}</div></CardContent></Card>
+                    <CardContent><div className={`text-2xl font-bold ${!executedReady || totals.budget - totals.exec >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{executedReady ? formatCurrency(totals.budget - totals.exec) : '—'}</div></CardContent></Card>
             </div>
 
             <Card>
                 <CardHeader><CardTitle>Por categoría</CardTitle></CardHeader>
                 <CardContent className="p-0">
-                    {(categoriesQuery.isLoading || budgetsQuery.isLoading) ? (
+                    {(categoriesQuery.isLoading || budgetsQuery.isLoading || executedQuery.isLoading) ? (
                         <div className="flex items-center justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
                     ) : (
                         <Table>
@@ -224,6 +256,14 @@ export default function AccountingBudgetPage() {
                                         </TableRow>
                                     );
                                 })}
+                                {(executed[NO_CATEGORY] ?? 0) > 0 && (
+                                    <TableRow>
+                                        <TableCell className="font-medium italic">Sin categoría</TableCell>
+                                        <TableCell><span className="text-sm text-muted-foreground">—</span></TableCell>
+                                        <TableCell className="text-right">{formatCurrency(executed[NO_CATEGORY])}</TableCell>
+                                        <TableCell><span className="text-xs text-muted-foreground">Sin presupuesto</span></TableCell>
+                                    </TableRow>
+                                )}
                             </TableBody>
                         </Table>
                     )}

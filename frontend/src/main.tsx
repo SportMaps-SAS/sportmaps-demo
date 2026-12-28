@@ -6,8 +6,11 @@ import "./index.css";
 import { registerSW } from './pwa/register';
 import { estaSinConexion, resetPwaCachesAndReload } from './pwa/resetCaches';
 import { initSentry } from './lib/sentry';
+import { cobrosV2Activo } from './lib/cobrosV2Flag';
 
 initSentry();
+// Recuerda `?cobros=v2` / `?cobros=v1` apenas abre la app: tras el login la URL pierde el parámetro.
+cobrosV2Activo();
 
 // ── Handle stale chunks after deploy ────────────────────────────────────────
 // When a new deploy happens, old JS chunks no longer exist on the server.

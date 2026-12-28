@@ -1,0 +1,107 @@
+1
+00:00:00,008 --> 00:00:06,201
+Todo lo de los carnets está en el menú, en Documentos e Identidad: Carnets, constancias y QR.
+
+2
+00:00:07,013 --> 00:00:16,565
+A la derecha ves cómo sale el carnet de tus deportistas. A la izquierda están los carnets, las constancias, las reglas para entrar y el QR de inscripción.
+
+3
+00:00:17,269 --> 00:00:25,476
+Empieza por la identidad del club. Toca Identidad del club: eliges los colores y el escudo, y la vista previa cambia mientras editas.
+
+4
+00:00:26,217 --> 00:00:31,089
+El color principal es el fondo del carnet y el secundario, la banda diagonal.
+
+5
+00:00:31,831 --> 00:00:41,504
+El acento pinta la etiqueta de la posición. Si casi no se distingue del principal, te avisa y te propone un color que sí se lea. Con un toque queda arreglado.
+
+6
+00:00:42,261 --> 00:00:49,533
+Toca Guardar colores. Desde ese momento los carnets del club salen con estos colores, también en la app de las familias.
+
+7
+00:00:50,249 --> 00:00:58,817
+Ahora el escudo. Toca Elegir escudo y sube un PNG, WebP o SVG de máximo dos megas; queda mejor con fondo transparente.
+
+8
+00:00:59,591 --> 00:01:07,343
+Marca que el club tiene derecho a usar el escudo y toca Subir escudo. Sale arriba del carnet y, tenue, como marca de agua.
+
+9
+00:01:08,103 --> 00:01:18,543
+Si algún día quieres volver al diseño de SportMaps, Restablecer quita los colores del club; el escudo se queda. El carnet con los colores y el escudo es gratis para todas las escuelas.
+
+10
+00:01:19,283 --> 00:01:27,995
+En Datos del carnet eliges qué sale en el reverso: documento, sede, vigencia, RH, EPS, talla y contacto de emergencia.
+
+11
+00:01:28,672 --> 00:01:35,247
+Estos datos nunca se muestran al público. Abajo ves quién ve qué al escanear. Toca Guardar.
+
+12
+00:01:35,964 --> 00:01:45,852
+Para generar los carnets, toca Generar carnets y elige el equipo, o todos los equipos. La ventana te dice cuántos salen; los que ya tienen carnet no se repiten.
+
+13
+00:01:46,578 --> 00:01:52,890
+Toca Generar carnets. A cada familia le llega un aviso en la app, y la cobertura de la escuela sube.
+
+14
+00:01:53,626 --> 00:02:03,538
+En Ver emitidos está cada carnet con su estado y su código, que va impreso en el carnet. Si reemites uno, el nuevo lleva otro código y el anterior queda como no válido.
+
+15
+00:02:04,285 --> 00:02:12,709
+Arriba, Imprimir por equipo descarga en PDF todos los carnets vigentes de un equipo, en tamaño real. Imprímelo al cien por ciento.
+
+16
+00:02:13,460 --> 00:02:19,725
+Ahora, qué se revisa en la entrada. En Al escanear el carnet, toca Reglas para entrar.
+
+17
+00:02:20,458 --> 00:02:32,506
+Enciende lo que quieres revisar: pagos al día, inscripción, seguro deportivo, certificado médico o autorización para eventos. Del certificado solo se mira la fecha, nunca diagnósticos.
+
+18
+00:02:33,250 --> 00:02:41,194
+En Avisar con pones cuántos días antes de que algo venza se muestra amarillo. Toca Guardar reglas: se aplican desde el próximo escaneo.
+
+19
+00:02:41,930 --> 00:02:50,210
+Cuando la administración escanea el QR de un carnet, ve el semáforo en vivo: verde, amarillo o rojo, con el detalle de cada regla y su fecha.
+
+20
+00:02:50,847 --> 00:02:59,872
+Desde la misma vista cargas el seguro, el certificado o la autorización: eliges el documento, escribes hasta cuándo vale y adjuntas la foto o el PDF.
+
+21
+00:03:00,539 --> 00:03:06,851
+Toca Guardar documento y el semáforo se actualiza al instante. Solo se guarda hasta cuándo es válido.
+
+22
+00:03:07,470 --> 00:03:15,366
+El entrenador ve el semáforo con el motivo en una línea, sin montos, y los datos de emergencia, porque es quien atiende una lesión en la cancha.
+
+23
+00:03:15,999 --> 00:03:25,959
+Y cualquier persona sin sesión solo ve que el carnet es válido: foto, nombre, club y vigencia. Si es menor de edad, solo el primer nombre y la inicial del apellido.
+
+24
+00:03:26,631 --> 00:03:33,375
+Si alguien tiene el carnet impreso pero no puede escanear, toca Verificar por código y escribe el código que va debajo del nombre.
+
+25
+00:03:33,980 --> 00:03:42,236
+La familia ve los carnets en su app, en Más, Carnets. El carnet se inclina al mover el celular, brilla y gira al tocarlo.
+
+26
+00:03:42,992 --> 00:03:53,000
+Al tocarlo se ve el reverso, con la zona de juego, el número, sus estadísticas y el código QR. Desde ahí lo descarga en imagen, lo imprime o lo comparte.
+
+27
+00:03:53,715 --> 00:04:00,219
+Así de fácil: colores y escudo del club, carnets para todos y en la entrada sabes al instante quién puede pasar.

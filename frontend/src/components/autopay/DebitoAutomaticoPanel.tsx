@@ -213,9 +213,12 @@ export function DebitoAutomaticoPanel({ schoolId }: { schoolId: string }) {
               <Button size="sm" variant="outline" disabled={busyRow === inc.id} onClick={() => void resolver(inc, 'refund_requested')}>Pedí la devolución</Button>
             )}
             <Button size="sm" variant="outline" disabled={busyRow === inc.id} onClick={() => void resolver(inc, 'refunded')}>Devolución hecha</Button>
-            <Button size="sm" variant="outline" disabled={busyRow === inc.id} onClick={() => void resolver(inc, 'credited')}>Dejar como saldo a favor</Button>
+            <Button size="sm" variant="outline" disabled={busyRow === inc.id} onClick={() => void resolver(inc, 'credited')}>Marcar como revisado (no crea saldo)</Button>
             <Button size="sm" variant="ghost" disabled={busyRow === inc.id} onClick={() => void resolver(inc, 'dismissed')}>Descartar</Button>
           </div>
+          <p className="text-xs text-red-800/80 dark:text-red-300/80">
+            «Marcar como revisado» solo cierra el aviso y no crea saldo a favor: el saldo se registra desde «Registrar pago».
+          </p>
         </div>
       ) : (
         <div key={inc.id} className="flex items-start gap-2 rounded-lg border bg-muted/40 p-3 text-sm text-muted-foreground">

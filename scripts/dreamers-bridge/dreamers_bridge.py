@@ -119,6 +119,7 @@ import asyncio
 import contextlib
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -144,6 +145,7 @@ DEVICES = [
         "ip": "192.168.1.201",
         "port": 4370,
         "serial_number": "CEZU222860004",
+        "can_block": True,  # el bloqueo «borrar y restaurar» SOLO se permite en el lector de ENTRADA
     },
     {
         "name": "LECTOR SALIDA",
@@ -164,12 +166,12 @@ BRIDGE_API_KEY = os.environ.get("SPORTMAPS_BRIDGE_API_KEY", "CAMBIAR_ESTA_LLAVE"
 # Tipos de comando que este bridge pide por WS -- a diferencia de GYM RM
 # (solo open_door: su F22ID procesa set_group nativo por ADMS), Dreamers
 # necesita que TODO le llegue por acá, nada le llega nativo nunca.
-COMMAND_TYPES = "open_door,set_group,disable_user,enable_user"
+COMMAND_TYPES = "open_door,set_group,disable_user,enable_user,block_user_sdk,restore_user_sdk"
 
 # Version de este bridge: viaja en el auth y el heartbeat del WebSocket y en cada ack de
 # comando, para que la base sepa QUE codigo corrio (2026-10-23: no habia forma de saber
 # si el PC de Dreamers tenia la version con comandos o una de una sola via).
-BRIDGE_VERSION = "dreamers-ws-2026-10-23.1"
+BRIDGE_VERSION = "dreamers-ws-2026-12-13.2"
 
 DOOR_PULSE_DECISECONDS = int(os.environ.get("SPORTMAPS_BRIDGE_PULSE_DECISECONDS", "2"))
 DEVICE_BY_SERIAL = {d["serial_number"]: d for d in DEVICES}
@@ -420,10 +422,15 @@ def push_attlog(serial_number, lines):
     stamp = int(time.time())
     url = f"{BACKEND_BASE_URL}/iclock/cdata"
     params = {"SN": serial_number, "table": "ATTLOG", "Stamp": stamp}
-    headers = {"Content-Type": "text/plain"}
+    # La llave del bridge (INF-16) hace que el backend acepte esta peticion sin mirar la IP publica de la
+    # sede: sin ella, un cambio de IP del proveedor de internet tumba TODA la ingesta con 403 (2026-12-02).
+    headers = {"Content-Type": "text/plain", "X-Bridge-Api-Key": BRIDGE_API_KEY}
     try:
         resp = requests.post(url, params=params, data=body.encode("utf-8"), headers=headers, timeout=15)
         log(f"[{serial_number}] POST -> status {resp.status_code} | body: {resp.text[:200]}")
+        if resp.status_code == 403:
+            log(f"[{serial_number}] ALERTA: el backend respondio 403 a las marcaciones. Revisar que SPORTMAPS_BRIDGE_API_KEY "
+                f"coincida con BRIDGE_API_KEY en Render y que el lector tenga has_local_bridge activo.")
         return resp.status_code == 200
     except requests.RequestException as e:
         log(f"[{serial_number}] ERROR enviando al backend: {e}")
@@ -434,7 +441,7 @@ def send_heartbeat(serial_number):
     """Avisa al backend que el dispositivo esta vivo (getrequest = heartbeat/poll)."""
     url = f"{BACKEND_BASE_URL}/iclock/getrequest"
     try:
-        resp = requests.get(url, params={"SN": serial_number}, timeout=10)
+        resp = requests.get(url, params={"SN": serial_number}, headers={"X-Bridge-Api-Key": BRIDGE_API_KEY}, timeout=10)
         log(f"[{serial_number}] heartbeat -> {resp.status_code}")
     except requests.RequestException as e:
         log(f"[{serial_number}] ERROR en heartbeat: {e}")
@@ -583,6 +590,81 @@ def set_enabled_physically(device, pin, enabled):
                     pass
 
 
+# ------------------------------------------------------------------
+# Bloqueo «borrar y restaurar» (block_user_sdk / restore_user_sdk)
+# ------------------------------------------------------------------
+# Ejecuta bloqueo_lector_sdk.ps1 (SDK zkemkeeper, 32 bits) con -Confirmar -Json. La herramienta es la que
+# respalda cifrado en esta PC, borra del lector de ENTRADA, verifica y se niega con administradores. Este
+# codigo solo la lanza, la espera y traduce su respuesta a un ack. Mientras corre, la captura en vivo de ese
+# lector se hace a un lado (device_access): la herramienta abre su PROPIA conexion al lector.
+BLOCK_SCRIPT = os.environ.get(
+    "SPORTMAPS_BRIDGE_BLOCK_SCRIPT",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "bloqueo_lector_sdk.ps1"),
+)
+POWERSHELL_32BITS = os.environ.get(
+    "SPORTMAPS_BRIDGE_POWERSHELL32",
+    r"C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe",
+)
+BLOCK_TOOL_TIMEOUT_SECONDS = int(os.environ.get("SPORTMAPS_BRIDGE_BLOCK_TIMEOUT_SECONDS", "150"))
+BLOCK_ACTION_BY_COMMAND = {"block_user_sdk": "bloquear", "restore_user_sdk": "restaurar"}
+
+
+def parse_block_tool_output(stdout):
+    """Ultima linea JSON de la salida de la herramienta, o None si no hay ninguna."""
+    for line in reversed((stdout or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                continue
+    return None
+
+
+def run_block_tool(device, pin, command_type):
+    """Bloquea o restaura UN PIN en el lector. Lanza Exception con el motivo si no quedo hecho."""
+    action = BLOCK_ACTION_BY_COMMAND[command_type]
+    if not device.get("can_block"):
+        raise Exception(f"{device['name']} no es un lector de entrada: el bloqueo borrar/restaurar solo se permite en la entrada.")
+    pin_text = str(pin).strip()
+    if not pin_text.isdigit() or len(pin_text) > 8:
+        raise Exception(f"PIN invalido para {command_type}: {pin!r}")
+    if not os.path.isfile(BLOCK_SCRIPT):
+        raise Exception(f"Falta la herramienta de bloqueo en esta PC: {BLOCK_SCRIPT}")
+    if not os.path.isfile(POWERSHELL_32BITS):
+        raise Exception(f"Falta PowerShell de 32 bits: {POWERSHELL_32BITS}")
+
+    argv = [
+        POWERSHELL_32BITS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", BLOCK_SCRIPT,
+        "-Accion", action, "-Pin", pin_text,
+        "-Ip", device["ip"], "-Port", str(device["port"]), "-SerialPermitido", device["serial_number"],
+        "-Confirmar", "-Json",
+    ]
+    log(f"[{device['name']}] {action} PIN {pin_text}: ejecutando la herramienta de bloqueo...")
+    with device_access(device["serial_number"]):
+        try:
+            proc = subprocess.run(
+                argv, capture_output=True, text=True, errors="replace",
+                timeout=BLOCK_TOOL_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired:
+            raise Exception(
+                f"La herramienta de bloqueo no termino en {BLOCK_TOOL_TIMEOUT_SECONDS}s. "
+                f"Revisar el estado con -Accion estado -Pin {pin_text} antes de reintentar."
+            )
+
+    data = parse_block_tool_output(proc.stdout)
+    if data is None:
+        detalle = (proc.stderr or proc.stdout or "").strip()[:300] or "sin salida"
+        raise Exception(f"La herramienta de bloqueo no devolvio un resultado legible (codigo {proc.returncode}): {detalle}")
+    estado = str(data.get("estado", "")).strip()
+    detalle = str(data.get("detalle", "")).strip()
+    log(f"[{device['name']}] {action} PIN {pin_text}: estado={estado} ok={data.get('ok')} codigo={proc.returncode} {detalle}")
+    # `ensayo` jamas deberia verse (siempre se pasa -Confirmar): si pasa, NO se hizo nada y no es exito.
+    if proc.returncode != 0 or not data.get("ok") or estado == "ensayo":
+        raise Exception(f"{estado or 'error'}: {detalle or 'sin detalle'}")
+
+
 def process_command(cmd):
     """cmd esperado: {"id": uuid, "device_serial": str, "command_type": str, "metadata": {...}}"""
     cmd_id = cmd.get("id")
@@ -610,8 +692,17 @@ def process_command(cmd):
             if pin is None:
                 raise Exception(f"metadata incompleta para {command_type}: {metadata}")
             set_enabled_physically(device, pin, enabled=(command_type == "enable_user"))
-        else:
+        elif command_type in BLOCK_ACTION_BY_COMMAND:
+            metadata = cmd.get("metadata") or {}
+            pin = metadata.get("pin")
+            if pin is None:
+                raise Exception(f"metadata incompleta para {command_type}: {metadata}")
+            run_block_tool(device, pin, command_type)
+        elif command_type == "open_door":
             open_door_physically(device)
+        else:
+            # Antes cualquier tipo desconocido ABRIA la puerta; ahora se rechaza.
+            raise Exception(f"Tipo de orden no soportado por este bridge: {command_type}")
         ack_door_command(cmd_id, success=True)
     except Exception as e:
         error_msg = f"{type(e).__name__}: {e}"
@@ -888,6 +979,101 @@ def catchup_sweep_loop(state):
         time.sleep(CATCHUP_INTERVAL_SECONDS)
 
 
+# ------------------------------------------------------------------
+# Lista de usuarios del lector (pantalla «IDs del lector»), AUTOMATICA
+# ------------------------------------------------------------------
+# Cada ROSTER_SYNC_INTERVAL_SECONDS lee de cada lector la lista de usuarios (PIN, nombre, si
+# tiene clave/huella) y la manda a SportMaps (POST /bridge/device-users). NO se envian huellas ni
+# plantillas biometricas: solo banderas. La huella se lee unicamente para saber si EXISTE.
+# El interruptor es del lado del servidor (school_settings.access_roster_enabled): si la escuela
+# lo tiene apagado el servidor responde 403 ROSTER_DISABLED y aqui no pasa nada, se reintenta en
+# el siguiente ciclo. SPORTMAPS_BRIDGE_ROSTER_SYNC=0 lo apaga tambien desde esta PC.
+ROSTER_SYNC_ENABLED = os.environ.get("SPORTMAPS_BRIDGE_ROSTER_SYNC", "1") != "0"
+ROSTER_SYNC_INTERVAL_SECONDS = int(os.environ.get("SPORTMAPS_BRIDGE_ROSTER_SYNC_INTERVAL_SECONDS", "21600"))  # 6 h
+ROSTER_SYNC_FIRST_DELAY_SECONDS = int(os.environ.get("SPORTMAPS_BRIDGE_ROSTER_SYNC_FIRST_DELAY_SECONDS", "180"))
+ROSTER_READ_FINGERPRINTS = os.environ.get("SPORTMAPS_BRIDGE_ROSTER_FINGERPRINTS", "1") != "0"
+
+
+def read_device_roster(device):
+    """Lista de usuarios de UN lector (solo lectura). Detiene la captura en vivo mientras lee."""
+    with device_access(device["serial_number"]):
+        zk = ZK(device["ip"], port=device["port"], timeout=DEVICE_CONNECT_TIMEOUT)
+        conn = None
+        try:
+            conn = zk.connect()
+            users = conn.get_users()
+            uids_con_huella = None  # None = no se leyo (NO es «no tiene»)
+            if ROSTER_READ_FINGERPRINTS:
+                try:
+                    uids_con_huella = {t.uid for t in conn.get_templates()}
+                except Exception as e:
+                    log(f"[{device['name']}] roster: no se pudieron leer las huellas ({type(e).__name__}: {e}); "
+                        f"se manda la lista sin ese dato.")
+            salida = []
+            for u in users:
+                try:
+                    pin = int(str(u.user_id).strip())
+                except ValueError:
+                    continue  # SportMaps solo maneja PIN enteros
+                salida.append({
+                    "pin": pin,
+                    "name": (u.name or "").strip(),
+                    "has_password": bool(u.password),
+                    "has_fingerprint": (u.uid in uids_con_huella) if uids_con_huella is not None else None,
+                    "has_face": None,  # pyzk no lee rostros: «sin leer»
+                    "privilege": int(u.privilege),
+                })
+            return salida
+        finally:
+            if conn:
+                try:
+                    conn.disconnect()
+                except Exception:
+                    pass
+
+
+def sync_device_roster(device):
+    t0 = time.monotonic()
+    usuarios = read_device_roster(device)
+    if not usuarios:
+        log(f"[{device['name']}] roster: el lector no devolvio usuarios; no se envia (no se borra la lista anterior).")
+        return
+    resp = requests.post(
+        f"{BACKEND_BASE_URL}/bridge/device-users",
+        headers={"X-Bridge-Api-Key": BRIDGE_API_KEY, "Content-Type": "application/json"},
+        json={"school_id": SCHOOL_ID, "device_serial": device["serial_number"], "users": usuarios},
+        timeout=60,
+    )
+    seg = time.monotonic() - t0
+    if resp.status_code == 403 and "ROSTER_DISABLED" in resp.text:
+        log(f"[{device['name']}] roster: la escuela tiene apagada la lista de usuarios del lector; "
+            f"no se guardo nada. Se reintenta en {ROSTER_SYNC_INTERVAL_SECONDS // 3600} h.")
+        return
+    if resp.status_code != 200:
+        log(f"ERROR [{device['name']}] roster: el servidor respondio {resp.status_code}: {resp.text[:200]}")
+        return
+    r = resp.json()
+    log(f"[{device['name']}] roster: {len(usuarios)} usuarios leidos, guardados={r.get('guardados')} "
+        f"eliminados={r.get('eliminados')} descartados={r.get('descartados')} ({seg:.0f}s)")
+
+
+def roster_sync_loop():
+    if not ROSTER_SYNC_ENABLED:
+        log("Roster del lector: DESACTIVADO en esta PC (SPORTMAPS_BRIDGE_ROSTER_SYNC=0).")
+        return
+    if BRIDGE_API_KEY == "CAMBIAR_ESTA_LLAVE":
+        log("Roster del lector: sin llave del bridge, no se sincroniza.")
+        return
+    time.sleep(ROSTER_SYNC_FIRST_DELAY_SECONDS)
+    while True:
+        for device in DEVICES:
+            try:
+                sync_device_roster(device)
+            except Exception as e:  # un lector caido o un fallo de red no mata el hilo
+                log(f"ERROR [{device['name']}] roster: {type(e).__name__}: {e}")
+        time.sleep(ROSTER_SYNC_INTERVAL_SECONDS)
+
+
 def main():
     log("=== Puente ZKTeco -> SportMaps (Dreamers Gymnastics) ===")
     log(f"Version del bridge: {BRIDGE_VERSION}")
@@ -924,6 +1110,8 @@ def main():
             name=f"live-capture-{device['serial_number']}",
         )
         t.start()
+
+    threading.Thread(target=roster_sync_loop, daemon=True, name="roster-sync").start()
 
     # El barrido de respaldo corre en el hilo principal -- si este proceso
     # muere, la tarea programada lo reinicia entero (ver

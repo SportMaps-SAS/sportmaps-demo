@@ -106,6 +106,9 @@ export async function escuelaActiva(conversationId: string, ahora = Date.now()):
 const PASOS_QUE_ESPERAN = new Set([
     'escalated', 'identificacion_ambigua', 'puerta_club_recibido', 'puerta_otro_tema',
     'cortesia_sin_grupo_para_edad',
+    // Sin clase de prueba hoy (bloqueo por fecha o apagada): se le contestó con las
+    // ofertas o el texto neutro y la escuela le escribe (bot-ofertas, 2026-11-25).
+    'cortesia_no_disponible',
 ]);
 /** Tipos de entrante que no piden nada. */
 const TIPOS_SIN_PEDIDO = new Set(['sticker', 'reaction', 'unsupported']);
@@ -185,7 +188,12 @@ export function decidirPendientes(
         if (esMarcaNoFamilia(c.contact_kind)) continue;
         if (c.tomada_por && (!c.tomada_hasta || new Date(c.tomada_hasta).getTime() > ahora)) continue;
         const ordenados = [...lista].sort((a, b) => t(b) - t(a));
+        // (2026-12-03) Al que el bot ya le abrió el flujo de convocatoria/información (puerta del desconocido) es un
+        // interesado aunque lo que escribió después sea un botón («Femenino») y no una frase con intención: antes
+        // Dayana y Gabo quedaron sin respuesta y sin aviso al equipo.
+        const enElFlujoDeInteresados = (salidasDe.get(cid) ?? []).some((s) => s.payload?.flujo === 'puerta_desconocido');
         const esCliente = TIPOS_DE_CLIENTE.has(String(c.contact_kind ?? ''))
+            || enElFlujoDeInteresados
             || ordenados.some((e) => esInteres(e.text_body));
         if (!esCliente) continue;
         const ultimo = ordenados.find(entrantePideAlgo);

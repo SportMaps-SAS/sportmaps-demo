@@ -1,14 +1,17 @@
 import { Router, Request, Response } from 'express';
 import { supabase } from '../config/supabase';
-import { requireAuth, requireRole } from '../middlewares/authMiddleware';
+import { requireAuth } from '../middlewares/authMiddleware';
+import { requirePlatformAdmin } from '../middlewares/requirePlatformAdmin';
 
 const router = Router();
 
 /**
  * Endpoint manual para disparar la limpieza de sesiones.
- * Solo accesible por administradores globales.
+ * Solo admin de plataforma (platform_admins). Antes era
+ * requireRole('admin','super_admin'), que por PRIVILEGED_ROLES dejaba pasar a
+ * cualquier dueño o admin de escuela y le permitía cerrar las sesiones de TODAS.
  */
-router.post('/cleanup', requireAuth, requireRole('admin', 'super_admin'), async (req: Request, res: Response) => {
+router.post('/cleanup', requireAuth, requirePlatformAdmin, async (req: Request, res: Response) => {
     req.log?.info('Ejecutando limpieza manual de sesiones...');
     
     try {

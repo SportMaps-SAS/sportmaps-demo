@@ -705,26 +705,70 @@ router.get(
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const { schoolId } = req;
-      const { team_id } = req.query as Record<string, string>;
+      const { team_id, from, to } = req.query as Record<string, string>;
       if (!team_id) {
         return res.status(400).json({ error: 'team_id es requerido.' });
       }
+      const isDate = (v?: string) => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v);
+      const ranged = isDate(from) || isDate(to);
 
-      const { data: lineups, error: lineupsErr } = await supabase
+      // MOD-37: duración de cada partido jugado del equipo = formato del partido
+      // (periodos × minutos) o, si no tiene, la duración de su categoría (D15).
+      // Denominador del % de minutos = suma de TODOS los partidos jugados del
+      // equipo (el que no jugó o no fue convocado suma 0 arriba).
+      // default_match_minutes nace en 20261125190617: sin la migración (42703) queda null.
+      const leerEquipo = (cols: string) => supabase.from('teams').select(cols).eq('id', team_id)
+        .maybeSingle<{ id: string; school_id: string; default_match_minutes?: number | null }>();
+      let { data: team, error: teamErr } = await leerEquipo('id, school_id, default_match_minutes');
+      if (teamErr?.code === '42703') ({ data: team, error: teamErr } = await leerEquipo('id, school_id'));
+      if (teamErr) throw teamErr;
+      if (!team || team.school_id !== schoolId) {
+        return res.status(403).json({ error: 'El equipo no pertenece a esta escuela.' });
+      }
+      let matchQuery = supabase
+        .from('match_results')
+        .select('id, match_date, live_periods_count, live_period_minutes')
+        .eq('team_id', team_id)
+        .eq('status', 'played');
+      if (isDate(from)) matchQuery = matchQuery.gte('match_date', from);
+      if (isDate(to)) matchQuery = matchQuery.lte('match_date', to);
+      const { data: matches, error: matchesErr } = await matchQuery;
+      if (matchesErr) throw matchesErr;
+
+      const durationById = new Map<string, number | null>();
+      for (const m of matches ?? []) {
+        const own = m.live_periods_count && m.live_period_minutes ? m.live_periods_count * m.live_period_minutes : null;
+        durationById.set(m.id, own ?? (team as any).default_match_minutes ?? null);
+      }
+      const durations = [...durationById.values()];
+      const minutesPossible = durations.length > 0 && durations.every((d) => d !== null)
+        ? durations.reduce<number>((a, d) => a + (d as number), 0)
+        : null;
+
+      let lineupQuery = supabase
         .from('match_lineups')
-        .select('id')
+        .select('id, source_type, source_id')
         .eq('school_id', schoolId)
         .eq('team_id', team_id);
+      if (ranged) lineupQuery = lineupQuery.eq('source_type', 'team_match').in('source_id', [...durationById.keys(), '00000000-0000-0000-0000-000000000000']);
+      const { data: lineups, error: lineupsErr } = await lineupQuery;
       if (lineupsErr) throw lineupsErr;
 
       const lineupIds = (lineups ?? []).map((l: any) => l.id);
+      const teamMatchLineups = new Set(
+        (lineups ?? []).filter((l: any) => l.source_type === 'team_match' && durationById.has(l.source_id)).map((l: any) => l.id),
+      );
 
       type Stat = {
         subject_type: string;
         subject_id: string;
         matches_in_squad: number;
         matches_played: number;
+        matches_started: number;
         minutes_played: number;
+        /** Minutos en partidos de equipo jugados (numerador del %). */
+        minutes_in_team_matches: number;
+        minutes_pct: number | null;
         goals: number;
         own_goals: number;
         assists: number;
@@ -738,7 +782,8 @@ router.get(
         if (!s) {
           s = {
             subject_type, subject_id,
-            matches_in_squad: 0, matches_played: 0, minutes_played: 0,
+            matches_in_squad: 0, matches_played: 0, matches_started: 0, minutes_played: 0,
+            minutes_in_team_matches: 0, minutes_pct: null,
             goals: 0, own_goals: 0, assists: 0, yellow_cards: 0, red_cards: 0,
           };
           stats.set(key, s);
@@ -749,7 +794,7 @@ router.get(
       if (lineupIds.length > 0) {
         const { data: players, error: playersErr } = await supabase
           .from('match_lineup_players')
-          .select('subject_type, subject_id, minutes_played')
+          .select('lineup_id, subject_type, subject_id, role, minutes_played')
           .in('lineup_id', lineupIds);
         if (playersErr) throw playersErr;
 
@@ -759,15 +804,19 @@ router.get(
           if (p.minutes_played && p.minutes_played > 0) {
             s.matches_played += 1;
             s.minutes_played += p.minutes_played;
+            if (teamMatchLineups.has(p.lineup_id)) s.minutes_in_team_matches += p.minutes_played;
+            if (p.role === 'starter') s.matches_started += 1;
           }
         }
       }
 
-      const { data: events, error: eventsErr } = await supabase
+      let eventsQuery = supabase
         .from('football_match_events')
         .select('subject_type, subject_id, type')
         .eq('school_id', schoolId)
         .eq('team_id', team_id);
+      if (ranged) eventsQuery = eventsQuery.eq('source_type', 'team_match').in('source_id', [...durationById.keys(), '00000000-0000-0000-0000-000000000000']);
+      const { data: events, error: eventsErr } = await eventsQuery;
       if (eventsErr) throw eventsErr;
 
       for (const e of events ?? []) {
@@ -779,7 +828,19 @@ router.get(
         else if (e.type === 'red') s.red_cards += 1;
       }
 
-      res.json({ team_id, stats: Array.from(stats.values()) });
+      for (const s of stats.values()) {
+        s.minutes_pct = minutesPossible && minutesPossible > 0
+          ? Math.round((Math.min(s.minutes_in_team_matches, minutesPossible) / minutesPossible) * 100)
+          : null;
+      }
+
+      res.json({
+        team_id,
+        team_matches_played: durationById.size,
+        default_match_minutes: (team as any).default_match_minutes ?? null,
+        minutes_possible: minutesPossible,
+        stats: Array.from(stats.values()),
+      });
     } catch (err: any) {
       req.log?.error({ err }, 'school/football unhandled error');
       res.status(500).json({ error: 'Error interno del servidor.' });

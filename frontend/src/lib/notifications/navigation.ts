@@ -110,7 +110,7 @@ export function resolveNotificationLink(
   // Dotación
   if (cat === 'dotacion' || typ.includes('equipment')) {
     if (role === 'coach') return '/coach/dotacion';
-    return '/school/dotacion';
+    return '/school/equipment'; // /school/dotacion era un alias de la misma pantalla (inventario V2-A)
   }
 
   // Salud y citas de bienestar

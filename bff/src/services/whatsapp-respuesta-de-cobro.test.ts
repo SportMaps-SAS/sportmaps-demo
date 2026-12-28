@@ -109,7 +109,7 @@ describe('el caso completo: «ya pagamos julio» → luego discute el valor', ()
         expect(pases).toHaveLength(1);
         expect(pases[0].mensajeFamilia).toBe(
             'Le paso esto a la escuela para que revise tu plan y tus pagos. Tu comprobante queda guardado ' +
-            'y no lo apliqué a ningún cobro todavía 🙏');
+            'y todavía no queda en ningún cobro 🙏');
         expect(pases[0].resumen).toContain('julio ya está pagado');
         expect(pases[0].resumen).toContain('su mensualidad es $160.000');
         expect(pases[0].resumen).toContain('va solo 2 días a la semana');
@@ -144,8 +144,14 @@ describe('elegir por mes, «el último», «el más viejo»', () => {
         expect(pases).toHaveLength(0);
     });
 
-    it('«julio y agosto ya están pagos» deja una sola opción: se aplica a esa', async () => {
+    it('(regla 3, auditoría 7) «julio y agosto ya están pagos» deja una sola opción: se le PREGUNTA por esa (descartar no es elegir)', async () => {
         expect(await contestar('julio y agosto ya están pagos')).toBe(true);
+        expect(h.aplicarComprobante).not.toHaveBeenCalled();
+        expect(salidas[0].paso).toBe('ask_cual_pago_acotado');
+        expect(salidas[0].texto).toContain('1. ');
+        expect(salidas[0].texto).not.toContain('2. ');
+        // Y si confirma con el número, ahí sí.
+        expect(await contestar('1')).toBe(true);
         expect((h.aplicarComprobante.mock.calls[0] as any[])[1].id).toBe('p-sep');
         expect(pases[0].resumen).toContain('julio y agosto ya están pagados');
     });

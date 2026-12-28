@@ -15,6 +15,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useSchoolContext } from '@/hooks/useSchoolContext';
+import { useAuth } from '@/contexts/AuthContext';
+import { esCommunityManager, pestanaWhatsAppInicial, pestanasWhatsAppVisibles } from '@/lib/communityManager';
 import { bffClient } from '@/lib/api/bffClient';
 import { supabase } from '@/integrations/supabase/client';
 import { type ResultadoDelAlta } from '@/components/whatsapp/ConectarNumero';
@@ -22,6 +24,7 @@ import { AltaDelCanal } from '@/components/whatsapp/AltaDelCanal';
 import { Conversaciones } from '@/components/whatsapp/Conversaciones';
 import { HorariosDeEntrenamiento } from '@/components/whatsapp/HorariosDeEntrenamiento';
 import { Metricas } from '@/components/whatsapp/Metricas';
+import { MetricasMeta } from '@/components/whatsapp/MetricasMeta';
 import { ClasesCortesia } from '@/components/whatsapp/ClasesCortesia';
 import { AvisosSportMaps } from '@/components/whatsapp/AvisosSportMaps';
 import { ImportarChatExportado } from '@/components/whatsapp/ImportarChatExportado';
@@ -62,6 +65,8 @@ interface Ajustes {
     responder_desconocidos?: boolean;
     /** Contestar a desconocidos que piden información para inscribirse. Ausente = prendido. */
     responder_prospectos?: boolean;
+    /** Las campañas de la community manager necesitan aprobación de un admin. Ausente = false. */
+    campanas_cm_requiere_aprobacion?: boolean;
     business_hours: { tz: string; dias: Record<string, [string, string]> } | null;
     welcome_message: string | null;
 }
@@ -107,12 +112,17 @@ function tonoDeEstado(estado: string): string {
 }
 
 export default function WhatsAppPage() {
-    const { schoolId } = useSchoolContext();
+    const { schoolId, currentUserRole } = useSchoolContext();
+    const { profile } = useAuth();
+    // Community manager: solo Comunicación (spec community-manager §2.1). Ocultar
+    // no es seguridad: el BFF le responde 403 en lo de plata y configuración.
+    const esCM = esCommunityManager(currentUserRole, profile?.role);
+    const visibles = useMemo(() => new Set<string>(pestanasWhatsAppVisibles(esCM)), [esCM]);
     // El correo de escalamiento enlaza a ?tab=conversaciones&conversacion=<id>:
     // abre la pestaña y la conversación directo, sin buscarla en la lista.
     const [searchParams] = useSearchParams();
     const conversacionInicial = searchParams.get('conversacion');
-    const pestanaInicial = searchParams.get('tab') || (conversacionInicial ? 'conversaciones' : 'resumen');
+    const pestanaInicial = pestanaWhatsAppInicial(esCM, searchParams.get('tab'), !!conversacionInicial);
     const { toast } = useToast();
 
     const [estado, setEstado] = useState<Estado | null>(null);
@@ -131,14 +141,18 @@ export default function WhatsAppPage() {
     const [conectando, setConectando] = useState(false);
     const [errorDeCarga, setErrorDeCarga] = useState<string | null>(null);
     const [guardando, setGuardando] = useState(false);
-    const [pestana, setPestana] = useState(pestanaInicial);
+    const [pestana, setPestana] = useState<string>(pestanaInicial);
     const [respondiendo, setRespondiendo] = useState(false);
     const tiraPestanas = useRef<HTMLDivElement>(null);
 
     // El «Chat» de la barra de abajo enlaza a ?tab=conversaciones: si ya se
     // está en /whatsapp, el cambio de query tiene que mover la pestaña.
     const tabDeUrl = searchParams.get('tab');
-    useEffect(() => { if (tabDeUrl) setPestana(tabDeUrl); }, [tabDeUrl]);
+    useEffect(() => { if (tabDeUrl && visibles.has(tabDeUrl)) setPestana(tabDeUrl); }, [tabDeUrl, visibles]);
+    // Si el rol se conoce después del primer render (o cambia), no dejar abierta una pestaña oculta.
+    useEffect(() => {
+        if (!visibles.has(pestana)) setPestana(pestanaWhatsAppInicial(esCM, null, false));
+    }, [visibles, pestana, esCM]);
 
     // En el celular las pestañas se deslizan: la elegida (y su contador) se trae a la vista.
     useEffect(() => {
@@ -288,6 +302,25 @@ export default function WhatsAppPage() {
         );
     }
 
+    // Conectar el número es de administración: la community manager solo ve el aviso.
+    if (estado && !estado.conectado && esCM) {
+        return (
+            <div className="p-6 max-w-2xl">
+                <Card>
+                    <CardHeader>
+                        <CardTitle className="flex items-center gap-2">
+                            <MessageSquare className="h-5 w-5" /> WhatsApp todavía no está conectado
+                        </CardTitle>
+                        <CardDescription>
+                            Pídele a un administrador de la escuela que conecte el número. Cuando lo haga,
+                            aquí verás las conversaciones, las plantillas y las campañas.
+                        </CardDescription>
+                    </CardHeader>
+                </Card>
+            </div>
+        );
+    }
+
     if (estado && !estado.conectado) {
         return (
             <AltaDelCanal
@@ -327,7 +360,7 @@ export default function WhatsAppPage() {
                 respondiendo y nadie contesta. Asi que el estado se dice, y el
                 boton para prenderlo esta en el mismo aviso: si hay que ir a
                 buscarlo a otra pestana, alguien no lo encuentra. */}
-            {estado?.ajustes && estado.ajustes.ai_enabled === false && (
+            {!esCM && estado?.ajustes && estado.ajustes.ai_enabled === false && (
                 <Card className="border-sky-300 bg-sky-50 dark:bg-sky-950/20">
                     <CardContent className="pt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
                         <Power className="h-5 w-5 text-sky-600 shrink-0" />
@@ -364,15 +397,16 @@ export default function WhatsAppPage() {
                             <p className="font-medium">El bot está en modo asistido</p>
                             <p className="text-muted-foreground">
                                 Prepara las respuestas pero <strong>no las envía</strong>: alguien de la escuela
-                                tiene que aprobar cada una. Si esperas que responda solo, cámbialo a automático
-                                en Configuración.
+                                tiene que aprobar cada una.{esCM
+                                    ? ' Las apruebas en Conversaciones.'
+                                    : ' Si esperas que responda solo, cámbialo a automático en Configuración.'}
                             </p>
                         </div>
                     </CardContent>
                 </Card>
             )}
 
-            {estado?.ajustes?.mode === 'auto' && (estado.borradores_huerfanos?.borradores ?? 0) > 0 && (
+            {!esCM && estado?.ajustes?.mode === 'auto' && (estado.borradores_huerfanos?.borradores ?? 0) > 0 && (
                 <Card className="border-amber-300 bg-amber-50 dark:bg-amber-950/20">
                     <CardContent className="pt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
                         <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0" />
@@ -397,7 +431,7 @@ export default function WhatsAppPage() {
                 </Card>
             )}
 
-            {consumo?.avisar && (
+            {!esCM && consumo?.avisar && (
                 <Card className="border-orange-300 bg-orange-50 dark:bg-orange-950/20">
                     <CardContent className="pt-6 flex gap-3">
                         <AlertTriangle className="h-5 w-5 text-orange-600 shrink-0" />
@@ -417,22 +451,30 @@ export default function WhatsAppPage() {
                     sin barra y con los bordes desvanecidos. Lo del día a día va primero
                     (Conversaciones y Bandeja, con su contador), para que se vea sin deslizar. */}
                 <TabsList ref={tiraPestanas} className="w-full justify-start h-tabs md:h-10 scroll-fade-x">
-                    <TabsTrigger value="resumen" className="h-full">Resumen</TabsTrigger>
+                    {visibles.has('resumen') && (
+                        <TabsTrigger value="resumen" className="h-full">Resumen</TabsTrigger>
+                    )}
                     <TabsTrigger value="conversaciones" className="h-full">
                         <MessageSquare className="h-4 w-4 mr-1.5" />
                         {/* «Chats» en el celular: así la Bandeja y su contador caben sin deslizar. */}
                         <span className="md:hidden">Chats</span><span className="hidden md:inline">Conversaciones</span>
                     </TabsTrigger>
-                    <TabsTrigger value="bandeja" className="h-full">
-                        <Inbox className="h-4 w-4 mr-1" /> Bandeja
-                        {pendientesBandeja > 0 && <Badge variant="secondary" className="ml-2">{pendientesBandeja}</Badge>}
-                    </TabsTrigger>
-                    <TabsTrigger value="seguimiento" className="h-full">
-                        <ListChecks className="h-4 w-4 mr-1" /> Seguimiento
-                    </TabsTrigger>
-                    <TabsTrigger value="cortesias" className="h-full">
-                        <CalendarCheck className="h-4 w-4 mr-1" /> Clases de cortesía
-                    </TabsTrigger>
+                    {visibles.has('bandeja') && (
+                        <TabsTrigger value="bandeja" className="h-full">
+                            <Inbox className="h-4 w-4 mr-1" /> Bandeja
+                            {pendientesBandeja > 0 && <Badge variant="secondary" className="ml-2">{pendientesBandeja}</Badge>}
+                        </TabsTrigger>
+                    )}
+                    {visibles.has('seguimiento') && (
+                        <TabsTrigger value="seguimiento" className="h-full">
+                            <ListChecks className="h-4 w-4 mr-1" /> Seguimiento
+                        </TabsTrigger>
+                    )}
+                    {visibles.has('cortesias') && (
+                        <TabsTrigger value="cortesias" className="h-full">
+                            <CalendarCheck className="h-4 w-4 mr-1" /> Clases de cortesía
+                        </TabsTrigger>
+                    )}
                     <TabsTrigger value="plantillas" className="h-full">
                         <FileText className="h-4 w-4 mr-1" /> Plantillas
                     </TabsTrigger>
@@ -442,99 +484,115 @@ export default function WhatsAppPage() {
                     <TabsTrigger value="anuncios" className="h-full">
                         <Target className="h-4 w-4 mr-1" /> Anuncios
                     </TabsTrigger>
-                    <TabsTrigger value="precios" className="h-full">
-                        <Tag className="h-4 w-4 mr-1" /> Precios
-                    </TabsTrigger>
+                    {visibles.has('precios') && (
+                        <TabsTrigger value="precios" className="h-full">
+                            <Tag className="h-4 w-4 mr-1" /> Precios
+                        </TabsTrigger>
+                    )}
                     <TabsTrigger value="metricas" className="h-full">
                         <BarChart3 className="h-4 w-4 mr-1" /> Métricas
+                    </TabsTrigger>
+                    <TabsTrigger value="meta" className="h-full">
+                        <Megaphone className="h-4 w-4 mr-1" /> Métricas de Meta
                     </TabsTrigger>
                     <TabsTrigger value="horarios" className="h-full">
                         <Clock className="mr-1 h-3.5 w-3.5" /> Horarios
                     </TabsTrigger>
-                    <TabsTrigger value="config" className="h-full">
-                        <Settings className="h-4 w-4 mr-1" /> Configuración
-                    </TabsTrigger>
+                    {visibles.has('config') && (
+                        <TabsTrigger value="config" className="h-full">
+                            <Settings className="h-4 w-4 mr-1" /> Configuración
+                        </TabsTrigger>
+                    )}
                 </TabsList>
 
                 {/* ── Resumen ── */}
-                <TabsContent value="resumen" className="space-y-4">
-                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                        <Card>
-                            <CardHeader className="pb-2"><CardDescription>Mensajes facturables</CardDescription></CardHeader>
-                            <CardContent>
-                                <div className="text-2xl font-bold">{consumo?.facturables ?? 0}</div>
-                                <p className="text-xs text-muted-foreground">de {consumo?.incluidos ?? 0} incluidos · {porcentaje}%</p>
-                            </CardContent>
-                        </Card>
-                        <Card>
-                            <CardHeader className="pb-2"><CardDescription>Sin costo</CardDescription></CardHeader>
-                            <CardContent>
-                                <div className="text-2xl font-bold">{consumo?.gratis ?? 0}</div>
-                                <p className="text-xs text-muted-foreground">respuestas dentro de las 24 h</p>
-                            </CardContent>
-                        </Card>
-                        <Card>
-                            <CardHeader className="pb-2"><CardDescription>Excedente</CardDescription></CardHeader>
-                            <CardContent>
-                                <div className="text-2xl font-bold">{consumo?.excedente ?? 0}</div>
-                                <p className="text-xs text-muted-foreground">se cobra como paquete</p>
-                            </CardContent>
-                        </Card>
-                        <Card>
-                            <CardHeader className="pb-2"><CardDescription>Sin resolver</CardDescription></CardHeader>
-                            <CardContent>
-                                <div className="text-2xl font-bold">{pendientesBandeja}</div>
-                                <p className="text-xs text-muted-foreground">
-                                    {resumenBandeja ? 'comprobantes requieren tu acción' : 'comprobantes en la bandeja'}
-                                </p>
-                            </CardContent>
-                        </Card>
-                    </div>
-
-                    {eventos.length > 0 && (
-                        <Card>
-                            <CardHeader>
-                                <CardTitle className="text-base">Avisos de Meta</CardTitle>
-                                <CardDescription>Cambios en tus plantillas, en la calidad del número o en los límites de envío.</CardDescription>
-                            </CardHeader>
-                            <CardContent className="space-y-2">
-                                {eventos.slice(0, 8).map((e) => (
-                                    <div key={e.id} className="text-sm flex items-start gap-2 border-b pb-2 last:border-0">
-                                        <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-                                        <div>
-                                            <span className="font-medium">{e.template_name ?? e.field}</span>
-                                            {e.estado_previo && e.nuevo_estado && (
-                                                <span className="text-muted-foreground"> — de {e.estado_previo} a {e.nuevo_estado}</span>
-                                            )}
-                                            {!e.estado_previo && e.nuevo_estado && (
-                                                <span className="text-muted-foreground"> — {e.nuevo_estado}</span>
-                                            )}
-                                            {e.motivo && <span className="text-muted-foreground"> ({e.motivo})</span>}
-                                            <div className="text-xs text-muted-foreground">
-                                                {new Date(e.created_at).toLocaleString('es-CO')}
+                {visibles.has('resumen') && (
+                    <TabsContent value="resumen" className="space-y-4">
+                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                            <Card>
+                                <CardHeader className="pb-2"><CardDescription>Mensajes facturables</CardDescription></CardHeader>
+                                <CardContent>
+                                    <div className="text-2xl font-bold">{consumo?.facturables ?? 0}</div>
+                                    <p className="text-xs text-muted-foreground">de {consumo?.incluidos ?? 0} incluidos · {porcentaje}%</p>
+                                </CardContent>
+                            </Card>
+                            <Card>
+                                <CardHeader className="pb-2"><CardDescription>Sin costo</CardDescription></CardHeader>
+                                <CardContent>
+                                    <div className="text-2xl font-bold">{consumo?.gratis ?? 0}</div>
+                                    <p className="text-xs text-muted-foreground">respuestas dentro de las 24 h</p>
+                                </CardContent>
+                            </Card>
+                            <Card>
+                                <CardHeader className="pb-2"><CardDescription>Excedente</CardDescription></CardHeader>
+                                <CardContent>
+                                    <div className="text-2xl font-bold">{consumo?.excedente ?? 0}</div>
+                                    <p className="text-xs text-muted-foreground">se cobra como paquete</p>
+                                </CardContent>
+                            </Card>
+                            <Card>
+                                <CardHeader className="pb-2"><CardDescription>Sin resolver</CardDescription></CardHeader>
+                                <CardContent>
+                                    <div className="text-2xl font-bold">{pendientesBandeja}</div>
+                                    <p className="text-xs text-muted-foreground">
+                                        {resumenBandeja ? 'comprobantes requieren tu acción' : 'comprobantes en la bandeja'}
+                                    </p>
+                                </CardContent>
+                            </Card>
+                        </div>
+    
+                        {eventos.length > 0 && (
+                            <Card>
+                                <CardHeader>
+                                    <CardTitle className="text-base">Avisos de Meta</CardTitle>
+                                    <CardDescription>Cambios en tus plantillas, en la calidad del número o en los límites de envío.</CardDescription>
+                                </CardHeader>
+                                <CardContent className="space-y-2">
+                                    {eventos.slice(0, 8).map((e) => (
+                                        <div key={e.id} className="text-sm flex items-start gap-2 border-b pb-2 last:border-0">
+                                            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                                            <div>
+                                                <span className="font-medium">{e.template_name ?? e.field}</span>
+                                                {e.estado_previo && e.nuevo_estado && (
+                                                    <span className="text-muted-foreground"> — de {e.estado_previo} a {e.nuevo_estado}</span>
+                                                )}
+                                                {!e.estado_previo && e.nuevo_estado && (
+                                                    <span className="text-muted-foreground"> — {e.nuevo_estado}</span>
+                                                )}
+                                                {e.motivo && <span className="text-muted-foreground"> ({e.motivo})</span>}
+                                                <div className="text-xs text-muted-foreground">
+                                                    {new Date(e.created_at).toLocaleString('es-CO')}
+                                                </div>
                                             </div>
                                         </div>
-                                    </div>
-                                ))}
-                            </CardContent>
-                        </Card>
-                    )}
-                </TabsContent>
+                                    ))}
+                                </CardContent>
+                            </Card>
+                        )}
+                    </TabsContent>
+                )}
 
                 {/* ── Métricas: si el asistente resuelve o solo reparte trabajo ── */}
                 <TabsContent value="metricas">
                     {schoolId && <Metricas schoolId={schoolId} />}
                 </TabsContent>
 
+                {/* ── Métricas de Meta: anuncios pagados e Instagram (admin y community manager) ── */}
+                <TabsContent value="meta">
+                    {schoolId && <MetricasMeta schoolId={schoolId} />}
+                </TabsContent>
+
                 {/* ── Plantillas ── */}
                 <TabsContent value="conversaciones">
-                    <Conversaciones schoolId={schoolId!} conversacionInicial={conversacionAbrir} />
+                    <Conversaciones schoolId={schoolId!} conversacionInicial={conversacionAbrir} soloComunicacion={esCM} />
                 </TabsContent>
 
                 {/* ── Clases de cortesía: dónde quedó agendado cada prospecto ── */}
-                <TabsContent value="cortesias">
-                    {schoolId && <ClasesCortesia schoolId={schoolId} />}
-                </TabsContent>
+                {visibles.has('cortesias') && (
+                    <TabsContent value="cortesias">
+                        {schoolId && <ClasesCortesia schoolId={schoolId} />}
+                    </TabsContent>
+                )}
 
                 <TabsContent value="plantillas">
                     <PanelPlantillas
@@ -556,51 +614,59 @@ export default function WhatsAppPage() {
                 </TabsContent>
 
                 {/* ── Precios: los valores con los que el bot reconoce pagos y responde cuánto cuesta algo ── */}
-                <TabsContent value="precios">
-                    {schoolId && <PreciosDelBot schoolId={schoolId} />}
-                </TabsContent>
+                {visibles.has('precios') && (
+                    <TabsContent value="precios">
+                        {schoolId && <PreciosDelBot schoolId={schoolId} />}
+                    </TabsContent>
+                )}
 
                 {/* ── Seguimiento: quién escribió, si respondió la escuela o el bot, quién espera ── */}
-                <TabsContent value="seguimiento">
-                    {schoolId && <SeguimientoConversaciones schoolId={schoolId} onAbrirConversacion={verChat} />}
-                </TabsContent>
+                {visibles.has('seguimiento') && (
+                    <TabsContent value="seguimiento">
+                        {schoolId && <SeguimientoConversaciones schoolId={schoolId} onAbrirConversacion={verChat} />}
+                    </TabsContent>
+                )}
 
                 {/* ── Bandeja ── */}
-                <TabsContent value="bandeja" className="space-y-3">
-                    {/* Comprobantes viejos que solo están en el celular de la escuela. */}
-                    {schoolId && (
-                        <div className="flex justify-end">
-                            <ImportarChatExportado schoolId={schoolId} alTerminar={() => {
-                                setVersionBandeja((v) => v + 1);
-                                void cargar();
-                            }} />
-                        </div>
-                    )}
-                    {schoolId && (
-                        <BandejaComprobantes
-                            key={versionBandeja}
-                            schoolId={schoolId}
-                            onVerChat={verChat}
-                            onCambio={setResumenBandeja}
-                        />
-                    )}
-                </TabsContent>
+                {visibles.has('bandeja') && (
+                    <TabsContent value="bandeja" className="space-y-3">
+                        {/* Comprobantes viejos que solo están en el celular de la escuela. */}
+                        {schoolId && (
+                            <div className="flex justify-end">
+                                <ImportarChatExportado schoolId={schoolId} alTerminar={() => {
+                                    setVersionBandeja((v) => v + 1);
+                                    void cargar();
+                                }} />
+                            </div>
+                        )}
+                        {schoolId && (
+                            <BandejaComprobantes
+                                key={versionBandeja}
+                                schoolId={schoolId}
+                                onVerChat={verChat}
+                                onCambio={setResumenBandeja}
+                            />
+                        )}
+                    </TabsContent>
+                )}
 
                 {/* ── Configuración ── */}
                 <TabsContent value="horarios" className="space-y-4">
                     {schoolId && <HorariosDeEntrenamiento schoolId={schoolId} />}
                 </TabsContent>
-                <TabsContent value="config" className="space-y-4">
-                    {/* Arriba: el texto del asistente que contradice el catálogo (blindaje de ventas, frente B). */}
-                    {schoolId && <CoherenciaFicha schoolId={schoolId} />}
-                    <PanelConfig
-                        ajustes={estado?.ajustes ?? null}
-                        guardando={guardando}
-                        onGuardar={guardarAjustes}
-                    />
-                    {schoolId && <AjusteAudiosSinConsentimiento schoolId={schoolId} />}
-                    {schoolId && <AvisosSportMaps schoolId={schoolId} />}
-                </TabsContent>
+                {visibles.has('config') && (
+                    <TabsContent value="config" className="space-y-4">
+                        {/* Arriba: el texto del asistente que contradice el catálogo (blindaje de ventas, frente B). */}
+                        {schoolId && <CoherenciaFicha schoolId={schoolId} />}
+                        <PanelConfig
+                            ajustes={estado?.ajustes ?? null}
+                            guardando={guardando}
+                            onGuardar={guardarAjustes}
+                        />
+                        {schoolId && <AjusteAudiosSinConsentimiento schoolId={schoolId} />}
+                        {schoolId && <AvisosSportMaps schoolId={schoolId} />}
+                    </TabsContent>
+                )}
             </Tabs>
         </div>
     );
@@ -987,6 +1053,34 @@ function PanelConfig({ ajustes, guardando, onGuardar }: {
                             checked={ajustes?.responder_prospectos !== false}
                             disabled={guardando || ajustes?.ai_enabled === false || ajustes?.responder_desconocidos === true}
                             onCheckedChange={(v) => onGuardar({ responder_prospectos: v })}
+                        />
+                    </div>
+                </CardContent>
+            </Card>
+
+            <Card>
+                <CardHeader>
+                    <CardTitle className="text-base flex items-center gap-2">
+                        <Megaphone className="h-4 w-4" /> Campañas de la community manager
+                    </CardTitle>
+                </CardHeader>
+                <CardContent>
+                    <div className="flex items-start justify-between gap-4">
+                        <div>
+                            <Label htmlFor="wa-campanas-cm-aprobacion">
+                                Las campañas de la community manager necesitan aprobación de un administrador
+                            </Label>
+                            <p className="text-sm text-muted-foreground">
+                                Apagado, la community manager arma y envía sus campañas sola. Prendido, las deja
+                                listas y un administrador de la escuela las aprueba antes de que salgan.
+                            </p>
+                        </div>
+                        <Switch
+                            id="wa-campanas-cm-aprobacion"
+                            className="shrink-0"
+                            checked={ajustes?.campanas_cm_requiere_aprobacion === true}
+                            disabled={guardando}
+                            onCheckedChange={(v) => onGuardar({ campanas_cm_requiere_aprobacion: v })}
                         />
                     </div>
                 </CardContent>

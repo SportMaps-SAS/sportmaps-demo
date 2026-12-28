@@ -231,7 +231,7 @@ describe('caso 1: «Hola», «Ok», «.» y «ese día tenemos torneo» a mitad 
 describe('caso 2: Nicolás pagó la clínica; tras «No encontré» escribió «Como así disculpa»', () => {
     const recientes = [
         ent(1, 'Como asi disculpa'),
-        sal(2, 'Gracias 🙏 No encontré a ese deportista, así que le paso tu comprobante a la escuela para que lo aplique.',
+        sal(2, 'Gracias 🙏 No encontré a ese deportista, así que le paso tu comprobante a la escuela para que lo registre.',
             { payload: { step: 'deportista_a_la_escuela' } }),
         ent(3, 'Nicolás Cubides Ávila\n18 de Diciembre del 2006\nOpuesto'),
         ent(4, '', { type: 'image' }),
@@ -588,6 +588,15 @@ describe('Nicolás (308de503, •••7726): botones viejos del club en plena v
             .toBe('Claro 🙌 Lo del club va aparte de la Clínica de armadores y atacantes: para empezar se agenda una *clase de prueba*, que cuesta *$15.000*.');
         expect(textoClubAparteDeLaVenta(CLINICA, { nombre: 'clase de cortesía', precio: null, gratis: true })).toContain('que es gratis');
     });
+
+    it('(2026-11-25) sin clase de prueba hoy (`disponible: false`): no la nombra ni da su valor', () => {
+        const t = textoClubAparteDeLaVenta(CLINICA, { nombre: 'clase de prueba', precio: '$15.000', gratis: false, disponible: false });
+        expect(t).toBe('Claro 🙌 Lo del club va aparte de la Clínica de armadores y atacantes: la escuela te cuenta por aquí cómo entrar.');
+        expect(t).not.toMatch(/clase de prueba|\$15\.000|agenda/);
+        // `disponible: true` o sin el dato: como siempre.
+        expect(textoClubAparteDeLaVenta(CLINICA, { nombre: 'clase de prueba', precio: '$15.000', gratis: false, disponible: true }))
+            .toContain('se agenda una *clase de prueba*');
+    });
 });
 
 describe('los datos de quien asiste en una venta («Nicolás Cubides Ávila / 18 de Diciembre del 2006 / Opuesto»)', () => {
@@ -643,6 +652,45 @@ describe('los datos de quien asiste en una venta («Nicolás Cubides Ávila / 18
         const previo = sal(5, 'Anoté…', { payload: { step: PASO_VENTA.ASISTENTE, asistente: 'Nicolás Cubides Ávila' } });
         const { ctx, reg } = ctxDe({ recientes: [previo] });
         expect(await atenderVentaDeServicio(ctx, VENTA, DATOS)).toBe('venta_silencio');
+        expect(reg.enviados).toHaveLength(0);
+    });
+});
+
+describe('caso 7 (Monster 18-nov, vacacional): «¿mañana o el viernes puedo consignar?» y «ya estoy al día»', () => {
+    const bloqueDePago = [
+        sal(5, 'Para separar tu cupo: paga *$150.000* por Nequi o Daviplata al 3194505150…',
+            { payload: { step: PASO_VENTA.PAGO, [MARCA_VENTA]: CLINICA.id } }),
+    ];
+
+    it('«Mañana o el viernes puedo consignar???» → responde el plazo, no repite «ya te envié los datos»', async () => {
+        const { ctx, reg } = ctxDe({ recientes: bloqueDePago });
+        expect(await atenderVentaDeServicio(ctx, VENTA, 'Mañana o el viernes puedo consignar???')).toBe('venta_respuesta');
+        expect(reg.enviados).toHaveLength(1);
+        expect(reg.enviados[0].contexto.corta_de_pago).toBe('plazo');
+        expect(reg.enviados[0].texto).not.toMatch(/ya te envi/i);
+    });
+
+    it('«¿Puedo pagar el viernes?» también es una pregunta de plazo', async () => {
+        const { ctx, reg } = ctxDe({ recientes: bloqueDePago });
+        await atenderVentaDeServicio(ctx, VENTA, '¿Puedo pagar el viernes?');
+        expect(reg.enviados[0]?.contexto.corta_de_pago).toBe('plazo');
+    });
+
+    it('«Ya me sale en la aplicación que estoy al día» → un acuse corto, una sola vez en 2 minutos', async () => {
+        const texto = 'Ya me sale en la aplicación que estoy al día';
+        const { ctx, reg } = ctxDe({ recientes: bloqueDePago });
+        expect(await atenderVentaDeServicio(ctx, VENTA, texto)).toBe('venta_respuesta');
+        expect(reg.enviados[0].contexto.corta_de_pago).toBe('al_dia');
+        expect(reg.enviados[0].texto).toMatch(/Gracias por avisarme/);
+
+        const repetido = ctxDe({ recientes: [...bloqueDePago, sal(1, 'x', { payload: { corta_de_pago: 'al_dia' } })] });
+        expect(await atenderVentaDeServicio(repetido.ctx, VENTA, texto)).toBe('venta_silencio');
+        expect(repetido.reg.enviados).toHaveLength(0);
+    });
+
+    it('si la cola está contestando un comprobante, el acuse de «al día» calla', async () => {
+        const { ctx, reg } = ctxDe({ recientes: bloqueDePago, enCola: true });
+        expect(await atenderVentaDeServicio(ctx, VENTA, 'Ya me sale en la aplicación que estoy al día')).toBe('venta_silencio');
         expect(reg.enviados).toHaveLength(0);
     });
 });

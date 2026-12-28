@@ -81,6 +81,7 @@ import { CopyButton, CufeLine } from '@/components/accounting/InvoiceIdentifiers
 import { VoidInvoiceDialog } from '@/components/accounting/VoidInvoiceDialog';
 import { EmitPaymentInvoiceButton } from '@/components/accounting/EmitPaymentInvoiceButton';
 import { reasonLabel } from '@/components/accounting/invoiceReasons';
+import { DatosFacturaFamiliasCard } from '@/components/accounting/DatosFacturaFamiliasCard';
 import {
     FileText, Loader2, Plus, AlertCircle, RefreshCw, ExternalLink, CheckCircle2, Settings2,
     Clock, Hourglass, XCircle, Ban, Send, ShieldAlert, MapPin, FileMinus2, CornerUpLeft,
@@ -224,6 +225,26 @@ function backfillErrorLabel(err: any): string {
     if (code === 'forbidden') return 'Tu cuenta no puede emitir facturas de esta entidad.';
     if (code === 'invalid_owner_type') return 'Tipo de entidad no válido para facturar.';
     return err?.message ?? 'Error desconocido';
+}
+
+/** Error de validación local del formulario del facturador (su mensaje ya está en español). */
+class ErrorDeFormulario extends Error {}
+
+/** Un id de rango del PAC: entero > 0 (vacío no es válido aquí; el opcional se chequea aparte). */
+function esIdDeRango(v: string): boolean {
+    const t = v.trim();
+    return /^\d+$/.test(t) && Number.isInteger(Number(t)) && Number(t) > 0;
+}
+
+/** Errores de guardar el facturador, en español y sin el texto crudo del BFF. */
+function mensajeErrorGuardarFacturador(err: any): string {
+    if (err instanceof ErrorDeFormulario) return err.message;
+    const status = err?.status;
+    if (status === 400 || status === 422) return 'El servidor rechazó los datos del facturador. Revisa las credenciales y los rangos.';
+    if (status === 401 || status === 403) return 'Tu cuenta no puede configurar el facturador de esta entidad.';
+    if (status === 404) return 'No encontramos esta entidad o el facturador no está disponible en este ambiente.';
+    if (typeof status === 'number' && status >= 500) return 'Tuvimos un problema de nuestro lado al guardar. Intenta de nuevo en unos minutos.';
+    return 'No pudimos guardar. Revisa tu conexión e intenta de nuevo.';
 }
 
 export function InvoicingTab({ ownerType, ownerId }: { ownerType: OwnerType; ownerId: string }) {
@@ -658,6 +679,11 @@ export function InvoicingTab({ ownerType, ownerId }: { ownerType: OwnerType; own
                     )}
                 </CardContent>
             </Card>
+
+            {/* Precarga de datos de factura de las familias (solo escuela):
+                importar su planilla y ver quién confirmó. Spec
+                factura-electronica-precarga-y-confirmacion. */}
+            {esEscuela && <DatosFacturaFamiliasCard schoolId={ownerId} />}
 
             {/* Facturas emitidas + datos fiscales faltantes.
                 El segundo solo existe para 'school'; para vendor/organizer no
@@ -1503,11 +1529,16 @@ function BackfillResultado({ r }: { r: BackfillInvoicesResult }) {
 
 /**
  * La config existente sin las claves que el formulario maneja. Las que el
- * formulario deja vacías (rango de notas crédito, municipio) tienen que poder
- * BORRARSE, así que no se arrastran: se vuelven a poner solo si tienen valor.
+ * formulario deja vacías (rango de notas crédito, municipio, facturar desde)
+ * tienen que poder BORRARSE, así que no se arrastran: se vuelven a poner solo
+ * si tienen valor. `consumidor_final` también lo maneja el formulario (switch)
+ * y se manda siempre explícito.
  */
 function configSinCamposDelFormulario(config: Record<string, any> | null | undefined): Record<string, any> {
-    const { numbering_range_id: _r, default_municipality_id: _m, tax_excluded: _t, ...resto } = config ?? {};
+    const {
+        numbering_range_id: _r, default_municipality_id: _m, tax_excluded: _t,
+        facturar_desde: _d, consumidor_final: _c, ...resto
+    } = config ?? {};
     delete (resto as Record<string, any>)[CREDIT_NOTE_RANGE_KEY];
     return resto;
 }
@@ -1558,6 +1589,16 @@ function ProviderConfigDialog({
         existing?.config?.default_municipality_id != null ? String(existing.config.default_municipality_id) : '',
     );
     const [taxExcluded, setTaxExcluded] = useState(existing?.config?.tax_excluded !== false);
+    // Rezago opt-in: el cron emite lo cobrado desde esta fecha (una vez por
+    // hora). Vacío = solo los últimos días, como siempre.
+    const [facturarDesde, setFacturarDesde] = useState(
+        /^\d{4}-\d{2}-\d{2}$/.test(String(existing?.config?.facturar_desde ?? ''))
+            ? String(existing!.config.facturar_desde)
+            : '',
+    );
+    // Al vencer el plazo de confirmación, quien no dio datos sale a
+    // consumidor final (si no, su pago espera).
+    const [consumidorFinal, setConsumidorFinal] = useState(existing?.config?.consumidor_final === true);
 
     // El código DANE puede empezar en cero (05001 = Medellín, 08001 =
     // Barranquilla). No es una validación dura porque Factus v1 usa ids
@@ -1568,9 +1609,18 @@ function ProviderConfigDialog({
     const mutation = useMutation({
         mutationFn: async () => {
             if (!clientId || !clientSecret || !username || !password) {
-                throw new Error('Ingresa las 4 credenciales del facturador.');
+                throw new ErrorDeFormulario('Ingresa las 4 credenciales del facturador.');
             }
-            if (!numberingRangeId) throw new Error('Ingresa el rango de numeración.');
+            if (!numberingRangeId) throw new ErrorDeFormulario('Ingresa el rango de numeración.');
+            if (!esIdDeRango(numberingRangeId)) {
+                throw new ErrorDeFormulario('El rango de numeración debe ser un número entero mayor que 0.');
+            }
+            if (creditNoteRange.trim() && !esIdDeRango(creditNoteRange)) {
+                throw new ErrorDeFormulario('El rango de notas crédito debe ser un número entero mayor que 0 (o déjalo vacío).');
+            }
+            if (facturarDesde && !/^\d{4}-\d{2}-\d{2}$/.test(facturarDesde)) {
+                throw new ErrorDeFormulario('Revisa la fecha de «Facturar cobros desde».');
+            }
             await onSave({
                 provider,
                 credentials: {
@@ -1584,7 +1634,7 @@ function ProviderConfigDialog({
                     // formulario solo edita algunas claves, y mandar un objeto
                     // nuevo borraba las demás (customer_municipality_policy,
                     // customer_email_policy, payment_method_codes,
-                    // products_tax_*, consumidor_final, …) que fija el equipo.
+                    // products_tax_*, …) que fija el equipo.
                     ...configSinCamposDelFormulario(existing?.config),
                     numbering_range_id: Number(numberingRangeId),
                     // Se omite la clave si el campo está vacío en vez de mandar
@@ -1600,13 +1650,15 @@ function ProviderConfigDialog({
                     // las facturas del mes a la ciudad equivocada.
                     ...(municipalityId.trim() ? { default_municipality_id: municipalityId.trim() } : {}),
                     tax_excluded: taxExcluded,
+                    ...(facturarDesde ? { facturar_desde: facturarDesde } : {}),
+                    consumidor_final: consumidorFinal,
                 },
                 sandbox,
                 isDefault: true,
                 enabled,
             });
         },
-        onError: (err: any) => toast({ title: 'No se pudo guardar', description: err.message, variant: 'destructive' }),
+        onError: (err: any) => toast({ title: 'No se pudo guardar', description: mensajeErrorGuardarFacturador(err), variant: 'destructive' }),
     });
 
     return (
@@ -1663,12 +1715,14 @@ function ProviderConfigDialog({
                     <div className="grid grid-cols-2 gap-4">
                         <div className="grid gap-2">
                             <Label>Rango de numeración (facturas)</Label>
-                            <Input type="number" value={numberingRangeId} onChange={(e) => setNumberingRangeId(e.target.value)} placeholder="Ej. 8" />
+                            <Input type="number" min={1} step={1} value={numberingRangeId} onChange={(e) => setNumberingRangeId(e.target.value)} placeholder="Ej. 8" />
                         </div>
                         <div className="grid gap-2">
                             <Label>Rango de notas crédito</Label>
                             <Input
                                 type="number"
+                                min={1}
+                                step={1}
                                 value={creditNoteRange}
                                 onChange={(e) => setCreditNoteRange(e.target.value)}
                                 placeholder="Ej. 5225"
@@ -1725,6 +1779,33 @@ function ProviderConfigDialog({
                             <p className="text-xs text-muted-foreground">Típico en servicios deportivos/educativos.</p>
                         </div>
                         <Switch checked={taxExcluded} onCheckedChange={setTaxExcluded} />
+                    </div>
+
+                    <div className="grid gap-2">
+                        <Label htmlFor="einv-facturar-desde">Facturar cobros desde <span className="font-normal text-muted-foreground">(opcional)</span></Label>
+                        <Input
+                            id="einv-facturar-desde"
+                            type="date"
+                            className="sm:max-w-[12rem]"
+                            value={facturarDesde}
+                            onChange={(e) => setFacturarDesde(e.target.value)}
+                        />
+                        <p className="text-[10px] text-muted-foreground">
+                            Con fecha, la facturación automática también emite (una vez por hora) los cobros pagados
+                            desde ese día que aún no tengan factura. Vacío: solo los de los últimos días.
+                        </p>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2">
+                        <div>
+                            <Label htmlFor="einv-consumidor-final" className="text-sm">
+                                Si el pagador no da sus datos al vencer el plazo, facturar a consumidor final
+                            </Label>
+                            <p className="text-xs text-muted-foreground">
+                                Apagado: su pago espera hasta que la familia entregue sus datos.
+                            </p>
+                        </div>
+                        <Switch id="einv-consumidor-final" checked={consumidorFinal} onCheckedChange={setConsumidorFinal} />
                     </div>
                 </div>
 

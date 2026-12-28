@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useSchoolContext } from '@/hooks/useSchoolContext';
 import { formatCurrency } from '@/lib/utils';
-import { downloadCsv, pnlCsvRows, STORE_SALES_LABEL } from '@/lib/accounting/csv';
+import { downloadCsv, pnlCsvRows, STORE_SALES_LABEL, INCOME_CATEGORY_LABEL } from '@/lib/accounting/csv';
+import { todayColombia } from '@/lib/dateUtils';
+import { useYearInput } from '@/lib/accounting/year';
 import { fetchStoreIncome } from '@/lib/accounting/income';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -30,7 +32,8 @@ interface PnlRow {
 
 export default function AccountingReportsPage() {
     const { schoolId, activeBranchId } = useSchoolContext();
-    const [year, setYear] = useState(new Date().getFullYear());
+    const { year, text: yearText, setText: setYearText, onBlur: onYearBlur, invalid: yearInvalid } =
+        useYearInput(Number(todayColombia().slice(0, 4)));
 
     // Contabilidad v2 F0 (plan §4 F5): el EdR se agrega en el servidor
     // (finance_pnl_monthly) en vez de bajar el libro crudo del año, que PostgREST
@@ -92,6 +95,7 @@ export default function AccountingReportsPage() {
     const report = useMemo(() => {
         let income = 0, expense = 0, undatedAmount = 0, undatedN = 0;
         const byCat: Record<string, number> = {};
+        const byConcept: Record<string, number> = {};
         const monthly = MONTHS.map((m) => ({ month: m, ingresos: 0, egresos: 0, cobros: 0, tienda: 0 }));
         for (const r of rows) {
             const amt = Number(r.total);
@@ -102,6 +106,8 @@ export default function AccountingReportsPage() {
             if (r.direction === 'income') {
                 income += amt;
                 if (mi !== null) { monthly[mi].ingresos += amt; monthly[mi].cobros += amt; }
+                const ck = r.concept_key ? (INCOME_CATEGORY_LABEL[r.concept_key] ?? r.concept_key) : 'Otros cobros';
+                byConcept[ck] = (byConcept[ck] || 0) + amt;
             } else {
                 expense += amt;
                 const key = r.category_id ? (catMap[r.category_id] || 'Otra') : 'Sin categoría';
@@ -123,9 +129,10 @@ export default function AccountingReportsPage() {
             }
             income += storeTotal;
         }
+        const conceptRows = Object.entries(byConcept).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
         const catRows = Object.entries(byCat).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
         return {
-            income, expense, net: income - expense, catRows, monthly, undatedAmount, undatedN,
+            income, expense, net: income - expense, catRows, conceptRows, monthly, undatedAmount, undatedN,
             store: storeBuckets ? { cobros: cobrosTotal, tienda: storeTotal } : null,
         };
     }, [rows, catMap, storeBuckets, year]);
@@ -155,7 +162,7 @@ export default function AccountingReportsPage() {
                     <AlertCircle className="h-4 w-4" />
                     <AlertTitle>No se pudo cargar</AlertTitle>
                     <AlertDescription className="mt-1 flex flex-col items-start gap-3">
-                        <span>Error de conexión al cargar el libro de caja.</span>
+                        <span>Error de conexión al cargar el estado de resultados.</span>
                         <Button size="sm" variant="outline" onClick={() => { ledgerQuery.refetch(); storeQuery.refetch(); }}><RefreshCw className="mr-2 h-4 w-4" /> Reintentar</Button>
                     </AlertDescription>
                 </Alert>
@@ -170,12 +177,13 @@ export default function AccountingReportsPage() {
                     <h1 className="text-3xl font-bold tracking-tight flex items-center gap-2">
                         <FileBarChart className="h-7 w-7 text-primary" /> Estado de resultados
                     </h1>
-                    <p className="text-muted-foreground">Ingresos, egresos y flujo de caja del año.</p>
+                    <p className="text-muted-foreground">Ingresos, egresos y flujo de caja del año (base caja: cada ingreso cuenta en el mes en que se cobró y cada gasto en el mes en que se pagó).</p>
                 </div>
                 <div className="flex items-end gap-2">
                     <div className="grid gap-1.5">
                         <Label className="text-xs">Año</Label>
-                        <Input type="number" className="w-28" value={year} onChange={(e) => setYear(Number(e.target.value))} />
+                        <Input type="number" min={2000} max={2100} className="w-28" value={yearText} aria-invalid={yearInvalid}
+                            onChange={(e) => setYearText(e.target.value)} onBlur={onYearBlur} />
                     </div>
                     <Button variant="outline" onClick={exportCSV} disabled={rows.length === 0 && !report.store?.tienda}>
                         <Download className="mr-2 h-4 w-4" /> Exportar CSV
@@ -191,10 +199,10 @@ export default function AccountingReportsPage() {
                         <TrendingUp className="h-4 w-4 text-emerald-500" />
                     </CardHeader>
                     <CardContent>
-                        <div className="text-2xl font-bold text-emerald-600" data-testid="pnl-income-total">{formatCurrency(report.income)}</div>
+                        <div className="text-2xl font-bold text-emerald-600" data-testid="pnl-income-total">{ledgerQuery.isLoading ? '—' : formatCurrency(report.income)}</div>
                         {report.store && (
                             <p className="text-xs text-muted-foreground mt-1" data-testid="pnl-income-breakdown">
-                                Mensualidades {formatCurrency(report.store.cobros)} · Tienda {formatCurrency(report.store.tienda)}
+                                Cobros de la escuela {formatCurrency(report.store.cobros)} · Tienda {formatCurrency(report.store.tienda)}
                             </p>
                         )}
                     </CardContent>
@@ -204,14 +212,14 @@ export default function AccountingReportsPage() {
                         <CardTitle className="text-sm font-medium">Egresos {year}</CardTitle>
                         <TrendingDown className="h-4 w-4 text-red-500" />
                     </CardHeader>
-                    <CardContent><div className="text-2xl font-bold text-red-600">{formatCurrency(report.expense)}</div></CardContent>
+                    <CardContent><div className="text-2xl font-bold text-red-600">{ledgerQuery.isLoading ? '—' : formatCurrency(report.expense)}</div></CardContent>
                 </Card>
                 <Card>
                     <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                         <CardTitle className="text-sm font-medium">Resultado neto</CardTitle>
                         <Scale className="h-4 w-4 text-primary" />
                     </CardHeader>
-                    <CardContent><div className={`text-2xl font-bold ${report.net >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{formatCurrency(report.net)}</div></CardContent>
+                    <CardContent><div className={`text-2xl font-bold ${report.net >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{ledgerQuery.isLoading ? '—' : formatCurrency(report.net)}</div></CardContent>
                 </Card>
             </div>
 
@@ -245,7 +253,7 @@ export default function AccountingReportsPage() {
                                     <Legend />
                                     {report.store ? (
                                         <>
-                                            <Bar dataKey="cobros" name="Mensualidades y cobros" stackId="ing" fill="#22c55e" />
+                                            <Bar dataKey="cobros" name="Cobros de la escuela" stackId="ing" fill="#22c55e" />
                                             <Bar dataKey="tienda" name={STORE_SALES_LABEL} stackId="ing" fill="#0ea5e9" />
                                         </>
                                     ) : (
@@ -257,12 +265,12 @@ export default function AccountingReportsPage() {
                         </CardContent>
                     </Card>
 
-                    {report.store && (
+                    {(
                         <Card data-testid="pnl-monthly-table">
                             <CardHeader>
                                 <CardTitle>Estado de resultados por mes</CardTitle>
                                 <CardDescription>
-                                    Ingresos por origen: mensualidades y cobros de la escuela, y ventas de la tienda (neto de reembolsos).
+                                    Ingresos por origen: cobros de la escuela y, si hay tienda, ventas de la tienda (neto de reembolsos). Base caja.
                                 </CardDescription>
                             </CardHeader>
                             <CardContent className="p-0 overflow-x-auto">
@@ -276,11 +284,13 @@ export default function AccountingReportsPage() {
                                     </TableHeader>
                                     <TableBody>
                                         {([
-                                            ['Mensualidades y cobros', 'cobros', report.store.cobros],
-                                            [STORE_SALES_LABEL, 'tienda', report.store.tienda],
+                                            ...(report.store ? [
+                                                ['Cobros de la escuela', 'cobros', report.store.cobros],
+                                                [STORE_SALES_LABEL, 'tienda', report.store.tienda],
+                                            ] as const : []),
                                             ['Total ingresos', 'ingresos', report.income],
                                             ['Egresos', 'egresos', report.expense],
-                                        ] as const).map(([label, key, total]) => (
+                                        ] as ReadonlyArray<readonly [string, 'cobros' | 'tienda' | 'ingresos' | 'egresos', number]>).map(([label, key, total]) => (
                                             <TableRow key={key} data-testid={`pnl-row-${key}`}>
                                                 <TableCell className={`whitespace-nowrap ${key === 'ingresos' ? 'font-semibold' : 'font-medium'}`}>{label}</TableCell>
                                                 {report.monthly.map((m) => (
@@ -301,6 +311,35 @@ export default function AccountingReportsPage() {
                             </CardContent>
                         </Card>
                     )}
+
+                    <Card>
+                        <CardHeader>
+                            <CardTitle>Ingresos por concepto</CardTitle>
+                            <CardDescription>Cobros de la escuela por tipo de concepto (sin tienda).</CardDescription>
+                        </CardHeader>
+                        <CardContent className="p-0">
+                            {report.conceptRows.length === 0 ? (
+                                <div className="py-10 text-center text-sm text-muted-foreground">Sin cobros en {year}.</div>
+                            ) : (
+                                <Table>
+                                    <TableHeader>
+                                        <TableRow>
+                                            <TableHead>Concepto</TableHead>
+                                            <TableHead className="text-right">Monto</TableHead>
+                                        </TableRow>
+                                    </TableHeader>
+                                    <TableBody>
+                                        {report.conceptRows.map((c) => (
+                                            <TableRow key={c.name}>
+                                                <TableCell className="font-medium">{c.name}</TableCell>
+                                                <TableCell className="text-right">{formatCurrency(c.value)}</TableCell>
+                                            </TableRow>
+                                        ))}
+                                    </TableBody>
+                                </Table>
+                            )}
+                        </CardContent>
+                    </Card>
 
                     <Card>
                         <CardHeader><CardTitle>Egresos por categoría</CardTitle></CardHeader>

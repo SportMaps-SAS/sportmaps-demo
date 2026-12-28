@@ -3,6 +3,7 @@ import {
     contarPorTipo,
     etiquetaDeFiltro,
     nombreDeQuienAsiste,
+    nombreDesdeConceptoDeCuenta,
     textoDeTipo,
     tipoDeCobro,
 } from './tipoDeCobro';
@@ -120,6 +121,18 @@ describe('tipoDeCobro', () => {
             { payment_category: null, concept: 'Mensualidad 11/2026 - X' },
             { payment_category: 'clase_extra', concept: 'Clase de técnica' },
         ])).toEqual({ clinica: 1, mensualidad: 2, clase_extra: 1 });
+    });
+});
+
+describe('nombreDesdeConceptoDeCuenta', () => {
+    it('toma el último tramo (caso Monster: perfil sin nombre)', () => {
+        expect(nombreDesdeConceptoDeCuenta('Torneo copa navidad - u17 femenino profundizacion — Yenny Carolina Quintero')).toBe('Yenny Carolina Quintero');
+        expect(nombreDesdeConceptoDeCuenta('Mensualidad Octubre 2026 — U17 FEMENINO PROFUNDIZACION — Yenny Carolina Quintero', 'U17 FEMENINO PROFUNDIZACION')).toBe('Yenny Carolina Quintero');
+    });
+    it('si el último tramo es el equipo o no hay « — », null', () => {
+        expect(nombreDesdeConceptoDeCuenta('Mensualidad Noviembre 2026 — U13 MIXTO', 'U13 mixto')).toBeNull();
+        expect(nombreDesdeConceptoDeCuenta('Mensualidad 11/2026')).toBeNull();
+        expect(nombreDesdeConceptoDeCuenta('Torneo — ')).toBeNull();
     });
 });
 

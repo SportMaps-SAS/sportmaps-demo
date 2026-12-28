@@ -170,9 +170,12 @@ export function armarMensaje(c: ContextoMensaje): MensajeDeSaldo {
     }
     if (c.aviso.tipo === 'clases') {
         // El título cuenta las clases que de verdad caben (pudo bajar más de un bloque de golpe).
-        const titulo = clases >= 1
-            ? `A ${c.atleta} ${clases === 1 ? 'le queda 1 clase' : `le quedan ${clases} clases`} este mes`
-            : `A ${c.atleta} le quedan ${quedan} este mes`;
+        // Con 1 clase el título dice «última» (pedido de Dreamers 2026-12-04).
+        const titulo = clases === 1
+            ? `Esta es la última clase de ${c.atleta} este mes`
+            : clases >= 2
+                ? `A ${c.atleta} le quedan ${clases} clases este mes`
+                : `A ${c.atleta} le quedan ${quedan} este mes`;
         return { titulo, cuerpo, severidad: 'aviso' };
     }
     if (c.aviso.valor >= 50) {

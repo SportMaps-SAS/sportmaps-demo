@@ -84,13 +84,21 @@ export async function cargarRecargos(schoolId: string, cobros: PagoPendiente[]):
  */
 export function montoEsperado(pago: PagoPendiente, monto: number | null, recargos: Map<string, number[]>): number {
     if (monto !== null && (recargos.get(pago.id) ?? []).includes(monto)) return monto;
+    // Pronto pago congelado en el cobro: lo que debe decir el comprobante es amount − descuento (si no, sale MONTO_DIFIERE).
+    if (monto !== null && Number(pago.descuento ?? 0) > 0 && Math.abs(Number(pago.amount) - Number(pago.descuento) - monto) <= 1) return monto;
     return Number(pago.amount);
 }
 
-/** Lo que se le dice a la familia cuando pagó de más. Pura. */
+/**
+ * Lo que se le dice a la familia cuando el comprobante es por más que el cobro. Pura.
+ *
+ * (H7, 2026-11-27) Ya NO promete saldo a favor ni descuentos: la base puede no
+ * registrarlo (glosa, aprobación desde otro estado, lectura dudosa) y la
+ * diferencia puede ser de otra persona o de otro concepto. Solo «recibido» y que
+ * la escuela revisa la diferencia.
+ */
 export function textoExcedente(excedente: number): string {
-    return `Pagaste ${cop(excedente)} de más: cuando la escuela apruebe el pago quedan como *saldo a favor* ` +
-        'y se descuentan de tu próximo cobro.';
+    return `Tu comprobante es por *${cop(excedente)}* más que ese cobro: la escuela revisa la diferencia y te confirma por aquí.`;
 }
 
 // ─── Referencias del comprobante ─────────────────────────────────────────────

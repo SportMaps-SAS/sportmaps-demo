@@ -1,7 +1,7 @@
 /**
  * Resumen diario de «Pagos por validar» (2026-11-08): 07:30 a owner y admins de
  * cada escuela con comprobantes en `awaiting_approval`, recordatorio a las 17:00
- * si alguno lleva > 48 h, idempotente por escuela + día + tramo, sin N+1, sin
+ * si alguno lleva > 24 h, idempotente por escuela + día + tramo, sin N+1, sin
  * escuelas demo, y sin invitar a «Aprobar todos los verdes» a ciegas cuando la
  * escuela tiene la aprobación automática encendida.
  */
@@ -29,7 +29,7 @@ vi.mock('../services/avisos-correo.service', async (orig) => {
 import {
     runPagosPorValidar, armarResumen, exclusionVerde, lineaVerdes, textosDelAviso, debeAvisar, escuelaElegible,
     pagosPorValidarActivo, tramoPorHora, saldo, claveAviso, ETIQUETA_TIPO, ORDEN_TIPOS, tipoDeCobro, URL_PANEL,
-    type PagoPorValidar,
+    LOTE_VERDES_PAUSADO, MOTIVO_LECTURA_NO_SERVIDOR, MOTIVO_MONTO_NAVEGADOR, type PagoPorValidar,
 } from './pagos-por-validar.job';
 
 const MONSTER = 'eb3ebc77-4ea4-4992-96c8-3c8ec574578c';
@@ -45,7 +45,8 @@ function pagoBase(o: Partial<PagoPorValidar> & Record<string, any>): Record<stri
         status: 'awaiting_approval', amount: 145000, amount_paid: 0, early_payment_discount_applied: null,
         concept: 'Mensualidad noviembre 2026', payment_category: 'mensualidad', receipt_verdict: 'verde',
         ocr_amount: 145000, requires_review: false, child_id: null, period_year: null, period_month: null,
-        receipt_verdict_at: null, created_at: hace(100 * HORA), ...o,
+        receipt_verdict_at: null, created_at: hace(100 * HORA),
+        receipt_image_sha256_source: 'server_verified', amount_source: 'servidor', ...o,
     };
 }
 
@@ -92,6 +93,8 @@ function escenario(): BaseFalsa {
 
 let base: BaseFalsa;
 beforeEach(() => {
+    // Las reglas del lote se prueban con el lote ACTIVO; la pausa por defecto, abajo.
+    process.env.LOTE_VERDES_ACTIVO = 'true';
     base = escenario();
     h.db = supabaseFalso(base);
     h.envios = [];
@@ -111,7 +114,7 @@ describe('resumen de las 07:30', () => {
         expect(monster.resumen.monto).toBe(137750 + 145000 + 80000);
         expect(monster.resumen.verdes).toBe(2);
         expect(monster.resumen.verdesUnClic).toBe(2);
-        expect(monster.resumen.masDe48h).toBe(2);
+        expect(monster.resumen.masDe24h).toBe(2);
         expect(monster.textos.asunto).toBe('Monster´s Volley Club: 3 pagos por validar ($362.750)');
 
         const notifs = base.tablas.notifications;
@@ -175,23 +178,52 @@ describe('resumen de las 07:30', () => {
 });
 
 describe('recordatorio de las 17:00', () => {
-    it('solo a las escuelas con algo de más de 48 h, con su propia clave', async () => {
+    it('solo a las escuelas con algo de más de 24 h, con su propia clave', async () => {
         const tarde = Date.parse('2026-11-09T22:00:00Z');
         const r = await runPagosPorValidar({ tramo: 'tarde', ahora: tarde });
         expect(r.plan.map((p) => p.schoolId)).toEqual([MONSTER]);
         expect(r.omitidas.nadaQueAvisar).toBe(1);
         const p = r.plan[0];
         expect(p.clave).toBe(claveAviso(MONSTER, '2026-11-09', 'tarde'));
-        expect(p.textos.titulo).toBe('2 pagos llevan más de 48 h sin validar');
+        expect(p.textos.titulo).toBe('2 pagos llevan más de 24 h sin validar');
         expect(p.textos.mensaje).not.toContain('Aprobar todos los verdes');
+    });
+
+    it('el umbral es de 24 h: un pago de 30 h cuenta como viejo y uno de 20 h no', () => {
+        const mk = (id: string, h: number) => ({
+            id, school_id: 's', amount: 100000, amount_paid: 0, early_payment_discount_applied: 0, concept: 'Mensualidad',
+            payment_category: null, receipt_verdict: 'amarillo', receipt_url: `r/${id}`, ocr_amount: 100000, requires_review: false,
+            child_id: null, period_year: null, period_month: null, enviado_en: hace(h * HORA),
+        } as PagoPorValidar);
+        expect(armarResumen('s', [mk('a', 30), mk('b', 20)], AHORA).masDe24h).toBe(1);
+        expect(armarResumen('s', [mk('b', 20)], AHORA).masDe24h).toBe(0);
+    });
+
+    it('una escuela con el resumen de cuentas (Monster) no recibe el aviso de la mañana, pero SÍ el recordatorio de las 17:00', async () => {
+        const antes = process.env.RESUMEN_CUENTAS_ESCUELAS;
+        process.env.RESUMEN_CUENTAS_ESCUELAS = MONSTER;
+        try {
+            const manana = await runPagosPorValidar({ tramo: 'manana', ahora: AHORA, aplicar: false });
+            expect(manana.plan.map((x) => x.schoolId)).not.toContain(MONSTER);
+            const tarde = await runPagosPorValidar({ tramo: 'tarde', ahora: Date.parse('2026-11-09T22:00:00Z'), aplicar: false });
+            expect(tarde.plan.map((x) => x.schoolId)).toContain(MONSTER);
+        } finally {
+            if (antes === undefined) delete process.env.RESUMEN_CUENTAS_ESCUELAS; else process.env.RESUMEN_CUENTAS_ESCUELAS = antes;
+        }
     });
 });
 
 describe('reglas puras', () => {
+    it('sin LOTE_VERDES_ACTIVO el lote queda pausado (Paso 0, seguridad del veredicto)', () => {
+        delete process.env.LOTE_VERDES_ACTIVO;
+        expect(exclusionVerde({ receipt_verdict: 'verde' } as any, { compartidos: new Set(), periodosPagados: new Set() } as any)).toBe(LOTE_VERDES_PAUSADO);
+        process.env.LOTE_VERDES_ACTIVO = 'true';
+    });
     const p = (o: Partial<PagoPorValidar>): PagoPorValidar => ({
         id: 'x', school_id: 's', amount: 145000, amount_paid: 0, early_payment_discount_applied: 0, concept: 'Mensualidad',
         payment_category: null, receipt_verdict: 'verde', receipt_url: 'r/x', ocr_amount: 145000, requires_review: false,
-        child_id: null, period_year: null, period_month: null, enviado_en: hace(HORA), ...o,
+        child_id: null, period_year: null, period_month: null, enviado_en: hace(HORA),
+        receipt_image_sha256_source: 'server_verified', amount_source: 'servidor', ...o,
     });
     const ctx = { compartidos: new Set<string>(), periodosPagados: new Set<string>() };
 
@@ -200,6 +232,30 @@ describe('reglas puras', () => {
         expect(saldo(pronto)).toBe(137750);
         expect(exclusionVerde(pronto, ctx)).toBeNull();
         expect(exclusionVerde(p({ ocr_amount: 137750 }), ctx)).toBe('el monto leído no coincide');
+    });
+
+    it('Paso 4: solo entra el verde que selló el servidor y con monto del servidor (D8)', () => {
+        expect(exclusionVerde(p({}), ctx)).toBeNull();
+        expect(exclusionVerde(p({ receipt_image_sha256_source: 'client_original' }), ctx)).toBe(MOTIVO_LECTURA_NO_SERVIDOR);
+        expect(exclusionVerde(p({ receipt_image_sha256_source: null }), ctx)).toBe(MOTIVO_LECTURA_NO_SERVIDOR);
+        expect(exclusionVerde(p({ receipt_image_sha256_source: undefined }), ctx)).toBe(MOTIVO_LECTURA_NO_SERVIDOR);
+        expect(exclusionVerde(p({ amount_source: 'cliente' }), ctx)).toBe(MOTIVO_MONTO_NAVEGADOR);
+        expect(exclusionVerde(p({ amount_source: null }), ctx)).toBeNull();
+        expect(MOTIVO_LECTURA_NO_SERVIDOR).toBe('la lectura no la hizo el servidor');
+        expect(MOTIVO_MONTO_NAVEGADOR).toBe('el monto lo eligió el navegador');
+        // El resumen cuenta el verde forjado como verde, pero no de un clic.
+        const r = armarResumen('s', [p({ id: 'a' }), p({ id: 'b', receipt_url: 'r/b', receipt_image_sha256_source: 'client_original' })], AHORA);
+        expect(r.verdes).toBe(2);
+        expect(r.verdesUnClic).toBe(1);
+        expect(r.verdesExcluidos).toEqual({ [MOTIVO_LECTURA_NO_SERVIDOR]: 1 });
+    });
+
+    it('leerPendientes trae la fuente de la huella y del monto (sin ellas nada entraría al lote)', async () => {
+        base.tablas.payments.push(pagoBase({ id: 'p8', school_id: OTRA, receipt_url: 'r/p8.jpg', receipt_submitted_at: hace(HORA), receipt_image_sha256_source: 'client_original', amount_source: 'cliente' }));
+        const { leerPendientes } = await import('./pagos-por-validar.job');
+        const filas = await leerPendientes(OTRA);
+        expect(filas.find((f) => f.id === 'p4')).toMatchObject({ receipt_image_sha256_source: 'server_verified', amount_source: 'servidor' });
+        expect(filas.find((f) => f.id === 'p8')).toMatchObject({ receipt_image_sha256_source: 'client_original', amount_source: 'cliente' });
     });
 
     it('líneas de verdes: con aprobación automática nunca «Aprobar todos los verdes»', () => {
@@ -211,9 +267,9 @@ describe('reglas puras', () => {
     });
 
     it('cuándo avisa, quién es elegible, dónde corre y qué tramo es', () => {
-        expect(debeAvisar({ total: 1, masDe48h: 0 }, 'manana')).toBe(true);
-        expect(debeAvisar({ total: 0, masDe48h: 0 }, 'manana')).toBe(false);
-        expect(debeAvisar({ total: 5, masDe48h: 0 }, 'tarde')).toBe(false);
+        expect(debeAvisar({ total: 1, masDe24h: 0 }, 'manana')).toBe(true);
+        expect(debeAvisar({ total: 0, masDe24h: 0 }, 'manana')).toBe(false);
+        expect(debeAvisar({ total: 5, masDe24h: 0 }, 'tarde')).toBe(false);
         expect(escuelaElegible({ account_type: 'real', is_demo: false })).toBe(true);
         expect(escuelaElegible({ account_type: 'real', is_demo: true })).toBe(false);
         expect(escuelaElegible({ account_type: 'demo', is_demo: false })).toBe(false);
@@ -233,9 +289,30 @@ describe('reglas puras', () => {
         ], AHORA);
         expect(r.total).toBe(3);
         expect(r.monto).toBe(237750);
-        expect(r.masDe48h).toBe(1);
+        expect(r.masDe24h).toBe(1);
         expect(r.desglose.map((l) => `${l.etiqueta} ${l.cantidad}`)).toEqual(['Torneo 2', 'Mensualidad 1']);
         expect(textosDelAviso(r, 'Club', 'manana', true).mensaje).toContain('Por tipo: Torneo 2 · Mensualidad 1.');
+    });
+});
+
+describe('contrato con greenExclusion (frontend/src/lib/receiptReview.ts): mismas reglas del lote', () => {
+    const front = readFileSync(resolve(__dirname, '../../../frontend/src/lib/receiptReview.ts'), 'utf8');
+    const constante = (nombre: string) => new RegExp(`export const ${nombre}\\s*=\\s*'([^']*)'`).exec(front)?.[1];
+
+    it('mismos motivos de la pausa y del Paso 4', () => {
+        expect(constante('LOTE_VERDES_PAUSADO')).toBe(LOTE_VERDES_PAUSADO);
+        expect(constante('MOTIVO_LECTURA_NO_SERVIDOR')).toBe(MOTIVO_LECTURA_NO_SERVIDOR);
+        expect(constante('MOTIVO_MONTO_NAVEGADOR')).toBe(MOTIVO_MONTO_NAVEGADOR);
+    });
+
+    it('el frontend aplica las mismas dos condiciones nuevas', () => {
+        const cuerpo = /export function greenExclusion[\s\S]*?\r?\n\}/.exec(front)![0];
+        expect(cuerpo).toContain("p.receipt_image_sha256_source !== 'server_verified'");
+        expect(cuerpo).toContain("p.amount_source === 'cliente'");
+        const job = readFileSync(resolve(__dirname, './pagos-por-validar.job.ts'), 'utf8');
+        const nuestro = /export function exclusionVerde[\s\S]*?\r?\n\}/.exec(job)![0];
+        expect(nuestro).toContain("p.receipt_image_sha256_source !== 'server_verified'");
+        expect(nuestro).toContain("p.amount_source === 'cliente'");
     });
 });
 

@@ -10,11 +10,14 @@ const state = {
     updates: [] as any[],
     rpcPagos: [] as any[],
     settings: null as any,
+    /** Filtros `is` por tabla (base 20261127130507: hijos por ficha solo con parent_id NULL). */
+    filtrosIs: [] as [string, string, unknown][],
 };
 
 function makeChain(result: any, table?: string) {
     const chain: any = {
-        select: () => chain, eq: () => chain, in: () => chain, or: () => chain, is: () => chain,
+        select: () => chain, eq: () => chain, in: () => chain, or: () => chain,
+        is: (c: string, v: unknown) => { state.filtrosIs.push([String(table), c, v]); return chain; },
         ilike: () => chain, limit: () => chain, order: () => chain, gte: () => chain,
         update: (v: any) => { if (table === 'whatsapp_inbound_queue') state.updates.push(v); return chain; },
         maybeSingle: () => Promise.resolve(result),
@@ -130,6 +133,13 @@ describe('fichasPorTelefono — (a) familia sin cuenta', () => {
 
     it('un fijo no se cruza', async () => {
         expect(await fichasPorTelefono('school-1', '6012345678')).toEqual({ childIds: [], unregisteredIds: [] });
+    });
+
+    it('(base 20261127130507) por el teléfono de la ficha solo cuentan hijos SIN acudiente con cuenta (parent_id IS NULL)', async () => {
+        state.filtrosIs = [];
+        state.fichas = [{ id: 'c1', parent_phone_temp: '3005550101' }];
+        await fichasPorTelefono('school-1', '573005550101');
+        expect(state.filtrosIs).toContainEqual(['children', 'parent_id', null]);
     });
 });
 

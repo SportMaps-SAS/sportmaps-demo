@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Loader2, FileText, AlertCircle } from 'lucide-react';
 import { bffClient } from '@/lib/api/bffClient';
+import { ACADEMY_TIERS, ADDONS } from '@/config/saas-plans';
 
 // Página a la que apuntan los links de email/WhatsApp de una factura SaaS
 // SportMaps → escuela. La ve tanto el super_admin como el owner/admin de LA
@@ -27,29 +28,9 @@ interface InvoiceRow {
   school_id: string;
 }
 
-const PLAN_NAMES: Record<string, string> = {
-  starter: 'Free Start',
-  start: 'Escuela Start',
-  crecimiento: 'Escuela Crecimiento',
-  profesional: 'Escuela Pro',
-  elite: 'Escuela Elite',
-  enterprise: 'Custom',
-};
-
-const ADDON_NAMES: Record<string, string> = {
-  accounting: 'Contabilidad',
-  invoicing: 'Facturación electrónica',
-  tournaments: 'Torneos',
-  store: 'Tienda escolar',
-  nutrition: 'Nutrición',
-  biomech: 'Biomecánica',
-  access_control: 'Control de acceso',
-  pwa_branding: 'PWA con tu marca',
-  whitelabel: 'App nativa propia',
-  whatsapp: 'WhatsApp campañas',
-  wompi: 'Pasarela Wompi',
-  mp: 'Pasarela MercadoPago',
-};
+// Nombres de plan y addon: SIEMPRE del catálogo (config/saas-plans.ts), no un mapa propio.
+const planName = (code: string) => (ACADEMY_TIERS as Record<string, { name: string }>)[code]?.name ?? code;
+const addonName = (code: string) => (ADDONS as Record<string, { name: string }>)[code]?.name ?? code;
 
 const formatCop = (cents: number) => `$${Math.round(cents / 100).toLocaleString('es-CO')}`;
 const formatDate = (d: string) => new Date(d).toLocaleDateString('es-CO', { year: 'numeric', month: 'long', day: 'numeric' });
@@ -61,6 +42,8 @@ export default function SaasInvoiceReceiptPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [openingPdf, setOpeningPdf] = useState(false);
+  // Un fallo del PDF no debe reemplazar la página: se muestra junto al botón.
+  const [pdfError, setPdfError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!invoiceId) return;
@@ -84,11 +67,21 @@ export default function SaasInvoiceReceiptPage() {
   async function openPdf() {
     if (!invoiceId) return;
     setOpeningPdf(true);
+    setPdfError(null);
+    // La ventana se abre ANTES del await: los navegadores bloquean los pop-ups
+    // abiertos después de una espera asíncrona (no cuentan como gesto del usuario).
+    const win = window.open('', '_blank');
     try {
       const r = await bffClient.get<{ ok: boolean; url: string }>(`/api/v1/platform/invoices/${invoiceId}/pdf-url`);
-      window.open(r.url, '_blank');
-    } catch (e: any) {
-      setError(e?.message || 'No se pudo abrir el PDF de la factura.');
+      if (win) {
+        win.opener = null;
+        win.location.href = r.url;
+      } else {
+        window.location.assign(r.url);
+      }
+    } catch {
+      win?.close();
+      setPdfError('No pudimos abrir el PDF de la factura. Intenta de nuevo en un momento.');
     } finally {
       setOpeningPdf(false);
     }
@@ -115,15 +108,15 @@ export default function SaasInvoiceReceiptPage() {
     );
   }
 
-  const planName = PLAN_NAMES[invoice.plan_code] ?? invoice.plan_code;
+  const planLabel = planName(invoice.plan_code);
   const items = Array.isArray(invoice.line_items) ? invoice.line_items : [];
   const lines = items.length === 0
-    ? [{ label: 'Plan', value: planName, amount: null as number | null }]
+    ? [{ label: 'Plan', value: planLabel, amount: null as number | null }]
     : items.map((it) => it.kind === 'plan'
-      ? { label: 'Plan', value: PLAN_NAMES[it.code] ?? it.code, amount: it.amount_cents }
+      ? { label: 'Plan', value: planName(it.code), amount: it.amount_cents }
       : it.kind === 'one_time'
         ? { label: 'Cobro', value: it.label || (it.code === 'certificado_digital' ? 'Certificado digital (anual)' : it.code), amount: it.amount_cents }
-        : { label: 'Adicional', value: ADDON_NAMES[it.code] ?? it.code, amount: it.amount_cents });
+        : { label: 'Adicional', value: addonName(it.code), amount: it.amount_cents });
   const statusVariant =
     invoice.status === 'paid' ? 'border-emerald-500 text-emerald-600'
     : invoice.status === 'overdue' ? 'border-red-500 text-red-600'
@@ -159,6 +152,7 @@ export default function SaasInvoiceReceiptPage() {
             {openingPdf ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <FileText className="h-4 w-4 mr-2" />}
             Ver / descargar PDF con cómo pagar
           </Button>
+          {pdfError && <p role="alert" className="text-xs text-destructive text-center">{pdfError}</p>}
 
           <p className="text-xs text-muted-foreground text-center">
             Este es un recibo interno de SportMaps, no una factura electrónica DIAN.

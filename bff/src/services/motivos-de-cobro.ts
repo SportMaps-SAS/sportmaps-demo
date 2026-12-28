@@ -69,7 +69,8 @@ export const MOTIVOS: readonly DefinicionMotivo[] = [
         clave: 'seguro', etiqueta: 'Seguro de accidentes', corta: 'Seguro', plural: 'seguros',
         // «Seguro» suelto es también «seguro que ya pagué»: cuenta solo como el pie
         // entero, o con lo que lo hace un cobro (de accidentes, póliza, «el seguro»).
-        palabrasClave: /(^seguro$|\bseguro (de |del |contra )?(accidente|accidentes|deportivo|estudiantil|medico)\b|\bpolizas?\b|\b(pago|pague|abono|valor|cuota|el|del) seguro\b)/,
+        // (M-10, 2026-11-27) «seguro de Sofía» sí; «seguro de que ya pagué» / «seguro que sí» no (lookahead).
+        palabrasClave: /(^seguro$|^seguro (de|del|para) (?!(que|si|eso|esto|haberlo|haber|pagar|ya)\b)[a-z]|\bseguro (de |del |contra )?(accidente|accidentes|deportivo|estudiantil|medico)\b|\bpolizas?\b|\b(pago|pague|abono|valor|cuota|el|del) seguro\b)/,
         seCobraPorItem: false,
     },
     { clave: 'excedente', etiqueta: 'Horas adicionales', corta: 'Horas', plural: 'horas adicionales', palabrasClave: null, seCobraPorItem: false },
@@ -86,7 +87,7 @@ export const MOTIVOS: readonly DefinicionMotivo[] = [
     },
     {
         clave: 'viaje', etiqueta: 'Viaje', corta: 'Viaje', plural: 'viajes',
-        palabrasClave: /\b(viajes?|tiquetes?|pasajes?|transporte|hotel|hospedaje|excursion)\b/,
+        palabrasClave: /\b(viajes?|vuelos?|tiquetes?|pasajes?|transporte|hotel|hospedaje|excursion)\b/,
         seCobraPorItem: true,
     },
     { clave: 'reserva', etiqueta: 'Reserva', corta: 'Reserva', plural: 'reservas', palabrasClave: null, seCobraPorItem: false },

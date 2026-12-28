@@ -399,11 +399,13 @@ export default function SchoolFacilitiesPage() {
 
   const handleCopyLink = () => {
     if (!schoolSlug) return;
-    const url = `${window.location.origin}/agendar/${schoolSlug}`;
+    // Enlace de ALQUILER de espacios (/reservar/:slug), el mismo que arma VenueChecklist.
+    // /agendar/:slug es la página de clases de prueba y no sirve para reservar una cancha.
+    const url = `${window.location.origin}/reservar/${schoolSlug}`;
     navigator.clipboard.writeText(url);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-    toast({ title: '📋 Link copiado', description: 'El enlace de agendamiento público se copió al portapapeles.' });
+    toast({ title: '📋 Enlace copiado', description: 'El enlace para reservar tus espacios se copió al portapapeles.' });
   };
 
   // Handlers
@@ -536,7 +538,7 @@ export default function SchoolFacilitiesPage() {
               {schoolSlug && (
                 <Button variant="outline" className="font-bold h-11 border-2 border-border/80" onClick={handleCopyLink}>
                   {copied ? <Check className="w-4 h-4 mr-2 text-emerald-600 dark:text-emerald-500" /> : <Link2 className="w-4 h-4 mr-2" />}
-                  {copied ? '¡Copiado!' : 'Copiar Link Público'}
+                  {copied ? '¡Copiado!' : 'Copiar enlace de reservas'}
                 </Button>
               )}
               <Button className="font-bold h-11 shadow-lg shadow-primary/20" onClick={handleOpenNewFacility}>

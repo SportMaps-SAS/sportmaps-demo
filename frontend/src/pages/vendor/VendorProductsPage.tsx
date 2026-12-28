@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useToast } from '@/components/ui/use-toast';
 import { Plus, Package, Edit, Archive, Loader2, Search, SlidersHorizontal } from 'lucide-react';
-import { useMyStoreProducts } from '@/hooks/useMyStoreProducts';
+import { useMyStoreProducts, ivaLabel } from '@/hooks/useMyStoreProducts';
 import {
     PRODUCT_STATUSES, PRODUCT_STATUS_LABELS, STOCK_LEVEL_LABELS, filterProducts, formatCOP, productCategoryName,
     productStatusLabel, productStatusVariant, stockByCategory, type VendorProduct,
@@ -133,6 +133,7 @@ export default function VendorProductsPage() {
                                     </div>
                                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
                                         <span>{formatCOP(product.price)}</span>
+                                        <span data-testid="product-iva">{ivaLabel((product as { tax_rate?: number | null }).tax_rate)}</span>
                                         <span data-testid="product-stock">
                                             Stock: <strong className={product.stock_level === 'out' ? 'text-destructive' : product.stock_level === 'low' ? 'text-amber-600' : 'text-foreground'}>
                                                 {product.stock_total}

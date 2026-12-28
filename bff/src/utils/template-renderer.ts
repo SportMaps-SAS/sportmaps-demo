@@ -1,4 +1,19 @@
 import { supabase } from '../config/supabase';
+import { categoriaDeCobro, cuentaAplicaA, parseCuentasDePago, TIPO_LINK_DE_PAGO, type CategoriaCobro } from '../services/payment-accounts';
+import { nombreDeCuenta } from '../services/whatsapp-medios-de-pago.service';
+
+/**
+ * Medios de pago para {{banco}} y {{nequi}}: SOLO los activos, que aplican a la categoría del cobro y que no están
+ * «por fuera de SportMaps» (mismas reglas que el bot). Un medio apagado (p. ej. Bold desactivado) nunca sale en una
+ * plantilla. {{link_pago}} NO sale de aquí: es siempre la página pública de ESTE cobro (/p/:token), como en develop.
+ */
+export function mediosParaPlantilla(raw: unknown, categoria: CategoriaCobro | null): { banco: string; nequi: string } {
+    const visibles = parseCuentasDePago(raw).filter((a) =>
+        a.active && !a.fueraDeSportmaps && a.type !== TIPO_LINK_DE_PAGO && cuentaAplicaA(a, categoria));
+    const nequi = visibles.find((a) => a.type === 'nequi')?.value ?? '';
+    const banco = visibles.map((a) => `${nombreDeCuenta(a.type, a.label)}: ${a.value}`).join(' · ');
+    return { banco, nequi };
+}
 import { COLUMNAS_CONTACTO_FICHA, COLUMNAS_CONTACTO_HIJO, contactoDeFicha, contactoDeHijoSinCuenta } from '../services/contacto-acudiente';
 
 /**
@@ -78,7 +93,7 @@ export async function renderTemplate(ctx: RenderContext): Promise<RenderedMessag
     // 2. Fetch payment + related data
     const { data: payment, error: payErr } = await supabase
         .from('payments')
-        .select('id, amount, due_date, status, parent_id, child_id, team_id, unregistered_athlete_id, school_id, offering_plan_id')
+        .select('id, amount, due_date, status, parent_id, child_id, team_id, unregistered_athlete_id, school_id, offering_plan_id, payment_category, concept')
         .eq('id', ctx.paymentId)
         .single();
 
@@ -98,7 +113,9 @@ export async function renderTemplate(ctx: RenderContext): Promise<RenderedMessag
             ? supabase.from('teams').select('name').eq('id', payment.team_id).single()
             : { data: null },
         supabase.from('schools').select('name').eq('id', payment.school_id).single(),
-        supabase.from('school_settings').select('bank_info, nequi_phone, payment_link').eq('school_id', payment.school_id).single(),
+        // (2026-11-30) bank_info / nequi_phone / payment_link NO existen en school_settings: la consulta fallaba
+        // y {{banco}} / {{nequi}} salían vacíos. Los medios viven en payment_accounts (jsonb).
+        supabase.from('school_settings').select('payment_accounts').eq('school_id', payment.school_id).single(),
         payment.offering_plan_id
             ? supabase.from('offering_plans').select('name').eq('id', payment.offering_plan_id).single()
             : { data: null },
@@ -142,7 +159,9 @@ export async function renderTemplate(ctx: RenderContext): Promise<RenderedMessag
     // Link de pago: el de la escuela, o la página pública de ESTE cobro
     // (/p/:token, sin sesión). Nunca /my-payments: pide iniciar sesión y la
     // familia que lee la plantilla en WhatsApp no la tiene abierta.
-    let paymentLink: string = settings?.payment_link || '';
+    const medios = mediosParaPlantilla(settings?.payment_accounts, categoriaDeCobro(payment.payment_category, payment.concept));
+    // (Auditoría 4) Como develop: siempre la página pública de este cobro (nunca un link de pago genérico de la escuela).
+    let paymentLink = '';
     if (!paymentLink) {
         try {
             const { emitirTokenCobro } = await import('../services/cobro-enlace-publico.service');
@@ -164,8 +183,8 @@ export async function renderTemplate(ctx: RenderContext): Promise<RenderedMessag
         '{{dias_mora}}': String(diasMora),
         '{{equipo}}': team?.name || plan?.name || '',
         '{{plan}}': plan?.name || team?.name || '',
-        '{{banco}}': settings?.bank_info || '',
-        '{{nequi}}': settings?.nequi_phone || '',
+        '{{banco}}': medios.banco,
+        '{{nequi}}': medios.nequi,
         '{{link_pago}}': paymentLink,
     };
 

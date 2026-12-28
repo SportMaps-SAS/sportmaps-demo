@@ -377,7 +377,7 @@ export const ADDONS: Record<AddonKey, AddonDefinition> = {
     key: 'invoicing',
     name: 'Facturación electrónica',
     description:
-      'Factura electrónica DIAN (Factus). La integración es gratis en todos los planes; solo pagas el paquete según la cantidad de facturas. Tu contador tiene acceso para revisar el estado.',
+      'Factura electrónica DIAN (Factus). La integración es gratis en todos los planes; solo pagas el paquete según la cantidad de facturas.',
     priceCents: -1, // integración $0; se paga solo el paquete por volumen de documentos
     setupCents: 0,
     // Decisión 2026-10-14: integración incluida en todos los planes.

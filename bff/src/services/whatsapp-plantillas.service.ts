@@ -35,7 +35,9 @@
 import { supabase } from '../config/supabase';
 import { decryptToken } from './whatsapp.service';
 import { conDestinatarioDeMeta } from './whatsapp-usuario-meta';
+import { registrarAviso } from './whatsapp-avisos-log';
 import { esFestivoColombia } from '../utils/festivos-colombia';
+import { asistenteEncendido } from './whatsapp-interruptor';
 
 const GRAPH_API_VERSION = process.env.WHATSAPP_GRAPH_VERSION || 'v21.0';
 const GRAPH = `https://graph.facebook.com/${GRAPH_API_VERSION}`;
@@ -58,7 +60,13 @@ export type ConceptoCobro =
     // Embudo del interesado y agenda de la clase de prueba (Monster, 2026-10-30). Ninguna es cobro.
     | 'recordatorio_clase_prueba'    // víspera de la clase de PRUEBA (escuela con nombre_clase='prueba')
     | 'clase_prueba_cupo_por_vencer' // el cupo separado vence en ~2 h y la ventana ya cerró
-    | 'clase_prueba_reprogramada';   // la sesión se canceló (lluvia / el profe): elegir otro horario
+    | 'clase_prueba_reprogramada'    // la sesión se canceló (lluvia / el profe): elegir otro horario
+    // Cobros ÚNICOS (torneo, uniforme, clase extra…): NO dicen «mensualidad». 2026-11-20.
+    | 'cobro_unico_nuevo'            // el cobro se acaba de generar
+    | 'cobro_unico_vence_manana'     // vence mañana
+    | 'cobro_unico_pendiente'        // quedó pendiente
+    // Factura electrónica (2026-12-04): la escuela precargó los datos; confirmar o completar. No es cobro.
+    | 'factura_confirmar_datos';
 
 /** Datos del cobro ya formateados para mostrar (COP, fechas en español). */
 export interface DatosCobro {
@@ -177,6 +185,28 @@ export const CONCEPTOS: Record<ConceptoCobro, DefConcepto> = {
         plantilla: 'clase_prueba_reprogramada', idioma: 'es_CO', esCobro: false,
         variables: (d) => [d.nombreContacto, d.nombreAtleta, d.dia, d.hora, d.motivo],
     },
+    // "Hola {{1}}, {{2}} generó un cobro de {{3}} por {{4}} de {{5}}, con fecha de vencimiento el {{6}}. …"
+    // {{3}} = monto, {{4}} = nombre del cobro («Copa Navidad»), {{5}} = deportista.
+    cobro_unico_nuevo: {
+        plantilla: 'cobro_unico_nuevo', idioma: 'es_CO', esCobro: true,
+        variables: (d) => [d.nombreContacto, d.nombreEscuela, d.monto, d.conceptoPago, d.nombreAtleta, d.fechaVencimiento],
+    },
+    // "Hola {{1}}, te recordamos que mañana vence el cobro de {{2}} por {{3}} correspondiente a {{4}} en {{5}}. …"
+    cobro_unico_vence_manana: {
+        plantilla: 'cobro_unico_vence_manana', idioma: 'es_CO', esCobro: true,
+        variables: (d) => [d.nombreContacto, d.conceptoPago, d.monto, d.nombreAtleta, d.nombreEscuela],
+    },
+    // "Hola {{1}}, quedó pendiente el cobro de {{2}} por {{3}} de {{4}} en {{5}}. …"
+    cobro_unico_pendiente: {
+        plantilla: 'cobro_unico_pendiente', idioma: 'es_CO', esCobro: true,
+        variables: (d) => [d.nombreContacto, d.conceptoPago, d.monto, d.nombreAtleta, d.nombreEscuela],
+    },
+    // "Hola {{1}}, {{2}} ya tiene tus datos para la factura electrónica de tus pagos. ¿Los revisas?"
+    //  [Revisar mis datos] [No quiero factura] — las respuestas las atiende whatsapp-factura.service.
+    factura_confirmar_datos: {
+        plantilla: 'factura_confirmar_datos', idioma: 'es_CO', esCobro: false,
+        variables: (d) => [d.nombreContacto, d.nombreEscuela],
+    },
 };
 
 // ─── Ventana de 24 h ─────────────────────────────────────────────────────────
@@ -215,7 +245,8 @@ export type MotivoNoEnvio =
     | 'fuera_de_horario'         // cobro fuera del horario legal de cobranza
     | 'sin_enlace'               // el botón URL necesita token y no hay
     | 'token_invalido'
-    | 'error_graph';
+    | 'error_graph'
+    | 'bot_apagado';             // (2026-11-27) interruptor único: asistente apagado → ningún aviso automático
 
 export type ResultadoEnvio =
     | { enviado: true; waMessageId: string | null; plantilla: string }
@@ -580,6 +611,14 @@ export interface EnvioCobro {
     tokenBoton: string | null;
     /** Para trazabilidad en el payload del mensaje saliente. */
     paymentId?: string;
+    /**
+     * (D1, auditoría 5) TODOS los cobros que nombra el mensaje (el estado de cuenta familiar y el recordatorio
+     * agrupado cubren varios) y lo que dice cobrar. Quedan en el payload del saliente (`payment_ids`,
+     * `monto_cobrado`): el worker solo toma un recordatorio como «el que responde» si cubría UN cobro de ese valor.
+     * Sin `cobrosCubiertos` se asume solo `paymentId`.
+     */
+    cobrosCubiertos?: string[];
+    montoCobrado?: number | null;
     parentId?: string | null;
     ahora?: Date;
     /**
@@ -596,11 +635,14 @@ export interface EnvioCobro {
  * Orden de los controles: integración → plantilla → teléfono → opt-in → datos →
  * botón → token → horario → envío. Todo faltante vuelve como motivo; nada lanza.
  */
-export async function enviarCobroPorPlantilla(p: EnvioCobro): Promise<ResultadoEnvio> {
+async function enviarCobroPorPlantillaSinRegistro(p: EnvioCobro): Promise<ResultadoEnvio> {
     const def = CONCEPTOS[p.concepto];
 
     const integ = await integracionDeEscuela(p.schoolId);
     if (typeof integ === 'string') return { enviado: false, motivo: integ };
+    // (2026-11-27) Interruptor único: con el asistente apagado no sale ninguna plantilla automática a una familia
+    // (Monster, bot apagado, recibió «mañana vence el cobro de Copa Navidad» el 11-27 08:00).
+    if (!(await asistenteEncendido(integ.id))) return { enviado: false, motivo: 'bot_apagado' };
 
     const vigente = await plantillaAprobada(integ.id, p.concepto);
     if (!vigente.aprobada) return { enviado: false, motivo: vigente.motivo, detalle: vigente.detalle };
@@ -678,11 +720,29 @@ export async function enviarCobroPorPlantilla(p: EnvioCobro): Promise<ResultadoE
         payload: {
             step: `cobro_${p.concepto}`, plantilla: vigente.nombre,
             payment_id: p.paymentId ?? null, parent_id: p.parentId ?? null, variables,
+            payment_ids: p.cobrosCubiertos?.length ? p.cobrosCubiertos : (p.paymentId ? [p.paymentId] : []),
+            monto_cobrado: typeof p.montoCobrado === 'number' && Number.isFinite(p.montoCobrado) ? p.montoCobrado : null,
             ...(p.payloadExtra ?? {}),
         },
     }).catch(() => undefined);
 
     return { enviado: true, waMessageId, plantilla: vigente.nombre };
+}
+
+/**
+ * Punto único de los avisos por plantilla: manda y, si la escuela tiene la bandera WA_AVISOS_LOG_SCHOOL_IDS,
+ * deja el intento en `whatsapp_avisos_log` (salió o no, con su motivo). El registro no espera ni lanza.
+ */
+export async function enviarCobroPorPlantilla(p: EnvioCobro): Promise<ResultadoEnvio> {
+    const r = await enviarCobroPorPlantillaSinRegistro(p);
+    void registrarAviso({
+        schoolId: p.schoolId, concepto: p.concepto, paymentId: p.paymentId ?? null, parentId: p.parentId ?? null,
+        destino: aWaId(p.telefono),
+        ...(r.enviado
+            ? { resultado: 'enviado' as const, plantilla: r.plantilla, waMessageId: r.waMessageId }
+            : { resultado: 'no_enviado' as const, motivo: r.motivo, detalle: r.detalle ?? null }),
+    });
+    return r;
 }
 
 /**

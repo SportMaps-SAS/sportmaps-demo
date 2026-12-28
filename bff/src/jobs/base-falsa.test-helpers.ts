@@ -79,9 +79,38 @@ export function supabaseFalso(base: BaseFalsa) {
                 if (o === 'is' && v === null) preds.push((f) => valor(f, c) !== null);
                 return api;
             },
+            // Árbol lógico de PostgREST: «a.eq.1,b.gt."x",and(c.eq.2,d.gt.3)» (eq/neq/gt/gte/lt/lte, valores con comillas).
             or: (expr: string) => {
-                const partes = expr.split(',').map((p) => p.split('.'));
-                preds.push((f) => partes.some(([c, o, ...v]) => o === 'eq' && String(valor(f, c)) === v.join('.')));
+                const partir = (e: string): string[] => {
+                    const out: string[] = []; let nivel = 0; let comillas = false; let actual = '';
+                    for (const ch of e) {
+                        if (ch === '"') comillas = !comillas;
+                        if (!comillas && ch === '(') nivel++;
+                        if (!comillas && ch === ')') nivel--;
+                        if (!comillas && nivel === 0 && ch === ',') { out.push(actual); actual = ''; continue; }
+                        actual += ch;
+                    }
+                    if (actual) out.push(actual);
+                    return out;
+                };
+                const cumple = (f: Fila, t: string): boolean => {
+                    if (t.startsWith('and(')) return partir(t.slice(4, -1)).every((x) => cumple(f, x));
+                    if (t.startsWith('or(')) return partir(t.slice(3, -1)).some((x) => cumple(f, x));
+                    const [c, o, ...rest] = t.split('.');
+                    const v = rest.join('.').replace(/^"(.*)"$/, '$1');
+                    const x = valor(f, c);
+                    const sx = x === null || x === undefined ? null : String(x);
+                    if (o === 'eq') return sx === v;
+                    if (o === 'neq') return sx !== v;
+                    if (sx === null) return false;
+                    if (o === 'gt') return sx > v;
+                    if (o === 'gte') return sx >= v;
+                    if (o === 'lt') return sx < v;
+                    if (o === 'lte') return sx <= v;
+                    return false;
+                };
+                const partes = partir(expr);
+                preds.push((f) => partes.some((t) => cumple(f, t)));
                 return api;
             },
             like: (c: string, pat: string) => {

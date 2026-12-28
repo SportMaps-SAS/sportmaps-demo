@@ -18,6 +18,7 @@ import { AcuPagosV2 } from '@/components/parent/v2/AcuPagosV2';
 import { MiFacturaElectronicaCard } from '@/components/billing/MiFacturaElectronicaCard';
 import type { Transaction } from '@/components/parent/v2/pagosModel';
 import { rowTitle, methodLabel } from '@/components/parent/v2/pagosModel';
+import { MiSaldoAFavorCard } from '@/components/payment/MiSaldoAFavorCard';
 import { useDeportista } from './useDeportista';
 import { useAthleteCheckout } from './useAthleteCheckout';
 import { ESPACIO_BOTON_FLOTANTE } from './athleteV2Model';
@@ -78,11 +79,14 @@ export function AthletePaymentsV2() {
         onUploadProof={checkout.subirComprobante}
         onShowReceipt={(t) => { void checkout.verRecibo(t); }}
         porPagarFooter={
+          <>
+          <MiSaldoAFavorCard />
           <div className="text-center">
             <Button variant="link" className="h-auto min-h-touch max-w-full whitespace-normal py-2 text-left text-sm" onClick={() => { void checkout.nuevoPago(); }}>
               ¿Quieres adelantar un pago? Pagar otro concepto
             </Button>
           </div>
+          </>
         }
         pagadosFooter={
           <>

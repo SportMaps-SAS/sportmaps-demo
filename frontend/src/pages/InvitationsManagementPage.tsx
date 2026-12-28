@@ -27,6 +27,7 @@ import { useSchoolContext } from '@/hooks/useSchoolContext';
 import { dbErrorMessage } from '@/lib/errors/dbErrorMessage';
 import { invitationEmailPayload } from '@/lib/email/invitationEmail';
 import { useEntitlements } from '@/hooks/useEntitlements';
+import { DESCRIPCION_COMMUNITY_MANAGER, ETIQUETA_COMMUNITY_MANAGER } from '@/lib/communityManager';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -66,6 +67,9 @@ export default function InvitationsManagementPage() {
   const { coachHideFinancialInfo } = useEntitlements();
   // Besser: el coach no ve mensualidad ni precio de plan en ninguna pantalla.
   const hideFinancials = currentUserRole === 'coach' && coachHideFinancialInfo;
+  // Invitar con un rol de staff es otorgar permisos: la community manager solo
+  // la invita quien administra la escuela (no un coach). create_invitation lo valida.
+  const esAdminDeEscuela = ['owner', 'admin', 'school_admin', 'super_admin'].includes(currentUserRole ?? '');
 
   // ── Form state ──────────────────────────────────────────────────────────────
   const [formData, setFormData] = useState({
@@ -75,7 +79,7 @@ export default function InvitationsManagementPage() {
     teamId: '',          // → p_team_id  (equipo/grupo)
     offeringPlanId: '',  // → p_offering_plan_id (plan de sesiones)
     monthlyFee: defaultMonthlyFee,
-    role: 'parent' as 'parent' | 'coach' | 'athlete' | 'referral' | 'school_admin' | 'reporter' | 'accountant',
+    role: 'parent' as 'parent' | 'coach' | 'athlete' | 'referral' | 'school_admin' | 'reporter' | 'accountant' | 'community_manager',
     unregisteredAthleteId: '',  // ← PATCH: ID del unregistered_athlete del bulk upload
   });
 
@@ -445,6 +449,7 @@ export default function InvitationsManagementPage() {
       school_admin: `¡Hola! Te invitamos a administrar una sede en ${schoolName}. Completa tu registro aquí: ${link}`,
       reporter: `¡Hola! Te invitamos a acceder como súper usuario en ${schoolName}. Completa tu registro aquí: ${link}`,
       accountant: `¡Hola! Te invitamos como contador de ${schoolName}, con acceso de solo lectura a la contabilidad. Completa tu registro aquí: ${link}`,
+      community_manager: `¡Hola! Te invitamos como community manager de ${schoolName}, para manejar WhatsApp, campañas y anuncios. Completa tu registro aquí: ${link}`,
       guest: `¡Hola! Te invitamos a conocer ${schoolName}. Completa tu registro aquí: ${link}`,
     };
 
@@ -556,6 +561,7 @@ export default function InvitationsManagementPage() {
             school_admin: `¡Hola! Te invitamos a administrar una sede en ${schoolName}: ${result.registration_link}`,
             reporter: `¡Hola! Te invitamos como súper usuario en ${schoolName}: ${result.registration_link}`,
             accountant: `¡Hola! Te invitamos como contador de ${schoolName}: ${result.registration_link}`,
+            community_manager: `¡Hola! Te invitamos como community manager de ${schoolName}: ${result.registration_link}`,
           };
           const msg = messages[role] ?? `¡Hola! Únete a ${schoolName}: ${result.registration_link}`;
 
@@ -984,7 +990,8 @@ export default function InvitationsManagementPage() {
                               inv.role_to_assign === 'athlete' ? 'Atleta 18+' :
                                 inv.role_to_assign === 'school_admin' ? 'Admin Sede' :
                                   inv.role_to_assign === 'reporter' ? 'Súper Usuario' :
-                                    inv.role_to_assign === 'accountant' ? 'Contador' : 'Invitado'}
+                                    inv.role_to_assign === 'accountant' ? 'Contador' :
+                                      inv.role_to_assign === 'community_manager' ? ETIQUETA_COMMUNITY_MANAGER : 'Invitado'}
                         </Badge>
                         {inv.parent_phone && (
                           <div className="flex items-center gap-1 mt-0.5">
@@ -1123,6 +1130,8 @@ export default function InvitationsManagementPage() {
                         ? 'Invita un súper usuario con acceso de solo lectura a reportes.'
                       : formData.role === 'accountant'
                         ? 'Invita a tu contador: ve la contabilidad completa (ingresos, gastos, nómina, facturas) sin poder registrar ni pagar nada.'
+                      : formData.role === 'community_manager'
+                        ? DESCRIPCION_COMMUNITY_MANAGER
                         : formData.role === 'referral'
                           ? 'Comparte un link de registro para que otra academia se una a SportMaps.'
                           : 'Genera un link de registro personalizado.'}
@@ -1145,6 +1154,7 @@ export default function InvitationsManagementPage() {
                   { id: 'school_admin', label: '🔑 Administrador' },
                   { id: 'reporter', label: '📊 Súper Usuario' },
                   { id: 'accountant', label: '🧾 Contador' },
+                  ...(esAdminDeEscuela ? [{ id: 'community_manager', label: '📣 Community manager' }] : []),
                   { id: 'referral', label: '🏫 Referencia' },
                 ].map(role => (
                   <Button key={role.id} type="button"
@@ -1154,7 +1164,7 @@ export default function InvitationsManagementPage() {
                       ...formData,
                       role: role.id as typeof formData.role,
                       ...(role.id !== 'parent' ? { childName: '' } : {}),
-                      ...(['school_admin', 'reporter', 'accountant', 'referral'].includes(role.id)
+                      ...(['school_admin', 'reporter', 'accountant', 'community_manager', 'referral'].includes(role.id)
                         ? { teamId: '', offeringPlanId: '', monthlyFee: defaultMonthlyFee }
                         : {}),
                     })}>

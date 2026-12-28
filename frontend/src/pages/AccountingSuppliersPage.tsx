@@ -6,7 +6,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { useCanManageFinances } from '@/hooks/useCanManageFinances';
 import { formatCurrency } from '@/lib/utils';
-import { dayToLocalDate } from '@/lib/dateUtils';
+import { dayToLocalDate, todayColombia } from '@/lib/dateUtils';
+import { agingBuckets, sortBillsOpenFirst } from '@/lib/accounting/aging';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -36,7 +37,10 @@ const billSchema = z.object({
     amount: zAmountPositive('El monto'),
 });
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
+// Hoy en Bogotá (toISOString daba el día siguiente después de las 7 p. m.).
+const todayIso = () => todayColombia();
+/** PostgREST corta en 1.000 filas por consulta. */
+const BILLS_LIMIT = 1000;
 
 interface Supplier { id: string; name: string; nit: string | null; contact_name: string | null; email: string | null; phone: string | null; }
 interface Bill {
@@ -87,7 +91,8 @@ export default function AccountingSuppliersPage() {
             const { data, error } = await supabase.from('supplier_bills')
                 .select('id, supplier_id, invoice_no, amount, amount_paid, issue_date, due_date, status, category_id, notes, void_reason, suppliers(name)')
                 .eq('owner_type', 'school').eq('owner_id', schoolId)
-                .order('due_date', { ascending: true });
+                .order('due_date', { ascending: true })
+                .limit(BILLS_LIMIT);
             if (error) throw error;
             // void_reason nace en 20261005133939: types.ts se regenera al aplicarla.
             return (data ?? []) as unknown as Bill[];
@@ -106,7 +111,10 @@ export default function AccountingSuppliersPage() {
         },
     });
 
-    const bills = billsQuery.data ?? [];
+    const rawBills = billsQuery.data ?? [];
+    const bills = useMemo(() => sortBillsOpenFirst(rawBills), [rawBills]);
+    const truncated = rawBills.length >= BILLS_LIMIT;
+    const aging = useMemo(() => agingBuckets(rawBills, todayIso()), [rawBills]);
     const totals = useMemo(() => {
         const today = todayIso();
         let porPagar = 0, vencido = 0;
@@ -170,16 +178,45 @@ export default function AccountingSuppliersPage() {
                         <CardTitle className="text-sm font-medium">Total por pagar</CardTitle>
                         <Wallet className="h-4 w-4 text-amber-500" />
                     </CardHeader>
-                    <CardContent><div className="text-2xl font-bold text-amber-600">{formatCurrency(totals.porPagar)}</div></CardContent>
+                    <CardContent><div className="text-2xl font-bold text-amber-600">{billsQuery.isLoading ? '—' : formatCurrency(totals.porPagar)}</div></CardContent>
                 </Card>
                 <Card>
                     <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                         <CardTitle className="text-sm font-medium">Vencido</CardTitle>
                         <CalendarClock className="h-4 w-4 text-red-500" />
                     </CardHeader>
-                    <CardContent><div className="text-2xl font-bold text-red-600">{formatCurrency(totals.vencido)}</div></CardContent>
+                    <CardContent><div className="text-2xl font-bold text-red-600">{billsQuery.isLoading ? '—' : formatCurrency(totals.vencido)}</div></CardContent>
                 </Card>
             </div>
+
+            {/* Antigüedad de saldos (días de atraso sobre el vencimiento) */}
+            <Card>
+                <CardHeader className="pb-2"><CardTitle className="text-sm font-medium">Antigüedad de saldos por pagar</CardTitle></CardHeader>
+                <CardContent className="grid grid-cols-2 md:grid-cols-5 gap-3 text-sm">
+                    {([
+                        ['Al día', aging.alDia],
+                        ['1-30 días', aging.d1_30],
+                        ['31-60 días', aging.d31_60],
+                        ['61-90 días', aging.d61_90],
+                        ['Más de 90 días', aging.d90plus],
+                    ] as const).map(([label, v]) => (
+                        <div key={label}>
+                            <p className="text-xs text-muted-foreground">{label}</p>
+                            <p className="font-semibold">{billsQuery.isLoading ? '—' : formatCurrency(v)}</p>
+                        </div>
+                    ))}
+                </CardContent>
+            </Card>
+
+            {truncated && (
+                <Alert>
+                    <AlertCircle className="h-4 w-4" />
+                    <AlertTitle>Lista incompleta</AlertTitle>
+                    <AlertDescription>
+                        Se muestran solo las primeras {BILLS_LIMIT} facturas (por vencimiento); los totales y la antigüedad pueden quedar cortos.
+                    </AlertDescription>
+                </Alert>
+            )}
 
             {/* Cuentas por pagar */}
             <Card>
@@ -235,10 +272,10 @@ export default function AccountingSuppliersPage() {
                                                         pagos desde Contabilidad (eso devuelve el saldo). */}
                                                     {canManage && sinPagos(b) && (
                                                         <>
-                                                            <Button size="sm" variant="ghost" title="Editar factura" onClick={() => setEditBill(b)}>
+                                                            <Button size="sm" variant="ghost" title="Editar factura" aria-label="Editar factura" onClick={() => setEditBill(b)}>
                                                                 <Pencil className="h-3.5 w-3.5" />
                                                             </Button>
-                                                            <Button size="sm" variant="ghost" title="Anular factura"
+                                                            <Button size="sm" variant="ghost" title="Anular factura" aria-label="Anular factura"
                                                                 className="text-muted-foreground hover:text-destructive"
                                                                 onClick={() => setVoidBill(b)}>
                                                                 <Ban className="h-3.5 w-3.5" />
@@ -302,7 +339,7 @@ export default function AccountingSuppliersPage() {
                 suppliers={suppliersQuery.data ?? []} categories={categoriesQuery.data ?? []}
                 userId={user?.id} owner={owner} onSaved={invalidate}
             />
-            <PayBillDialog bill={payBill} onOpenChange={(v) => !v && setPayBill(null)} onPaid={invalidate} />
+            <PayBillDialog key={payBill?.id ?? 'none'} bill={payBill} onOpenChange={(v) => !v && setPayBill(null)} onPaid={invalidate} />
             {editBill && (
                 <EditBillDialog
                     key={editBill.id}

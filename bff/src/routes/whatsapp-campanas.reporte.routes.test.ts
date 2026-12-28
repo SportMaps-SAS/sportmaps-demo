@@ -22,7 +22,8 @@ vi.mock('../middlewares/authMiddleware', () => ({
     requireAuth: (req: any, _res: any, next: any) => { req.user = { id: est.usuario }; next(); },
 }));
 vi.mock('./whatsapp-admin.routes', () => ({
-    administraEstaEscuela: vi.fn(async (uid: string, schoolId: string) => { est.gate.push({ uid, schoolId }); return est.admins.has(uid); }),
+    rolDeComunicacion: vi.fn(async (uid: string, schoolId: string) => { est.gate.push({ uid, schoolId }); return est.admins.has(uid) ? 'admin' : null; }),
+    campanasCmRequiereAprobacion: vi.fn(async () => false),
 }));
 vi.mock('../services/plataforma-wa.service', () => ({ nombreDeEscuela: vi.fn(async () => 'Monster´s Volley Club') }));
 vi.mock('../services/whatsapp-campanas.service', () => ({ RESPONSABILIDAD: {} }));

@@ -1,43 +1,12 @@
 import { Router, Request, Response } from 'express';
 import { supabase } from '../../config/supabase';
 import { validarCapturaBiomecanica, validarGrantBiomecanico } from './biomechAlcance';
+import { sanearReps } from '../../services/biomech-reps';
+import { analizarSerie } from '../../services/biomech-score';
 
 const router = Router();
 
 // ── HELPERS ────────────────────────────────────────────────────────────────────
-
-function computeFlags(
-    metrics: Record<string, number>,
-    thresholds: Record<string, number>
-): Array<{ metric: string; value: number; threshold: number; severity: 'warning' | 'critical' }> {
-    const flags: Array<{ metric: string; value: number; threshold: number; severity: 'warning' | 'critical' }> = [];
-
-    if (metrics.knee_valgus_angle !== undefined && thresholds.knee_valgus_threshold_deg !== undefined) {
-        if (metrics.knee_valgus_angle > thresholds.knee_valgus_threshold_deg) {
-            flags.push({
-                metric: 'knee_valgus_angle', value: metrics.knee_valgus_angle,
-                threshold: thresholds.knee_valgus_threshold_deg,
-                severity: metrics.knee_valgus_angle > thresholds.knee_valgus_threshold_deg * 1.5 ? 'critical' : 'warning',
-            });
-        }
-    }
-    if (metrics.squat_depth !== undefined && thresholds.min_squat_depth_ratio !== undefined) {
-        if (metrics.squat_depth < thresholds.min_squat_depth_ratio) {
-            flags.push({ metric: 'squat_depth', value: metrics.squat_depth, threshold: thresholds.min_squat_depth_ratio, severity: 'warning' });
-        }
-    }
-    if (metrics.lumbar_hyperextension !== undefined && thresholds.max_lumbar_hyperextension_deg !== undefined) {
-        if (metrics.lumbar_hyperextension > thresholds.max_lumbar_hyperextension_deg) {
-            flags.push({ metric: 'lumbar_hyperextension', value: metrics.lumbar_hyperextension, threshold: thresholds.max_lumbar_hyperextension_deg, severity: 'critical' });
-        }
-    }
-    if (metrics.shoulder_compensation !== undefined && thresholds.max_shoulder_elevation_deg !== undefined) {
-        if (metrics.shoulder_compensation > thresholds.max_shoulder_elevation_deg) {
-            flags.push({ metric: 'shoulder_compensation', value: metrics.shoulder_compensation, threshold: thresholds.max_shoulder_elevation_deg, severity: 'warning' });
-        }
-    }
-    return flags;
-}
 
 async function upsertBaseline(athleteId: string, metrics: Record<string, number>, isAssessment: boolean): Promise<void> {
     const weight = isAssessment ? 5 : 1;
@@ -165,7 +134,7 @@ router.post('/biomech/captures/:captureId/analyze', async (req: Request, res: Re
     try {
         const { captureId } = req.params;
         const { id: athleteId } = req.user;
-        const { metrics, rep_count, is_assessment } = req.body;
+        const { metrics, rep_count, reps, is_assessment } = req.body;
 
         if (!metrics || typeof metrics !== 'object') return res.status(400).json({ error: 'metrics es requerido (objeto con valores numéricos).' });
 
@@ -180,10 +149,10 @@ router.post('/biomech/captures/:captureId/analyze', async (req: Request, res: Re
             .from('exercise_analyzers').select('thresholds, name').eq('code', (capture as any).analyzer_code).maybeSingle();
 
         const thresholds: Record<string, number> = (analyzer as any)?.thresholds ?? {};
-        const flags = computeFlags(metrics, thresholds);
-
-        const criticalFlags = flags.filter(f => f.severity === 'critical').length;
-        const quality_rating = criticalFlags >= 2 ? 'poor' : criticalFlags === 1 ? 'acceptable' : 'good';
+        // Las repeticiones viajan aparte de `metrics` (que solo trae números para banderas y línea base).
+        const repsGuardadas = sanearReps(reps);
+        // Banderas, puntaje 0–100 por repetición y de la serie, y consejo principal (F2). Puro, sin IA.
+        const { flags, score, reps: repsPunt, quality_rating } = analizarSerie(metrics, thresholds, repsGuardadas);
 
         const analyzerName = (analyzer as any)?.name ?? (capture as any).analyzer_code;
         const summary = flags.length === 0
@@ -192,7 +161,7 @@ router.post('/biomech/captures/:captureId/analyze', async (req: Request, res: Re
 
         const { data: analysis, error: analysisError } = await supabase
             .from('biomech_analyses')
-            .insert({ capture_id: captureId, analyzer_code: (capture as any).analyzer_code, rep_count: rep_count ?? null, metrics, flags, summary, quality_rating, processed_at: new Date().toISOString() })
+            .insert({ capture_id: captureId, analyzer_code: (capture as any).analyzer_code, rep_count: rep_count ?? null, metrics: { ...metrics, ...(repsPunt.length > 0 ? { reps: repsPunt } : {}), ...(score ? { score } : {}) }, flags, summary, quality_rating, processed_at: new Date().toISOString() })
             .select().single();
 
         if (analysisError) throw analysisError;

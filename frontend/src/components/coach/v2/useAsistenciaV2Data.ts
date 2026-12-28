@@ -47,6 +47,8 @@ export interface SesionDelDia {
   opciones?: OpcionClase[];
   /** Plan sin clase programada ese día. */
   sinClase?: boolean;
+  /** MOD-37: lesiones del club vigentes ese día (solo listas de equipo; vacío sin el flag). */
+  injuries?: { id: string; subject_type: string; subject_id: string; started_on: string; expected_return_on: string | null; body_zone: string }[];
 }
 
 /**
@@ -156,11 +158,12 @@ export function useOrigenClase(sessionId: string | null) {
   });
 }
 
-export function useRoster(tipo: 'team' | 'offering' | null, id: string | null) {
-  return useQuery<RosterRespuesta>({
-    queryKey: ['v2-asis-roster', tipo, id],
+/** Misma consulta para la pantalla y para la precarga del día (lib/offline): una sola definición. */
+export function rosterQueryOptions(tipo: 'team' | 'offering' | null, id: string | null) {
+  return {
+    queryKey: ['v2-asis-roster', tipo, id] as const,
     enabled: !!tipo && !!id,
-    queryFn: () => conCache(`roster:${tipo}:${id}`, async () => {
+    queryFn: (): Promise<RosterRespuesta> => conCache(`roster:${tipo}:${id}`, async () => {
       const r = await bffClient.get<RosterRespuesta & { bookings?: any[] }>(`/api/v1/attendance/roster/${tipo}/${id}`);
       // Reservas de gente que no está en el roster: se suman, como en la versión clásica.
       const base = [...(r.athletes ?? [])];
@@ -179,20 +182,25 @@ export function useRoster(tipo: 'team' | 'offering' | null, id: string | null) {
       base.sort((a, b) => a.full_name.localeCompare(b.full_name));
       return { athletes: base, atletas_sin_equipo: r.atletas_sin_equipo, atletas_pausados: r.atletas_pausados };
     }),
-  });
+  };
 }
 
-export function useSesionDelDia(ctx: ContextoLista | null, fecha: string) {
-  return useQuery<SesionDelDia>({
-    queryKey: ['v2-asis-sesion', ctx ? claveContexto(ctx) : null, fecha],
+export function useRoster(tipo: 'team' | 'offering' | null, id: string | null) {
+  return useQuery<RosterRespuesta>(rosterQueryOptions(tipo, id));
+}
+
+/** Misma consulta para la pantalla y para la precarga del día (lib/offline): una sola definición. */
+export function sesionDelDiaQueryOptions(ctx: ContextoLista | null, fecha: string) {
+  return {
+    queryKey: ['v2-asis-sesion', ctx ? claveContexto(ctx) : null, fecha] as const,
     enabled: !!ctx,
-    queryFn: () => conCache(`sesion:${ctx ? claveContexto(ctx) : ''}:${fecha}`, async (): Promise<SesionDelDia> => {
+    queryFn: (): Promise<SesionDelDia> => conCache(`sesion:${ctx ? claveContexto(ctx) : ''}:${fecha}`, async (): Promise<SesionDelDia> => {
       if (!ctx) return { session: null, records: [] };
       if (ctx.tipo === 'team') {
         const r = await bffClient.get<SesionDelDia & { reason?: string; sessions?: OpcionClase[] }>(`/api/v1/attendance/session/${ctx.id}?date=${fecha}`);
         // Varios bloques ese día: el BFF responde 200 con la lista para elegir.
-        if (r.reason === 'multiple_sessions_today') return { session: null, records: [], varias: true, opciones: r.sessions ?? [] };
-        return { session: r.session ?? null, records: r.records ?? [] };
+        if (r.reason === 'multiple_sessions_today') return { session: null, records: [], varias: true, opciones: r.sessions ?? [], injuries: r.injuries ?? [] };
+        return { session: r.session ?? null, records: r.records ?? [], injuries: r.injuries ?? [] };
       }
       let sesiones: any[] = [];
       if (ctx.tipo === 'session') {
@@ -215,7 +223,11 @@ export function useSesionDelDia(ctx: ContextoLista | null, fecha: string) {
       if (rErr) throw rErr;
       return { session, records: records ?? [] };
     }),
-  });
+  };
+}
+
+export function useSesionDelDia(ctx: ContextoLista | null, fecha: string) {
+  return useQuery<SesionDelDia>(sesionDelDiaQueryOptions(ctx, fecha));
 }
 
 export interface HistorialV2 {
@@ -241,6 +253,12 @@ export async function registrosPorEquipoYDia(pares: { teamId: string; fecha: str
   }
   return out;
 }
+
+/**
+ * `attendance_records.excuse_reason` nace en 20261125190617 (aún sin aplicar en la base viva).
+ * Se intenta leer; si la base responde 42703 se recuerda y se lee como antes, sin reintentar en cada carga.
+ */
+let columnaMotivoExiste: boolean | null = null;
 
 /** Últimos 90 días de listas del coach (sus equipos y sus clases de plan). */
 export function useHistorial(schoolId: string | null, hoy: string, equipos: EquipoV2[], staffId: string | null, habilitado: boolean) {
@@ -269,11 +287,17 @@ export function useHistorial(schoolId: string | null, hoy: string, equipos: Equi
       if (ids.length) {
         // La administración los lee directo; al coach la RLS viva de attendance_records
         // no se los muestra (por eso la versión clásica lee la lista del equipo por el BFF).
-        const { data: recs } = await (supabase as any)
-          .from('attendance_records')
-          .select('session_id, child_id, user_id, unregistered_athlete_id, status')
-          .in('session_id', ids)
-          .limit(5000);
+        const leer = (cols: string) => (supabase as any)
+          .from('attendance_records').select(cols).in('session_id', ids).limit(5000);
+        const base = 'session_id, child_id, user_id, unregistered_athlete_id, status';
+        const intento = await leer(columnaMotivoExiste === false ? base : `${base}, excuse_reason`);
+        let recs = intento.data;
+        if (intento.error?.code === '42703') {
+          columnaMotivoExiste = false;
+          recs = (await leer(base)).data;
+        } else if (!intento.error && columnaMotivoExiste === null) {
+          columnaMotivoExiste = true;
+        }
         for (const r of (recs ?? []) as any[]) {
           const l = porSesion.get(r.session_id) ?? [];
           l.push(r);

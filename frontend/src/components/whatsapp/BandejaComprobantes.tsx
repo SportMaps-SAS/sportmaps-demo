@@ -51,6 +51,7 @@ import { CheckCircle2, ChevronDown, FileText, Loader2, MessageSquare, RefreshCw,
 import { TipoDeContactoDialog } from './TipoDeContactoDialog';
 import { esMarcaNoFamilia, TEXTO_DE_MARCA, type MarcaDeContacto, type OpcionDeTipo } from './tipoDeContacto';
 import { agruparRafagas, textoDeRafaga } from './bandejaRafagas';
+import { detalleLegible } from '@/lib/whatsapp/motivosLegibles';
 
 type Grupo = 'accion' | 'revisar' | 'informativo';
 
@@ -310,7 +311,7 @@ export function BandejaComprobantes({ schoolId, onVerChat, onCambio }: {
                         </span>
                     </div>
                     <Badge variant="outline" className="font-normal">{f.etiqueta}</Badge>
-                    {f.detalle && <p className="text-xs text-muted-foreground line-clamp-2">{f.detalle}</p>}
+                    {f.detalle && <p className="text-xs text-muted-foreground line-clamp-2">{detalleLegible(f.detalle)}</p>}
                     {f.media_caption && <p className="text-xs italic line-clamp-2">«{f.media_caption}»</p>}
                     {!f.archivo_url && f.grupo !== 'informativo' && (
                         <p className="text-xs text-muted-foreground">El archivo no se guardó: míralo en el chat.</p>

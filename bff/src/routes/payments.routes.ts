@@ -29,6 +29,9 @@ import { buildVerdictContext } from '../services/receipt-context.service';
 import { debitoEnCurso, MENSAJE_DEBITO_EN_CURSO } from '../services/autopay.service';
 import { saldoPorCobrar, ESTADOS_PAGABLES_EN_LINEA } from '../utils/saldo-cobro';
 import { validarLlaveCheckoutEscuela, MENSAJE_CHECKOUT_NO_DISPONIBLE } from '../services/wompi-llave-checkout.guard';
+import { sellarComprobante, respuestaDelSellado, limiteSellado } from '../services/comprobante-sellado.service';
+import { adjuntarSoporte } from '../services/adjuntar-soporte.service';
+import { userClient } from '../utils/userClient';
 
 const router = Router();
 
@@ -596,6 +599,7 @@ router.post(
                 try {
                     const ctx = await buildVerdictContext(schoolId, {
                         referenceNorm,
+                        reference: result.reference ?? null,
                         imageSha256: hash,
                         expectedAmount,
                         paymentId,
@@ -639,6 +643,80 @@ router.post(
                 detail: err.message,
             });
         }
+    },
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /:id/sellar-comprobante — el SERVIDOR lee el comprobante guardado
+// ─────────────────────────────────────────────────────────────────────────────
+// Spec docs/specs/seguridad-veredicto-comprobante-plan.md §3.3. El frontend lo
+// llama SIEMPRE después de guardar el comprobante (con o sin veredicto en la
+// vista previa). Lee el archivo GUARDADO, calcula la huella real y el veredicto
+// con el monto y la categoría del cobro, y escribe con service role. Nada del
+// body cuenta: ni monto esperado, ni categoría, ni huella.
+//
+// /extract-receipt queda como vista previa (bloquea en la pantalla, no escribe).
+//
+// Auth: JWT liviano (las familias no son school_members). La autorización fina
+// (familia del cobro o administración de la escuela) vive en el servicio.
+// Cupo propio (limiteSellado): 10/min por IP real, compartido con /glosas/auto-evaluate.
+
+const PaymentIdSchema = z.string().uuid();
+
+router.post(
+    '/:id/sellar-comprobante',
+    limiteSellado,
+    async (req: AuthenticatedRequest, res: Response) => {
+        const authHeader = req.headers.authorization;
+        if (!authHeader?.startsWith('Bearer ')) {
+            return res.status(401).json({ error: 'Token de autorizacion requerido.' });
+        }
+        const { data: { user }, error: authError } = await supabaseAnonClient.auth.getUser(authHeader.split(' ')[1]);
+        if (authError || !user) {
+            return res.status(401).json({ error: 'Token invalido o expirado.' });
+        }
+        const id = PaymentIdSchema.safeParse(req.params.id);
+        if (!id.success) return res.status(400).json({ error: 'paymentId invalido' });
+
+        const r = await sellarComprobante(id.data, { uid: user.id }, req.log);
+        const { status, body } = respuestaDelSellado(r);
+        return res.status(status).json(body);
+    },
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /:id/attach-receipt — adjuntar el soporte a un pago YA registrado
+// ─────────────────────────────────────────────────────────────────────────────
+// Spec docs/specs/adjuntar-soporte-a-pago-registrado.md. El frontend sube el archivo a
+// `payment-receipts` ({uid}/…) y manda solo la ruta (+ nota opcional). El servidor lee el archivo
+// guardado, calcula la huella y la lectura (informativa) y llama la RPC `adjuntar_soporte_a_pago`
+// CON LA SESIÓN del usuario (la RPC valida la administración de la escuela con auth.uid()).
+// No cambia plata. Mismo cupo que el sellado (cada llamada puede costar una lectura de OCR).
+router.post(
+    '/:id/attach-receipt',
+    limiteSellado,
+    async (req: AuthenticatedRequest, res: Response) => {
+        const authHeader = req.headers.authorization;
+        if (!authHeader?.startsWith('Bearer ')) {
+            return res.status(401).json({ error: 'Token de autorizacion requerido.' });
+        }
+        const { data: { user }, error: authError } = await supabaseAnonClient.auth.getUser(authHeader.split(' ')[1]);
+        if (authError || !user) {
+            return res.status(401).json({ error: 'Token invalido o expirado.' });
+        }
+        const id = PaymentIdSchema.safeParse(req.params.id);
+        if (!id.success) return res.status(400).json({ error: 'paymentId invalido' });
+
+        const uc = userClient(req);
+        const r = await adjuntarSoporte(
+            id.data, user.id, (req.body ?? {}) as { receipt_url?: unknown; nota?: unknown },
+            (name, args) => uc.rpc(name, args), req.log,
+        );
+        if (r.ok === false) return res.status(r.status).json({ error: r.error, code: r.code });
+        return res.status(200).json({
+            ok: true, receiptUrl: r.receiptUrl, valorLeido: r.valorLeido, valorPagado: r.valorPagado,
+            aviso: r.aviso, mesCerrado: r.mesCerrado,
+        });
     },
 );
 

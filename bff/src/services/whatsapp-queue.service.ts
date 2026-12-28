@@ -26,6 +26,9 @@ const MIME_ACEPTADOS = new Set([
     'image/jpeg', 'image/png', 'image/webp', 'application/pdf',
 ]);
 
+import { ESPERAR_RAFAGA_COMPROBANTE_MS, TOPE_RAFAGA_COMPROBANTE_MS } from './whatsapp-cola-espera';
+export { ESPERAR_RAFAGA_COMPROBANTE_MS, TOPE_RAFAGA_COMPROBANTE_MS };
+
 /** Tipos de mensaje que pueden traer un comprobante. */
 const TIPOS_CON_ARCHIVO = new Set(['image', 'document']);
 
@@ -65,6 +68,25 @@ export async function encolarAdjunto(
         return 'mime_rechazado';
     }
 
+    // (H3, Monster 2026-11-18) Una imagen o un PDF SIN pie no se procesa de inmediato: la familia suele escribir
+    // de qué es y de quién un minuto después («Sara Valentina … mensualidad y camisetas»), y el worker decidía en
+    // el mismo segundo sin ese texto. `next_retry_at` la deja ESPERAR_RAFAGA_COMPROBANTE_MS (wa_queue_claim no
+    // toma una fila pendiente antes de su `next_retry_at`); los textos de la ventana se leen al procesar. Con pie,
+    // como siempre.
+    //
+    // (M-1, 2026-11-27) La espera es POR CONTACTO y cuenta desde su ÚLTIMA imagen: las fotos del mismo contacto que
+    // siguen esperando corren su `next_retry_at` a la de esta (4 fotos a t0, +20, +40 y +55 s salen juntas a los
+    // +145 s, en un solo tick y un solo resumen). Y una foto CON pie no se adelanta a una sin pie anterior del mismo
+    // contacto que sigue esperando: espera con ella (el orden y la respuesta única se conservan).
+    const sinPie = !String(msg.mediaCaption ?? '').trim();
+    const enEspera = await filasEsperandoDelContacto(integration.id, msg.contactWaId);
+    // (D8, auditoría 5) Con tope: nunca más de TOPE_RAFAGA_COMPROBANTE_MS desde la PRIMERA imagen que sigue esperando.
+    const ahoraMs = Date.now();
+    const primera = enEspera.reduce((m, f) => Math.min(m, Number.isFinite(f.creada) ? f.creada : ahoraMs), ahoraMs);
+    const esperaHasta = sinPie || enEspera.length
+        ? new Date(Math.max(Math.min(ahoraMs + ESPERAR_RAFAGA_COMPROBANTE_MS, primera + TOPE_RAFAGA_COMPROBANTE_MS), ahoraMs)).toISOString()
+        : null;
+
     // `ignoreDuplicates` => ON CONFLICT DO NOTHING. Con `.select()`, `data` trae
     // SOLO las filas realmente insertadas: ese es el RETURNING que decide si
     // acusamos recibo.
@@ -83,6 +105,7 @@ export async function encolarAdjunto(
                 media_caption: msg.mediaCaption,
                 text_body: msg.textBody,
                 status: 'pending',
+                ...(esperaHasta ? { next_retry_at: esperaHasta } : {}),
             },
             { onConflict: 'wa_message_id', ignoreDuplicates: true },
         )
@@ -99,6 +122,40 @@ export async function encolarAdjunto(
         return 'duplicado';
     }
 
+    if (esperaHasta && enEspera.length) {
+        // Las anteriores del mismo contacto esperan hasta la nueva marca (solo si siguen esperando: el worker no las
+        // tomó todavía y no son reintentos con su propio backoff).
+        await supabase.from('whatsapp_inbound_queue')
+            .update({ next_retry_at: esperaHasta })
+            .in('id', enEspera.map((f) => f.id))
+            .eq('status', 'pending')
+            .gt('next_retry_at', new Date().toISOString())
+            .then(undefined, () => undefined);
+    }
+
     log?.info?.({ queueId: data[0].id, waMessageId: msg.waMessageId }, '[wa-queue] encolado');
     return 'encolado';
+}
+
+/**
+ * (M-1) Las filas del contacto que siguen esperando la ráfaga: `pending`, sin reintentos y con `next_retry_at` en
+ * el futuro. Una lectura acotada por integración + teléfono + estado (pocas filas). Nunca lanza: ante un error, [].
+ */
+async function filasEsperandoDelContacto(integrationId: string, waPhone: string): Promise<{ id: string; creada: number }[]> {
+    try {
+        const { data, error } = await supabase.from('whatsapp_inbound_queue')
+            .select('id, created_at')
+            .eq('integration_id', integrationId)
+            .eq('wa_phone_number', waPhone)
+            .eq('status', 'pending')
+            .eq('retries', 0)
+            .gt('next_retry_at', new Date().toISOString())
+            .limit(20);
+        if (error || !Array.isArray(data)) return [];
+        return (data as { id: string; created_at?: string | null }[])
+            .filter((f) => !!f.id)
+            .map((f) => ({ id: f.id, creada: f.created_at ? Date.parse(f.created_at) : NaN }));
+    } catch {
+        return [];
+    }
 }

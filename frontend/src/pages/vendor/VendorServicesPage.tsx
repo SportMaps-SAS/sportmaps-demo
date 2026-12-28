@@ -156,7 +156,7 @@ export default function VendorServicesPage() {
                   </div>
                 </div>
                 <div className="flex gap-2 items-start">
-                  <Button variant="ghost" size="icon" disabled title="Edicion proximamente">
+                  <Button variant="ghost" size="icon" disabled title="Pronto podrás editar el servicio desde aquí">
                     <Edit className="h-4 w-4" />
                   </Button>
                   <Button variant="ghost" size="icon" onClick={() => handleDeactivate(service.id)}>

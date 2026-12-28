@@ -1,0 +1,24 @@
+{
+  "name": "monster_retoma_vacacional",
+  "language": "es_CO",
+  "category": "MARKETING",
+  "components": [
+    {
+      "type": "BODY",
+      "text": "¡Hola {{1}}! 🏐 Hace poco nos escribiste por el Vacacional de Voleibol de Monster´s Volley Club. Sigue abierto hasta el 11 de diciembre en el Parque Pinar de Suba 2: martes, miércoles y jueves de 8 a 11 a. m. Te inscribes por semanas y la camiseta va incluida. ¿Te ayudamos a separar el cupo?",
+      "example": { "body_text": [["Carolina"]] }
+    },
+    {
+      "type": "FOOTER",
+      "text": "Puedes dejar de recibir promociones cuando quieras"
+    },
+    {
+      "type": "BUTTONS",
+      "buttons": [
+        { "type": "QUICK_REPLY", "text": "Sí, quiero el cupo" },
+        { "type": "QUICK_REPLY", "text": "Más adelante" },
+        { "type": "QUICK_REPLY", "text": "No recibir más" }
+      ]
+    }
+  ]
+}

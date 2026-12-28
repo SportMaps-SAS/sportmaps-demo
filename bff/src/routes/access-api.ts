@@ -2,9 +2,10 @@ import { Router, Response } from 'express';
 import { supabase } from '../config/supabase';
 import { requireAuth, requireRole, auditLog, AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { invalidateDeviceCache, invalidateMappingCache, reprocessPinEventsForHourBank, getHourBankSettings, computeHourBankBilledMinutes, formatHourBankMinutes } from './access-adms';
-import { getAccessBlockMechanism, buildBlockCommand, computeIsBlocked, athleteKey, BLOCK_COMMAND_TYPES } from '../utils/accessBlockMechanism';
+import { getAccessBlockMechanism, buildBlockCommand, computeIsBlocked, devicesForBlock, athleteKey, BLOCK_COMMAND_TYPES } from '../utils/accessBlockMechanism';
 import { confirmarSugeridas } from '../services/hour-bank-overage-auto.service';
 import { normalizarEscalones } from '../services/hour-bank-balance-notices.shared';
+import { HourBankExemptError, listarDiasDeEvento, crearDiaDeEvento, cancelarDiaDeEvento, devolverHorasDeVisita, descontarHorasManual, darHorasSinCobro } from '../services/hour-bank-exempt-days.service';
 import { wakeSchool } from '../services/bridgeWsHub';
 import fs from 'fs';
 import path from 'path';
@@ -836,12 +837,15 @@ router.post('/set-access-group', requireAuth, requireRole('owner', 'admin', 'sch
     if (!pin || ![1, 2].includes(group)) {
       return res.status(400).json({ error: 'pin y group (1 o 2) son requeridos' });
     }
-    const { data: devices } = await supabase
+    const { data: allDevices } = await supabase
       .from('turnstile_devices').select('id, direction')
       .eq('school_id', schoolId).eq('is_active', true);
-    if (!devices?.length) return res.status(404).json({ error: 'Sin dispositivos activos' });
+    if (!allDevices?.length) return res.status(404).json({ error: 'Sin dispositivos activos' });
 
     const mechanism = await getAccessBlockMechanism(schoolId);
+    // 'delete_restore' solo actúa sobre el lector de entrada; los demás mecanismos, sobre todos.
+    const devices = devicesForBlock(mechanism, allDevices as any[]);
+    if (!devices.length) return res.status(404).json({ error: 'Sin lector de entrada activo para bloquear' });
     const { command_type, metadata } = buildBlockCommand(mechanism, pin, group === 2 ? 'block' : 'unblock');
 
     const commands = devices.map((d: any) => ({
@@ -925,10 +929,10 @@ router.get('/overdue', requireAuth, requireRole('owner', 'admin', 'school_admin'
 
     const { data: activeDevices } = await supabase
       .from('turnstile_devices')
-      .select('id')
+      .select('id, direction')
       .eq('school_id', schoolId)
       .eq('is_active', true);
-    const activeDeviceIds = (activeDevices || []).map((d: any) => d.id as string);
+    const activeDeviceIds = devicesForBlock(mechanism, (activeDevices || []) as any[]).map((d: any) => d.id as string);
 
     const { data: lastCmds } = await supabase
       .from('device_commands')
@@ -1053,8 +1057,35 @@ router.get('/hour-bank-visits', requireAuth, async (req: AuthenticatedRequest, r
       .limit(100);
 
     if (error) return res.status(500).json({ error: 'Error al listar visitas' });
+    if (!visits || visits.length === 0) return res.json({ visits: [] });
 
-    return res.json({ visits: visits ?? [] });
+    // Nombre del deportista y su plan: sin esto la bandeja solo mostraba
+    // «Entrada: fecha» y la escuela no sabía de quién era cada visita.
+    // Lectura en lote (.in), mismo patrón que /hour-bank-overage-charges.
+    const enrollmentIds = [...new Set(visits.map((v: any) => v.enrollment_id))];
+    const { data: enrollments } = await supabase.from('enrollments')
+      .select('id, child_id, user_id, unregistered_athlete_id, offering_plans(name)')
+      .in('id', enrollmentIds);
+    const childIds = [...new Set((enrollments ?? []).map((e: any) => e.child_id).filter(Boolean))];
+    const userIds  = [...new Set((enrollments ?? []).map((e: any) => e.user_id).filter(Boolean))];
+    const uaIds    = [...new Set((enrollments ?? []).map((e: any) => e.unregistered_athlete_id).filter(Boolean))];
+    const empty = Promise.resolve({ data: [] as any[] });
+    const [{ data: children }, { data: profiles }, { data: uas }] = await Promise.all([
+      childIds.length ? supabase.from('children').select('id, full_name').in('id', childIds) : empty,
+      userIds.length  ? supabase.from('profiles').select('id, full_name').in('id', userIds) : empty,
+      uaIds.length    ? supabase.from('unregistered_athletes').select('id, full_name').in('id', uaIds) : empty,
+    ]);
+    const nameOf: Record<string, string> = {};
+    for (const x of [...(children ?? []), ...(profiles ?? []), ...(uas ?? [])] as any[]) nameOf[x.id] = x.full_name;
+    const enrMap: Record<string, any> = Object.fromEntries((enrollments ?? []).map((e: any) => [e.id, e]));
+
+    return res.json({
+      visits: visits.map((v: any) => {
+        const e = enrMap[v.enrollment_id];
+        const athleteId = e?.child_id ?? e?.user_id ?? e?.unregistered_athlete_id;
+        return { ...v, athlete_name: (athleteId && nameOf[athleteId]) || null, plan_name: e?.offering_plans?.name ?? null };
+      }),
+    });
   } catch (err: any) {
     return res.status(500).json({ error: 'Error al listar visitas del banco de horas' });
   }
@@ -1152,6 +1183,13 @@ router.patch('/hour-bank-visits/:id/correct', requireAuth, async (req: Authentic
     const { error: recomputeError } = await supabase.rpc('recompute_hour_bank_overage', { p_period_id: visit.period_id });
     if (recomputeError) console.error('[hour-bank] no se pudo recalcular el cargo por horas de más:', recomputeError.message);
 
+    // Día de evento (20261123083815): si la visita empezó en un día marcado como
+    // evento, el trigger de la base la dejó en 0 y devolvió el consumo.
+    const { data: finalVisit } = await supabase.from('hour_bank_visits').select('billed_minutes').eq('id', id).maybeSingle();
+    if (billedMinutes > 0 && finalVisit?.billed_minutes === 0) {
+      return res.json({ success: true, billed_minutes: 0, exempt_day: true });
+    }
+
     // D-10: mismo patrón de notificación que closeHourBankVisit (F3) y que
     // payment_overdue — solo avisa, sin bloqueo automático.
     const available = (moveResult as any)?.available_minutes;
@@ -1172,6 +1210,77 @@ router.patch('/hour-bank-visits/:id/correct', requireAuth, async (req: Authentic
     return res.json({ success: true, billed_minutes: billedMinutes, available_minutes: available });
   } catch (err: any) {
     return res.status(500).json({ error: 'Error al corregir la visita' });
+  }
+});
+
+// ─── Banco de horas — días de evento sin descuento y devolución de una visita ─
+// Migración 20261123083815. Solo owner, igual que el resto de la bandeja (D-8).
+// El día de evento lo hace cumplir un trigger en la base; acá solo se administra.
+
+function responderErrorDeEvento(res: Response, err: unknown, porDefecto: string) {
+  if (err instanceof HourBankExemptError) return res.status(err.status).json({ error: err.message });
+  return res.status(500).json({ error: porDefecto });
+}
+
+router.get('/hour-bank-exempt-days', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    if (req.role !== 'owner') return res.status(403).json({ error: 'Solo el owner de la escuela puede ver los días de evento' });
+    return res.json({ days: await listarDiasDeEvento(req.schoolId) });
+  } catch (err) {
+    return responderErrorDeEvento(res, err, 'Error al listar los días de evento');
+  }
+});
+
+router.post('/hour-bank-exempt-days', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    if (req.role !== 'owner') return res.status(403).json({ error: 'Solo el owner de la escuela puede marcar un día de evento' });
+    return res.json(await crearDiaDeEvento(req.schoolId, req.user.id, req.body));
+  } catch (err) {
+    return responderErrorDeEvento(res, err, 'Error al guardar el día de evento');
+  }
+});
+
+router.delete('/hour-bank-exempt-days/:id', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    if (req.role !== 'owner') return res.status(403).json({ error: 'Solo el owner de la escuela puede quitar un día de evento' });
+    await cancelarDiaDeEvento(req.schoolId, req.user.id, String(req.params.id));
+    return res.json({ success: true });
+  } catch (err) {
+    return responderErrorDeEvento(res, err, 'Error al quitar el día de evento');
+  }
+});
+
+router.post('/hour-bank-visits/:id/waive', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    if (req.role !== 'owner') return res.status(403).json({ error: 'Solo el owner de la escuela puede devolver las horas de una visita' });
+    const r = await devolverHorasDeVisita(req.schoolId, req.user.id, String(req.params.id), (req.body ?? {}).reason);
+    return res.json({ success: true, ...r });
+  } catch (err) {
+    return responderErrorDeEvento(res, err, 'Error al devolver las horas de la visita');
+  }
+});
+
+// «Descontar horas»: el owner le resta horas al banco de una inscripción, con motivo (visita manual).
+router.post('/hour-bank/enrollments/:enrollmentId/deduct', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    if (req.role !== 'owner') return res.status(403).json({ error: 'Solo el owner de la escuela puede descontar horas' });
+    const b = (req.body ?? {}) as { minutes?: unknown; reason?: unknown };
+    const r = await descontarHorasManual(req.schoolId, req.user.id, String(req.params.enrollmentId), b.minutes, b.reason);
+    return res.status(201).json({ success: true, ...r });
+  } catch (err) {
+    return responderErrorDeEvento(res, err, 'Error al descontar las horas');
+  }
+});
+
+// «Dar horas»: el owner le suma horas al banco de una inscripción SIN cobro (recuperar clases por incapacidad).
+router.post('/hour-bank/enrollments/:enrollmentId/grant', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    if (req.role !== 'owner') return res.status(403).json({ error: 'Solo el owner de la escuela puede dar horas' });
+    const b = (req.body ?? {}) as { minutes?: unknown; reason?: unknown; period?: unknown; reference?: unknown };
+    const r = await darHorasSinCobro(req.schoolId, req.user.id, String(req.params.enrollmentId), b.minutes, b.reason, b.period, b.reference);
+    return res.status(201).json({ success: true, ...r });
+  } catch (err) {
+    return responderErrorDeEvento(res, err, 'Error al dar las horas');
   }
 });
 
@@ -1636,13 +1745,18 @@ router.get('/student-report/:enrollmentId', requireAuth, async (req: Authenticat
     let hourBank: any = { has_hours_plan: false };
     const { data: periodId } = await supabase.rpc('get_or_open_hour_bank_period', { p_enrollment_id: enrollmentId });
     if (periodId) {
-      const { data: visits } = await supabase
+      // waived_* llegan con la migración 20261123083815; si aún no está
+      // aplicada, el reporte sigue saliendo con las columnas de siempre.
+      const leerVisitas = (columnas: string) => supabase
         .from('hour_bank_visits')
-        .select('id, status, started_at, ended_at, billed_minutes, auto_closed')
+        .select(columnas)
         .eq('enrollment_id', enrollmentId)
         .gte('started_at', startUTC)
         .lt('started_at', endUTC)
         .order('started_at', { ascending: false });
+      const BASE_VISITA = 'id, status, started_at, ended_at, billed_minutes, auto_closed';
+      let { data: visits, error: errVisitas } = await leerVisitas(`${BASE_VISITA}, waived_minutes, waive_reason`);
+      if (errVisitas) ({ data: visits } = await leerVisitas(BASE_VISITA));
 
       const { data: reservations } = await supabase
         .from('hour_bank_reservations')
@@ -1652,7 +1766,8 @@ router.get('/student-report/:enrollmentId', requireAuth, async (req: Authenticat
         .lte('reservation_date', to)
         .order('reservation_date', { ascending: false });
 
-      hourBank = { has_hours_plan: true, visits: visits || [], reservations: reservations || [] };
+      // can_waive: «No descontar» es solo del owner (el BFF lo vuelve a exigir).
+      hourBank = { has_hours_plan: true, visits: visits || [], reservations: reservations || [], can_waive: req.role === 'owner' };
     }
 
     return res.json({

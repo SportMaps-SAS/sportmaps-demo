@@ -67,6 +67,7 @@ const ROLE_LABELS: Record<string, string> = {
     athlete: 'Atleta',
     reporter: 'Auditor',
     viewer: 'Visitante',
+    community_manager: 'Community manager',
 };
 
 const ROLE_COLORS: Record<string, string> = {

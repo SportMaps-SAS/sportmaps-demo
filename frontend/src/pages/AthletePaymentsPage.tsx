@@ -90,7 +90,7 @@ export default function AthletePaymentsPage() {
 
   // Facturas electrónicas emitidas, por payment_id (RLS deja al atleta pagador
   // leer la factura de su propio pago). Muestra el botón "Factura".
-  const [invoiceMap, setInvoiceMap] = useState<Record<string, { number: string | null; public_url: string | null }>>({});
+  const [invoiceMap, setInvoiceMap] = useState<Record<string, { number: string | null; public_url: string | null; status?: string | null }>>({});
 
   const unpaidGroups = new Map<string, string[]>();
   (payments || []).forEach((p: any) => {
@@ -133,16 +133,26 @@ export default function AthletePaymentsPage() {
       // Facturas electrónicas emitidas para estos pagos.
       const ids = (result.data || []).map((p: Payment) => p.id).filter(Boolean);
       if (ids.length > 0) {
-        const { data: invRows } = await supabase
+        const { data: invRows, error: invError } = await supabase
           .from('electronic_invoices')
           .select('payment_id, number, public_url, status')
           .in('payment_id', ids)
           .in('status', ['accepted', 'sent']);
+        if (invError) {
+          // No rompe la vista de pagos, pero no se calla: sin esto un fallo
+          // se ve como «no hay facturas».
+          console.error('Error cargando facturas electrónicas:', invError);
+          toast({
+            title: 'No pudimos cargar tus facturas',
+            description: 'Tus pagos se ven bien; las facturas pueden no aparecer. Recarga la página para reintentar.',
+            variant: 'destructive',
+          });
+        }
         setInvoiceMap(
           Object.fromEntries(
             (invRows || [])
               .filter((r: any) => r.payment_id)
-              .map((r: any) => [r.payment_id, { number: r.number, public_url: r.public_url }]),
+              .map((r: any) => [r.payment_id, { number: r.number, public_url: r.public_url, status: r.status }]),
           ),
         );
       }
@@ -645,7 +655,7 @@ function PaymentCard({ payment, formatCurrency, formatDate, onRefresh, onSelect,
   onSelect?: (payment: Payment) => void;
   onShowProof?: (url: string, concept: string, amount: number) => void;
   isSelected: boolean;
-  invoice?: { number: string | null; public_url: string | null };
+  invoice?: { number: string | null; public_url: string | null; status?: string | null };
   discountAmount?: number;
   discountEligible?: boolean;
   discountValidUntil?: string | null;
@@ -774,8 +784,11 @@ function PaymentCard({ payment, formatCurrency, formatDate, onRefresh, onSelect,
           </div>
 
           {/* Acciones: factura electrónica + comprobante */}
-          {(invoice?.public_url || payment.receipt_url) && (
+          {(invoice?.public_url || invoice?.status === 'sent' || payment.receipt_url) && (
             <div className="flex flex-col gap-2 shrink-0 self-center">
+              {invoice && !invoice.public_url && invoice.status === 'sent' && (
+                <span className="text-xs text-muted-foreground text-center">Factura en proceso</span>
+              )}
               {invoice?.public_url && (
                 <Button
                   variant="outline" size="sm"

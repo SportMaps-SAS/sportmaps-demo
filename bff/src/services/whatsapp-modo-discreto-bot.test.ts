@@ -92,6 +92,7 @@ vi.mock('./avisos-correo.service', async () => {
 });
 
 import { runBotTurn, atenderDesconocido, revisarRetomas } from './whatsapp-bot.service';
+import { correrComoRetoma } from './whatsapp-retoma-silencio';
 
 const INTEGRATION = { id: 'int-1', school_id: 'school-1' } as any;
 const CONV = 'conv-1';
@@ -262,5 +263,45 @@ describe('retoma', () => {
     it('en modo discreto el bot no retoma solo una conversación que la escuela tomó', async () => {
         base({});
         expect(await revisarRetomas()).toEqual({ revisadas: 0, respondidas: 0, reavisadas: 0 });
+    });
+});
+
+describe('retoma tras el silencio (Monster 2026-12-01): el club escribió, la familia preguntó y nadie contestó en 15 min', () => {
+    const PREGUNTA = '¿Me pasas la cuenta para pagar?';
+    const retoma = (min: number) => ({ waMessageId: `wamid.i${min}`, entranteMs: Date.now() - min * 60_000, minutos: 15 });
+    const turnoDeRetoma = (min: number) => correrComoRetoma(retoma(min), () => turno(PREGUNTA, `wamid.i${min}`));
+
+    it('el club escribió hace 10 h y no contestó la pregunta de hace 16 min → el turno normal responde', async () => {
+        base({ filasTurno: [entrante(16, PREGUNTA), ecoDeMilena(600)] });
+        await turnoDeRetoma(16);
+        expect(enviados()).toHaveLength(1);
+        expect(enviados()[0]).toMatch(/3001234567/);
+    });
+
+    it('control: el mismo mensaje FUERA de una retoma sigue callado (12 h de modo discreto)', async () => {
+        base({ filasTurno: [entrante(16, PREGUNTA), ecoDeMilena(600)] });
+        await turno(PREGUNTA, 'wamid.i16');
+        expect(enviados()).toHaveLength(0);
+    });
+
+    it('el club contestó después de la pregunta → nada', async () => {
+        base({ filasTurno: [entrante(16, PREGUNTA), ecoDeMilena(600), ecoDeMilena(5, 'Ya te la paso')] });
+        await turnoDeRetoma(16);
+        expect(enviados()).toHaveLength(0);
+    });
+
+    it('el club escribe MIENTRAS corre la retoma → no sale nada', async () => {
+        base({ filasTurno: [entrante(16, PREGUNTA), ecoDeMilena(600)] });
+        const resolver = h.state.resolve;
+        let lecturas = 0;
+        h.state.resolve = (table, ops) => {
+            const limite = ops.find(([n]) => n === 'limit')?.[1]?.[0];
+            if (table === 'whatsapp_messages' && limite === 120 && ++lecturas > 1) {
+                return { data: [entrante(16, PREGUNTA), ecoDeMilena(600), ecoDeMilena(0, 'Hola! ya te escribo')], count: 0, error: null };
+            }
+            return resolver(table, ops);
+        };
+        await turnoDeRetoma(16);
+        expect(enviados()).toHaveLength(0);
     });
 });

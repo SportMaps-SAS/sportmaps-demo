@@ -43,7 +43,7 @@ interface Block {
   level?:            string | null;
   mechanic?:         string | null;
   analyzer_required?: boolean;
-  analyzer_code?:    'hack_squat' | 'incline_press' | 'row';
+  analyzer_code?:    'hack_squat' | 'incline_press' | 'row' | 'squat' | 'pushup' | 'lunge' | 'pullup' | 'deadlift' | 'push_press';
   set_type?:  'normal' | 'drop_set' | 'piramidal_asc' | 'piramidal_desc' | null;
   set_config?: Array<{
     reps?:         string | null;

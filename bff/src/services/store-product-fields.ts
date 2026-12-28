@@ -36,6 +36,20 @@ export function parseStock(body: Record<string, unknown> | null | undefined): St
     return { present: true, valid: true, value: n };
 }
 
+export const TAX_RATE_ERROR = 'tax_rate (IVA) debe ser un número entre 0 y 1 (por ejemplo 0.19 para 19 %).';
+
+export type TaxRateParse = { present: false } | { present: true; valid: false } | { present: true; valid: true; value: number };
+
+/** tax_rate: fracción finita entre 0 y 1, redondeada a 4 decimales. Solo undefined = no viene; null/'' son inválidos. */
+export function parseTaxRate(body: Record<string, unknown> | null | undefined): TaxRateParse {
+    if (!body || !Object.prototype.hasOwnProperty.call(body, 'tax_rate')) return { present: false };
+    const raw = body.tax_rate;
+    if (raw === undefined) return { present: false };
+    const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+    if (!Number.isFinite(n) || n < 0 || n > 1) return { present: true, valid: false };
+    return { present: true, valid: true, value: Math.round(n * 10000) / 10000 };
+}
+
 /** Copia solo los campos permitidos del body (ignora el resto, incluido stock). */
 export function pickEditable(
     body: Record<string, unknown> | null | undefined,

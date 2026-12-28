@@ -11,6 +11,8 @@ import {
     PRODUCT_EDITABLE_FIELDS,
     VARIANT_EDITABLE_FIELDS,
     parseStock,
+    parseTaxRate,
+    TAX_RATE_ERROR,
     pickEditable,
     buildDuplicateRow,
 } from '../services/store-product-fields';
@@ -257,6 +259,10 @@ router.post('/', async (req: Request, res: Response) => {
         if (stock.present && !stock.valid) {
             return res.status(400).json({ ok: false, error: 'stock debe ser un entero mayor o igual a 0.' });
         }
+        const taxCheck = parseTaxRate(req.body);
+        if (taxCheck.present && !taxCheck.valid) {
+            return res.status(400).json({ ok: false, error: TAX_RATE_ERROR });
+        }
 
         // Tienda destino: la del body solo si el usuario la puede gestionar;
         // si no viene, la propia (o la única que gestiona).
@@ -318,7 +324,7 @@ router.post('/', async (req: Request, res: Response) => {
                 weight_grams: weight_grams || null,
                 is_digital: is_digital || false,
                 min_stock_alert: min_stock_alert || 5,
-                tax_rate: tax_rate || 0,
+                tax_rate: taxCheck.present && taxCheck.valid ? taxCheck.value : 0,
             })
             .select()
             .single();
@@ -369,6 +375,10 @@ router.patch('/:id', async (req: Request, res: Response) => {
         const stock = parseStock(req.body);
         if (stock.present && !stock.valid) {
             return res.status(400).json({ ok: false, error: 'stock debe ser un entero mayor o igual a 0.' });
+        }
+        const taxCheck = parseTaxRate(req.body);
+        if (taxCheck.present && !taxCheck.valid) {
+            return res.status(400).json({ ok: false, error: TAX_RATE_ERROR });
         }
 
         const product = await loadManagedProduct(req, id, 'id, vendor_id, vendor_profile_id, stock, product_variants(id)');

@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Loader2, Users, User } from 'lucide-react';
+import { AlertTriangle, Info, Loader2, Users, User } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { cobrosV2Activo } from '@/lib/cobrosV2Flag';
 import { Label } from '@/components/ui/label';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { useSchoolContext } from '@/hooks/useSchoolContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
 import { useToast } from '@/hooks/use-toast';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { todayColombia } from '@/lib/dateUtils';
+import { formatCurrency } from '@/lib/utils';
 import { chargeCategoryOf, type PaymentChargeCategory } from '@/lib/payment-accounts';
 import { isCobrosYPagosEnabled } from '@/lib/cobrosYPagosFlag';
 import { formatHourBankMinutes } from '@/lib/hourBank';
@@ -24,6 +27,7 @@ import {
     computeSingle,
     emptyDiscount,
     formatPesos,
+    errorDeMontoRecibido,
     newClientRequestId,
     newLineDraft,
     newPendingDraft,
@@ -71,7 +75,15 @@ import { RegisterCashPaymentModal } from './RegisterCashPaymentModal';
 import { AthletePicker } from './cobros-y-pagos/AthletePicker';
 import { NewAthleteForm } from './cobros-y-pagos/NewAthleteForm';
 import { PendingChargesSection } from './cobros-y-pagos/PendingChargesSection';
+import { AplicarSaldoAFavorDialog } from './cobros-y-pagos/AplicarSaldoAFavorDialog';
+import { esCobroAplicable, formatearPesos, type SaldoDisponibleInfo } from '@/lib/payments/aplicarSaldoAFavor';
+import { leerSaldoDisponible } from '@/lib/payments/aplicarSaldoAFavorApi';
+import { leerSaldoFamilia } from '@/lib/payments/saldoFamiliaApi';
+import { UsarSaldoAFavor, type UsarSaldoDraft } from './cobros-y-pagos/UsarSaldoAFavor';
+import { calcularUsoSaldo, usarSaldoEnCobros } from '@/lib/payments/usarSaldoAFavorApi';
+import { hayQueMostrarFamilia, textoSaldoFamilia, type SaldoFamilia } from '@/lib/payments/saldoFamilia';
 import { NewChargeLines } from './cobros-y-pagos/NewChargeLines';
+import { cargarArticulosDelCatalogo, type ArticuloDeCatalogo } from '@/lib/catalogoDeArticulos';
 import { GlobalDiscount, type GlobalTarget } from './cobros-y-pagos/GlobalDiscount';
 import { PaymentBlock } from './cobros-y-pagos/PaymentBlock';
 import { MultiTargetPicker } from './cobros-y-pagos/MultiTargetPicker';
@@ -147,6 +159,11 @@ export function CobrosYPagosDialog({
     const canOverage = canChargeOverage(currentUserRole);
 
     const [mode, setMode] = useState<'single' | 'multi'>(initialMode);
+    // Rediseño (una columna + franja de pago fija): apagado salvo `?cobros=v2` (lib/cobrosV2Flag).
+    const v2 = useMemo(() => cobrosV2Activo(), []);
+    const isMobile = useIsMobile();
+    // Si la escuela tocó «Ya lo pagaron», el rediseño deja de encenderlo solo.
+    const pagoTocado = useRef(false);
     const clientRequestId = useRef<string>(newClientRequestId());
     const enviando = useRef(false);
 
@@ -165,7 +182,7 @@ export function CobrosYPagosDialog({
     const [chargesError, setChargesError] = useState<string | null>(null);
     const [severalMonthsMin, setSeveralMonthsMin] = useState<number | null>(3);
     const [suggestions, setSuggestions] = useState<ChargeSuggestions | null>(null);
-    const [payment, setPayment] = useState<PaymentDraft>(emptyPaymentDraft(today, true));
+    const [payment, setPayment] = useState<PaymentDraft>(emptyPaymentDraft(today, !v2));
 
     // Común
     const [lines, setLines] = useState<NewLineDraft[]>([]);
@@ -206,6 +223,7 @@ export function CobrosYPagosDialog({
         clientRequestId.current = newClientRequestId();
         setDuplicadoReciente(null);
         setMode(initialMode);
+        pagoTocado.current = false;
         setAthleteId(null);
         setNewAthleteOn(false);
         setNewAthlete(emptyNewAthlete());
@@ -214,7 +232,7 @@ export function CobrosYPagosDialog({
         setDrafts({});
         setChargesError(null);
         setSuggestions(null);
-        setPayment(emptyPaymentDraft(todayColombia(), true));
+        setPayment(emptyPaymentDraft(todayColombia(), !v2));
         setLines(initialMode === 'multi' ? [newLineDraft({ category: 'torneo', due_date: addDays(todayColombia(), 10), amount: null, pay: false })] : []);
         setGlobal({ ...emptyDiscount(), enabled: false });
         setNotify(false);
@@ -231,6 +249,8 @@ export function CobrosYPagosDialog({
         setOverrides([]);
         setSubmitError(null);
         setResult(null);
+        setSaldoFallo(null);
+        setUsarSaldo({ on: false, monto: '' });
         setHorasAparte(null);
     }, [initialMode, initialTeamId]);
 
@@ -264,6 +284,15 @@ export function CobrosYPagosDialog({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open, schoolId]);
 
+    // Catálogo de Artículos Deportivos: se ofrece en las líneas «Artículos / uniformes».
+    const [articulos, setArticulos] = useState<ArticuloDeCatalogo[]>([]);
+    useEffect(() => {
+        if (!open || !schoolId) return;
+        let cancelled = false;
+        cargarArticulosDelCatalogo(schoolId).then((items) => { if (!cancelled) setArticulos(items); });
+        return () => { cancelled = true; };
+    }, [open, schoolId]);
+
     const selected = athletes.find((a) => a.id === athleteId) ?? null;
     const athleteRef: AthleteRef | null = selected ? athleteRefOf(selected) : null;
 
@@ -295,6 +324,41 @@ export function CobrosYPagosDialog({
         }
     }, []);
 
+    // Saldo a favor de la persona: UNA lectura puntual por persona abierta (no por fila).
+    // Se prefiere un cobro que no sea mensualidad (ahí el tope es el relevante).
+    const [saldoInfo, setSaldoInfo] = useState<SaldoDisponibleInfo | null>(null);
+    const [saldoCobro, setSaldoCobro] = useState<{ id: string; concept: string; pendiente?: number } | null>(null);
+    useEffect(() => {
+        setSaldoInfo(null);
+        if (!canDiscount || !open || mode !== 'single' || charges.length === 0) return;
+        const base = charges.find((c) => esCobroAplicable(c) && !pendingBlockReason(c)) ?? charges[0];
+        let vivo = true;
+        leerSaldoDisponible(base.id).then((r) => { if (vivo) setSaldoInfo(r); });
+        return () => { vivo = false; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [charges, open, mode, canDiscount]);
+
+    // Saldo de la familia (solo informativo, D-SF1 a): una lectura por menor abierto, solo si es menor con hermanas.
+    const [saldoFamilia, setSaldoFamilia] = useState<SaldoFamilia | null>(null);
+    // Sube al aplicar saldo: fuerza releer el saldo (propio, de las hermanas y de la familia) sin cerrar el modal.
+    const [saldoVersion, setSaldoVersion] = useState(0);
+    useEffect(() => {
+        // Al releer tras aplicar NO se vacía el bloque (evita parpadeo): solo el cambio de menor lo vacía.
+        if (saldoVersion === 0) setSaldoFamilia(null);
+        if (!canDiscount || !open || mode !== 'single' || !schoolId || athleteRef?.type !== 'child') return;
+        let vivo = true;
+        leerSaldoFamilia(schoolId, athleteRef.id).then((r) => { if (vivo) setSaldoFamilia(r); });
+        return () => { vivo = false; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open, mode, schoolId, athleteRef?.id, athleteRef?.type, canDiscount, saldoVersion]);
+    // Otro menor u otro modal abierto: vuelve a la lectura desde cero.
+    useEffect(() => { setSaldoVersion(0); }, [open, athleteRef?.id]);
+
+    // «Usar saldo a favor» en los cobros nuevos de esta operación (se descuenta DESPUÉS de crearlos).
+    const [usarSaldo, setUsarSaldo] = useState<UsarSaldoDraft>({ on: false, monto: '' });
+    const [saldoFallo, setSaldoFallo] = useState<string | null>(null);
+    useEffect(() => { setUsarSaldo({ on: false, monto: '' }); setSaldoFallo(null); }, [open, athleteRef?.id]);
+
     useEffect(() => {
         if (!open || mode !== 'single' || !athleteRef) { return; }
         setDrafts({});
@@ -319,9 +383,17 @@ export function CobrosYPagosDialog({
         }
         return out;
     }, [preview]);
+    // Mora con la que la RPC hace nacer una mensualidad nueva ya vencida (misma lectura).
+    const autoLateFees = useMemo(() => {
+        const out: Record<string, number> = {};
+        for (const l of preview?.lines ?? []) {
+            if (l.ref?.startsWith('new:') && (l.late_fee ?? 0) > 0) out[l.ref] = l.late_fee as number;
+        }
+        return out;
+    }, [preview]);
     const single = useMemo(
-        () => computeSingle({ pending: newAthleteOn ? [] : pendingInput, lines, global, paymentOn: payment.on, autoDiscounts: mode === 'single' ? autoDiscounts : undefined }),
-        [pendingInput, lines, global, payment.on, newAthleteOn, autoDiscounts, mode],
+        () => computeSingle({ pending: newAthleteOn ? [] : pendingInput, lines, global, paymentOn: payment.on, autoDiscounts: mode === 'single' ? autoDiscounts : undefined, autoLateFees: mode === 'single' ? autoLateFees : undefined }),
+        [pendingInput, lines, global, payment.on, newAthleteOn, autoDiscounts, autoLateFees, mode],
     );
     // Comprobante vs. total cuando se venden horas por adelantado: las horas solo van en la misma
     // operación si el comprobante cubre todo (si no, se bloquea y se ofrece «Separar las horas»).
@@ -364,7 +436,7 @@ export function CobrosYPagosDialog({
         setVentaDeHoras(null);
         setLines(h.lineas);
         setHorasAparte(null);
-        setPayment(emptyPaymentDraft(todayColombia(), true));
+        setPayment(emptyPaymentDraft(todayColombia(), !v2));
         setDrafts({});
         setGlobal({ ...emptyDiscount(), enabled: false });
         setNotify(false);
@@ -403,7 +475,23 @@ export function CobrosYPagosDialog({
     }
     const localErrors = mode === 'single' ? [...single.errors, ...extraErrors] : [...multiCalc.errors, ...extraErrors];
     // Pago sin comprobante: falta quién lo recibió. Frena el botón, no la vista previa.
-    const recibidoErr = mode === 'single' && single.toPay.n > 0 ? recibidoDraftError(payment, today) : null;
+    const recibidoErr0 = mode === 'single' && single.toPay.n > 0
+        ? (recibidoDraftError(payment, today) ?? (payment.on ? errorDeMontoRecibido(payment.amountReceived, single.toPay.total) : null))
+        : null;
+    // Saldo a favor propio disponible: el de la lectura por cobro, o el de la ficha de familia si aún no hay cobros abiertos.
+    const saldoPropio = (saldoInfo && saldoInfo.habilitado === false)
+        ? 0
+        : (saldoInfo?.saldoDisponible ?? saldoFamilia?.hermanas.find((h) => h.esActual)?.disponible ?? 0);
+    const saldoBase = mode === 'single' && !newAthleteOn && canDiscount ? single.toCreate.total : 0;
+    const saldoCalc = usarSaldo.on && saldoPropio > 0 && saldoBase > 0 ? calcularUsoSaldo(saldoPropio, saldoBase, usarSaldo.monto) : null;
+    const saldoErr = saldoCalc && saldoCalc.ok === false ? saldoCalc.error : null;
+    const recibidoErr = recibidoErr0 ?? saldoErr;
+    const onUsarSaldoChange = (v: UsarSaldoDraft) => {
+        setUsarSaldo(v);
+        // Saldo y «Ya lo pagaron» son excluyentes: el cobro nace abierto y el saldo lo paga (todo o en parte).
+        if (v.on && payment.on) { pagoTocado.current = true; setLines((ls) => ls.map((l) => ({ ...l, pay: false }))); setPayment({ ...payment, on: false }); }
+    };
+    useEffect(() => { if (payment.on && usarSaldo.on) setUsarSaldo((u) => ({ ...u, on: false })); }, [payment.on, usarSaldo.on]);
 
     // ── Cuerpo y vista previa ──────────────────────────────────────────────────
     const body: ChargeBatchRequest | null = useMemo(() => {
@@ -415,7 +503,7 @@ export function CobrosYPagosDialog({
                 pending: newAthleteOn ? [] : pendingInput,
                 lines,
                 global,
-                payment: payment.on ? paymentPayload(payment) : null,
+                payment: payment.on ? paymentPayload(payment, single.toPay.total) : null,
                 calc: single,
             });
         }
@@ -553,12 +641,29 @@ export function CobrosYPagosDialog({
                 ...(forzar ? { confirmar_duplicado: true } : {}),
             });
             setResult(r);
+            setSaldoFallo(null);
+            let saldoOk = true;
+            if (saldoCalc?.ok === true && schoolId) {
+                const ids = r.payment_ids ?? [];
+                const sr = ids.length
+                    ? await usarSaldoEnCobros({ schoolId, paymentIds: ids, monto: saldoCalc.usado })
+                    : { usado: 0, error: 'No se pudo identificar el cobro creado.' };
+                if (sr.error) {
+                    saldoOk = false;
+                    const msg = `El cobro quedó creado pero no se pudo descontar el saldo: úsalo desde el cobro. ${sr.error}`;
+                    setSaldoFallo(msg);
+                    toast({ title: 'Cobro creado, saldo sin descontar', description: msg, variant: 'destructive' });
+                } else {
+                    setSaldoVersion((v) => v + 1);
+                    toast({ title: 'Saldo a favor descontado', description: `Se descontaron ${formatearPesos(sr.usado)} del saldo.` });
+                }
+            }
             const lineaDeHoras = body.lines.find((x) => x.extra_hours != null && x.enrollment_id);
             setVentaDeHoras(lineaDeHoras && body.athletes[0]
                 ? { athlete: body.athletes[0], enrollment_id: lineaDeHoras.enrollment_id as string, extra_hours: lineaDeHoras.extra_hours as number }
                 : null);
             onSuccess();
-            toast({ title: r.duplicated ? 'Ya estaba registrado' : 'Listo', description: r.duplicated ? 'Esta operación ya se había guardado: no se repitió nada.' : 'La operación quedó guardada.' });
+            if (saldoOk) toast({ title: r.duplicated ? 'Ya estaba registrado' : 'Listo', description: r.duplicated ? 'Esta operación ya se había guardado: no se repitió nada.' : 'La operación quedó guardada.' });
             // Venta de horas adicionales: el cobro ya quedó; lo que sigue es decir QUÉ pasó con las horas.
             const hb = r.hour_bank_grant;
             if (hb) {
@@ -660,37 +765,140 @@ export function CobrosYPagosDialog({
         }
     };
 
+    // Rediseño: «Ya lo pagaron» arranca apagado y se enciende solo al marcar el primer pendiente.
+    useEffect(() => {
+        if (!v2 || pagoTocado.current || payment.on || mode !== 'single') return;
+        if (Object.values(drafts).some((d) => d.selected)) {
+            setPayment((p) => ({ ...p, on: true }));
+            setLines((ls) => ls.map((l) => ({ ...l, pay: true })));
+        }
+    }, [v2, drafts, payment.on, mode]);
+
     const locked = lockAthlete ?? !!initialAthleteId;
     const title = mode === 'multi' ? 'Cobros y pagos · varios atletas' : 'Cobros y pagos';
     const subtitle = mode === 'multi'
         ? `${schoolName ?? 'La escuela'} · genera los mismos cobros a varios atletas`
         : `${schoolName ?? 'La escuela'} · registra lo que pagó y crea cobros nuevos`;
 
+    // Piezas del panel derecho. En el modo clásico van juntas en una columna lateral; en el rediseño (v2)
+    // se reparten: el pago va en una franja fija sobre el total y el resto debajo de los cobros.
+    const descuentoNode = (<>{canDiscount && (
+                                        <GlobalDiscount
+                                            mode={mode}
+                                            value={global}
+                                            onChange={onGlobalChange}
+                                            targets={globalTargets}
+                                            onToggleTarget={toggleGlobalTarget}
+                                            error={mode === 'single' ? single.generalError : null}
+                                        />
+                                    )}
+                                    </>);
+    const horasAparteNode = (<>{mode === 'single' && horasAparte && (
+                                        <div className="rounded-lg border border-primary/30 bg-primary/5 p-2.5 text-xs space-y-1.5" data-testid="cyp-horas-aparte">
+                                            <p>
+                                                <b>Horas aparte:</b> {formatHoras(horasAparte.horas)} h por {formatPesos(horasAparte.monto)}. Se registran en una segunda operación, con su propio pago, al terminar esta.
+                                            </p>
+                                            <Button type="button" variant="ghost" size="sm" className="h-7 text-xs px-2" onClick={volverAIncluirHoras}>Volver a incluirlas aquí</Button>
+                                        </div>
+                                    )}
+                                    </>);
+    const paymentNode = (<>{mode === 'single' && !newAthleteOn && canDiscount && (
+        <UsarSaldoAFavor disponible={saldoPropio} total={saldoBase} value={usarSaldo} onChange={onUsarSaldoChange} />
+    )}{mode === 'single' && (
+                                        <PaymentBlock
+                                            compact={v2}
+                                            value={payment}
+                                            onChange={(p) => {
+                                                if (p.on !== payment.on) { pagoTocado.current = true; setLines((ls) => ls.map((l) => ({ ...l, pay: p.on }))); }
+                                                setPayment(p);
+                                            }}
+                                            today={today}
+                                            schoolId={schoolId}
+                                            totalToPay={payTotal}
+                                            expectedAmount={payTotal}
+                                            paymentCategory={receiptCategory}
+                                            payerProfileId={newAthleteOn ? null : payerProfileId}
+                                            payerName={payerName}
+                                            payerKind={selected?.athlete_type === 'adult' ? 'adult_athlete' : 'guardian'}
+                                            invoicingEnabled={hasAddon('invoicing')}
+                                            comprobante={comprobante}
+                                            onSepararHoras={separarHoras}
+                                        />
+                                    )}
+                                    </>);
+    const avisosNode = (<>{previewFresh && preview?.recent_duplicates?.length ? (
+                                        <p className="rounded-lg border border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 p-2 text-xs flex items-start gap-1.5" data-testid="cyp-aviso-duplicado">
+                                            <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-amber-600" />
+                                            Ojo: este mismo cobro ya se registró {textoCobroReciente(preview.recent_duplicates[0])}. Si lo confirmas te pediremos una confirmación más.
+                                        </p>
+                                    ) : null}
+                                    {previewFresh && preview?.saldo_a_favor?.length ? (
+                                        <p className="rounded-lg border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 p-2 text-xs flex items-start gap-1.5" data-testid="cyp-aviso-saldo-a-favor">
+                                            <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-emerald-600" />
+                                            {preview.saldo_a_favor.length === 1
+                                                ? `Tiene ${formatCurrency(preview.saldo_a_favor[0].disponible)} de saldo a favor: se descuenta solo de la próxima mensualidad pendiente (no de copas, torneos ni cobros únicos). El total final puede quedar menor que el que ves.`
+                                                : `${preview.saldo_a_favor.length} atletas tienen saldo a favor (${formatCurrency(preview.saldo_a_favor.reduce((s, x) => s + x.disponible, 0))} en total): se descuenta solo de su próxima mensualidad pendiente (no de copas, torneos ni cobros únicos). El total final puede quedar menor.`}
+                                        </p>
+                                    ) : null}
+                                    </>);
+    const previewNode = (<><PreviewSummary
+                                        mode={mode}
+                                        local={mode === 'single'
+                                            ? single
+                                            : { toCreate: { n: multiCalc.estimatedRows, total: multiCalc.total }, toPay: { n: 0, total: 0 }, discountsTotal: multiCalc.discountsTotal, lateFeeWaived: 0, lateFeeIncluded: 0, exonerated: 0, listTotal: multiCalc.listTotal, perAthleteAmounts: multiCalc.hasPerAthleteAmounts }}
+                                        preview={preview}
+                                        fresh={previewFresh}
+                                        loading={previewLoading}
+                                        error={previewError}
+                                        onRefresh={refreshPreview}
+                                        overrides={overrides}
+                                        onToggleOverride={(o, on) => setOverrides((list) => (on
+                                            ? [...list.filter((x) => !(x.athlete === o.athlete && x.line_idx === o.line_idx)), o]
+                                            : list.filter((x) => !(x.athlete === o.athlete && x.line_idx === o.line_idx))))}
+                                        withoutPayer={mode === 'multi' ? multiResolved.withoutPayer : undefined}
+                                        omitWithoutPayer={omitWithoutPayer}
+                                        onOmitWithoutPayer={setOmitWithoutPayer}
+                                        payExisting={mode === 'multi' && schoolId ? {
+                                            schoolId,
+                                            periodOfLine: (idx) => lines[idx]?.period ?? null,
+                                            onDone: () => { onSuccess(); refreshPreview(); },
+                                        } : undefined}
+                                    />
+                                    </>);
+    const notaNode = (<><details className="text-[11px] text-muted-foreground">
+                                        <summary className="cursor-pointer select-none">Qué queda registrado</summary><p className="pt-1">
+                                        Queda registrado quién creó cada cobro, quién aplicó cada descuento y con qué motivo, y el valor original. Un doble clic no crea nada dos veces.
+                                    </p></details>
+                                </>);
+
     return (
         <Dialog open={open} onOpenChange={(o) => { if (!submitting) onOpenChange(o); }}>
             <DialogContent
-                className="max-w-none sm:max-w-5xl w-full h-[100dvh] sm:h-[92vh] p-0 gap-0 flex flex-col overflow-hidden rounded-none sm:rounded-2xl"
+                className={v2
+                    ? 'max-w-none sm:max-w-3xl w-full h-[100dvh] sm:h-auto sm:max-h-[92vh] p-0 gap-0 flex flex-col overflow-hidden rounded-none sm:rounded-2xl'
+                    : 'max-w-none sm:max-w-4xl w-full h-[100dvh] sm:h-auto sm:max-h-[88vh] p-0 gap-0 flex flex-col overflow-hidden rounded-none sm:rounded-2xl'}
                 data-testid="cobros-y-pagos-modal"
             >
-                <DialogHeader className="px-4 sm:px-6 pt-4 pb-3 border-b shrink-0 text-left">
-                    <DialogTitle className="text-lg sm:text-xl font-bold pr-8">{title}</DialogTitle>
+                <DialogHeader className="px-4 sm:px-5 pt-3 pb-2.5 border-b shrink-0 text-left space-y-0.5">
+                    <DialogTitle className="text-base sm:text-lg font-bold pr-8">{title}</DialogTitle>
                     <DialogDescription className="text-xs sm:text-sm">{subtitle}</DialogDescription>
                     {!result && !locked && (
                         <ToggleGroup
                             type="single"
                             value={mode}
                             onValueChange={(v) => v && switchMode(v as 'single' | 'multi')}
-                            className="justify-start pt-2"
+                            className="justify-start pt-1.5"
                             aria-label="Modo"
                         >
-                            <ToggleGroupItem value="single" className="h-8 text-xs gap-1.5" data-testid="cyp-mode-single"><User className="h-3.5 w-3.5" /> Un atleta</ToggleGroupItem>
-                            <ToggleGroupItem value="multi" className="h-8 text-xs gap-1.5" data-testid="cyp-mode-multi"><Users className="h-3.5 w-3.5" /> Varios atletas</ToggleGroupItem>
+                            <ToggleGroupItem value="single" className="h-7 text-xs gap-1.5" data-testid="cyp-mode-single"><User className="h-3.5 w-3.5" /> Un atleta</ToggleGroupItem>
+                            <ToggleGroupItem value="multi" className="h-7 text-xs gap-1.5" data-testid="cyp-mode-multi"><Users className="h-3.5 w-3.5" /> Varios atletas</ToggleGroupItem>
                         </ToggleGroup>
                     )}
                 </DialogHeader>
 
                 {result ? (
                     <div className="flex-1 overflow-y-auto">
+                        {saldoFallo && <p role="alert" className="mx-4 mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs" data-testid="cyp-saldo-fallo">{saldoFallo}</p>}
                         <ResultScreen
                             result={result}
                             onClose={() => onOpenChange(false)}
@@ -706,12 +914,12 @@ export function CobrosYPagosDialog({
                     </div>
                 ) : (
                     <>
-                        <div className="flex-1 overflow-y-auto">
-                            <div className="grid lg:grid-cols-[minmax(0,1fr)_20rem] min-w-0">
+                        <div className={v2 ? 'flex-1 overflow-y-auto overflow-x-hidden [&_input]:min-w-0 [&_input]:max-w-full [&_button]:max-w-full' : 'flex-1 overflow-y-auto'}>
+                            <div className={v2 ? 'min-w-0' : 'grid lg:grid-cols-[minmax(0,1fr)_19rem] min-w-0'}>
                                 {/* ── Columna principal ── */}
-                                <div className="p-4 sm:p-6 space-y-5 min-w-0">
+                                <div className="p-3 sm:p-4 space-y-3 min-w-0">
                                     {mode === 'single' ? (
-                                        <section className="space-y-2">
+                                        <section className="space-y-1.5">
                                             <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Atleta</p>
                                             {newAthleteOn ? (
                                                 <NewAthleteForm
@@ -739,7 +947,7 @@ export function CobrosYPagosDialog({
                                             )}
                                         </section>
                                     ) : (
-                                        <section className="space-y-2">
+                                        <section className="space-y-1.5">
                                             <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">1. ¿A quiénes?</p>
                                             <MultiTargetPicker
                                                 schoolId={schoolId}
@@ -753,9 +961,25 @@ export function CobrosYPagosDialog({
                                     )}
 
                                     {mode === 'single' && !newAthleteOn && athleteRef && (
-                                        <section className="space-y-2">
+                                        <section className="space-y-1.5">
                                             <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Cobros pendientes · marca los que cubre</p>
+                                            {saldoInfo && saldoInfo.saldoDisponible > 0 && (
+                                                <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300" data-testid="cyp-saldo-a-favor">
+                                                    Tiene <b>{formatearPesos(saldoInfo.saldoDisponible)}</b> de saldo a favor
+                                                    {' · se descuenta solo de la mensualidad'}
+                                                    {saldoInfo.habilitado ? '; en los demás cobros usa «Aplicar saldo a favor».' : '.'}
+                                                </p>
+                                            )}
+                                            {hayQueMostrarFamilia(saldoFamilia) && (
+                                                <p data-testid="cyp-saldo-familia" className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-1.5 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/20 dark:text-emerald-300">
+                                                    <b>{textoSaldoFamilia(saldoFamilia)}</b>
+                                                    {' · '}
+                                                    {saldoFamilia.hermanas.map((h) => `${h.nombre}${h.esActual ? ' (esta)' : ''} ${formatearPesos(h.disponible)}`).join(' · ')}
+                                                    {'. Cada saldo es de su deportista; en un cobro que no sea mensualidad puedes usar el de una hermana con «Aplicar saldo a favor».'}
+                                                </p>
+                                            )}
                                             <PendingChargesSection
+                                                compact={v2}
                                                 charges={charges}
                                                 drafts={drafts}
                                                 calcByRef={singleCalcByRef}
@@ -766,11 +990,21 @@ export function CobrosYPagosDialog({
                                                 onChange={(id, next) => setDrafts((d) => ({ ...d, [id]: next }))}
                                                 severalMonthsMin={severalMonthsMin}
                                                 onUseSeveralMonths={useSeveralMonths}
+                                                saldoAFavor={canDiscount ? saldoInfo : null}
+                                                saldoHermanas={canDiscount && saldoFamilia ? saldoFamilia.deOtras : 0}
+                                                onAplicarSaldo={(c) => setSaldoCobro({ id: c.id, concept: c.concept, pendiente: Math.max(0, Number(c.amount ?? 0) - Number(c.late_fee_amount ?? 0)) })}
+                                            />
+                                            <AplicarSaldoAFavorDialog
+                                                cobro={saldoCobro}
+                                                hermanas={saldoFamilia ? saldoFamilia.hermanas.filter((h) => !h.esActual).map((h) => ({ childId: h.childId, nombre: h.nombre, disponible: h.disponible })) : []}
+                                                open={!!saldoCobro}
+                                                onOpenChange={(o) => { if (!o) setSaldoCobro(null); }}
+                                                onApplied={() => { if (athleteRef) void loadAthleteData(athleteRef, false); setSaldoVersion((v) => v + 1); onSuccess(); }}
                                             />
                                         </section>
                                     )}
 
-                                    <section className="space-y-2">
+                                    <section className="space-y-1.5">
                                         <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
                                             {mode === 'multi' ? '2. ¿Qué se cobra? (igual para todos)' : 'Nuevos cobros'}
                                         </p>
@@ -787,84 +1021,50 @@ export function CobrosYPagosDialog({
                                             minDue={today}
                                             noMonthly={mode === 'single' && newAthleteOn}
                                             skippedByLine={skippedByLine}
+                                            articulos={articulos}
+                                            compact={v2}
                                         />
                                         {mode === 'multi' && <p className="text-xs text-muted-foreground">Para registrar pagos, elige un solo atleta.</p>}
                                     </section>
                                 </div>
 
                                 {/* ── Columna lateral (en el celular va debajo) ── */}
-                                <aside className="p-4 sm:p-6 lg:border-l bg-muted/20 space-y-4 min-w-0">
-                                    {canDiscount && (
-                                        <GlobalDiscount
-                                            mode={mode}
-                                            value={global}
-                                            onChange={onGlobalChange}
-                                            targets={globalTargets}
-                                            onToggleTarget={toggleGlobalTarget}
-                                            error={mode === 'single' ? single.generalError : null}
-                                        />
-                                    )}
-                                    {mode === 'single' && horasAparte && (
-                                        <div className="rounded-lg border border-primary/30 bg-primary/5 p-2.5 text-xs space-y-1.5" data-testid="cyp-horas-aparte">
-                                            <p>
-                                                <b>Horas aparte:</b> {formatHoras(horasAparte.horas)} h por {formatPesos(horasAparte.monto)}. Se registran en una segunda operación, con su propio pago, al terminar esta.
-                                            </p>
-                                            <Button type="button" variant="ghost" size="sm" className="h-7 text-xs px-2" onClick={volverAIncluirHoras}>Volver a incluirlas aquí</Button>
-                                        </div>
-                                    )}
-                                    {mode === 'single' && (
-                                        <PaymentBlock
-                                            value={payment}
-                                            onChange={(p) => {
-                                                if (p.on !== payment.on) setLines((ls) => ls.map((l) => ({ ...l, pay: p.on })));
-                                                setPayment(p);
-                                            }}
-                                            today={today}
-                                            schoolId={schoolId}
-                                            totalToPay={payTotal}
-                                            expectedAmount={payTotal}
-                                            paymentCategory={receiptCategory}
-                                            payerProfileId={newAthleteOn ? null : payerProfileId}
-                                            payerName={payerName}
-                                            payerKind={selected?.athlete_type === 'adult' ? 'adult_athlete' : 'guardian'}
-                                            invoicingEnabled={hasAddon('invoicing')}
-                                            comprobante={comprobante}
-                                            onSepararHoras={separarHoras}
-                                        />
-                                    )}
-                                    {previewFresh && preview?.recent_duplicates?.length ? (
-                                        <p className="rounded-lg border border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 p-2 text-xs flex items-start gap-1.5" data-testid="cyp-aviso-duplicado">
-                                            <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-amber-600" />
-                                            Ojo: este mismo cobro ya se registró {textoCobroReciente(preview.recent_duplicates[0])}. Si lo confirmas te pediremos una confirmación más.
-                                        </p>
-                                    ) : null}
-                                    <PreviewSummary
-                                        mode={mode}
-                                        local={mode === 'single'
-                                            ? single
-                                            : { toCreate: { n: multiCalc.estimatedRows, total: multiCalc.total }, toPay: { n: 0, total: 0 }, discountsTotal: multiCalc.discountsTotal, lateFeeWaived: 0, lateFeeIncluded: 0, exonerated: 0, listTotal: multiCalc.listTotal, perAthleteAmounts: multiCalc.hasPerAthleteAmounts }}
-                                        preview={preview}
-                                        fresh={previewFresh}
-                                        loading={previewLoading}
-                                        error={previewError}
-                                        onRefresh={refreshPreview}
-                                        overrides={overrides}
-                                        onToggleOverride={(o, on) => setOverrides((list) => (on
-                                            ? [...list.filter((x) => !(x.athlete === o.athlete && x.line_idx === o.line_idx)), o]
-                                            : list.filter((x) => !(x.athlete === o.athlete && x.line_idx === o.line_idx))))}
-                                        withoutPayer={mode === 'multi' ? multiResolved.withoutPayer : undefined}
-                                        omitWithoutPayer={omitWithoutPayer}
-                                        onOmitWithoutPayer={setOmitWithoutPayer}
-                                    />
-                                    <p className="text-[11px] text-muted-foreground">
-                                        Queda registrado quién creó cada cobro, quién aplicó cada descuento y con qué motivo, y el valor original. Un doble clic no crea nada dos veces.
-                                    </p>
-                                </aside>
+                                {v2 ? (
+                                    <div className="px-3 sm:px-4 pb-4 space-y-3 min-w-0">
+                                        {isMobile && mode === 'single' && <div className="rounded-lg border bg-muted/30 p-2.5" data-testid="cyp-franja-pago-movil">{paymentNode}</div>}
+                                        {horasAparteNode}
+                                        {avisosNode}
+                                        {(mode === 'multi' || athleteRef) && previewNode}
+                                        {canDiscount && (
+                                            <details className="rounded-lg border px-3 py-2 text-sm" data-testid="cyp-avanzadas">
+                                                <summary className="cursor-pointer select-none font-semibold">Opciones avanzadas · descuento general</summary>
+                                                <div className="pt-2">{descuentoNode}</div>
+                                            </details>
+                                        )}
+                                        {notaNode}
+                                    </div>
+                                ) : (
+                                    <aside className="p-3 sm:p-4 lg:border-l bg-muted/20 space-y-3 min-w-0">
+                                        {descuentoNode}
+                                        {horasAparteNode}
+                                        {paymentNode}
+                                        {avisosNode}
+                                        {previewNode}
+                                        {notaNode}
+                                    </aside>
+                                )}
                             </div>
                         </div>
 
+                        {/* ── Rediseño: franja de pago fija (siempre visible) ── */}
+                        {v2 && !isMobile && mode === 'single' && (
+                            <div className="shrink-0 max-h-[45vh] overflow-y-auto border-t bg-muted/30 px-4 sm:px-5 py-2.5" data-testid="cyp-franja-pago">
+                                {paymentNode}
+                            </div>
+                        )}
+
                         {/* ── Pie fijo: resumen + botón ── */}
-                        <div className="border-t bg-background px-4 sm:px-6 py-3 shrink-0 space-y-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                        <div className="border-t bg-background px-4 sm:px-5 py-2.5 shrink-0 space-y-1.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
                             {(toCreate > 0 || toPay > 0) && (
                                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm">
                                     {toCreate > 0 && <span>Cobros nuevos: <b>{toCreate}</b>{(previewFresh ? (preview!.to_create?.total ?? preview!.total_amount) : (mode === 'single' ? single.toCreate.total : multiCalc.total)) > 0 ? ` · ${formatPesos(previewFresh ? (preview!.to_create?.total ?? preview!.total_amount) : (mode === 'single' ? single.toCreate.total : multiCalc.total))}` : ''}</span>}
@@ -875,7 +1075,7 @@ export function CobrosYPagosDialog({
                                 <div className="flex items-center gap-2">
                                     <Checkbox id="cyp-notify" checked={notify} onCheckedChange={(v) => setNotify(v === true)} />
                                     <Label htmlFor="cyp-notify" className="text-xs font-normal">
-                                        Las familias no reciben aviso de los cobros nuevos (lo ven en su app). Avisar por correo/WhatsApp
+                                        Avisar a las familias por correo/WhatsApp (si no, solo lo ven en su app)
                                     </Label>
                                 </div>
                             )}
@@ -898,10 +1098,22 @@ export function CobrosYPagosDialog({
                                     </div>
                                 </div>
                             )}
-                            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2">
-                                {buttonReason && <p className="text-xs text-muted-foreground sm:mr-auto" data-testid="cyp-button-reason">{buttonReason}</p>}
+                            <div className={v2 ? 'flex flex-wrap items-center justify-end gap-2' : 'flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2'}>
+                                {buttonReason && (
+                                    // Lo que le falta llenar a la escuela (quién recibió, duplicado sin decidir) se ve como
+                                    // aviso: en gris pasaba por «el botón no funciona». Los estados de espera siguen en gris.
+                                    <p
+                                        className={(recibidoErr || dupBlock)
+                                            ? 'text-sm font-semibold text-amber-700 dark:text-amber-400 sm:mr-auto' + (v2 ? ' basis-full sm:basis-auto' : '')
+                                            : 'text-xs text-muted-foreground sm:mr-auto' + (v2 ? ' basis-full sm:basis-auto' : '')}
+                                        role={(recibidoErr || dupBlock) ? 'alert' : undefined}
+                                        data-testid="cyp-button-reason"
+                                    >
+                                        {(recibidoErr || dupBlock) ? `Falta: ${buttonReason}` : buttonReason}
+                                    </p>
+                                )}
                                 <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>Cancelar</Button>
-                                <Button onClick={() => void submit()} disabled={button.disabled || !!duplicadoReciente} className="min-w-[10rem]" data-testid="cyp-primary">
+                                <Button onClick={() => void submit()} disabled={button.disabled || !!duplicadoReciente} className={v2 ? 'min-w-0 flex-1 sm:flex-none sm:min-w-[10rem]' : 'min-w-[10rem]'} data-testid="cyp-primary">
                                     {submitting && <Loader2 className="h-4 w-4 animate-spin mr-1.5" />}
                                     {button.label}
                                 </Button>

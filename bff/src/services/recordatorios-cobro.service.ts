@@ -70,11 +70,13 @@ import {
     type ConceptoCobro, type DatosCobro,
 } from './whatsapp-plantillas.service';
 import { emitirTokenCobro } from './cobro-enlace-publico.service';
+import { asistenteEncendido } from './whatsapp-interruptor';
 import { emailClient } from '../utils/emailClient';
 import { BrandedEmailTemplates } from '../utils/emailTemplates';
 import { appPublica, enlaceDeCobro } from '../utils/url-publica-familias';
 import { findDuplicatePaymentIds } from './duplicatePayerGuard.service';
 import { esMensualidad } from './tipo-de-cobro';
+import { esCobroUnico } from './payment-accounts';
 import { desgloseMora, montoConMora } from '../utils/desglose-mora';
 import { COLUMNAS_CONTACTO_FICHA, COLUMNAS_CONTACTO_HIJO } from './contacto-acudiente';
 import {
@@ -87,7 +89,11 @@ import {
 export type ConceptoRecordatorio = Extract<ConceptoCobro,
     'recordatorio_previo' | 'vence_manana' | 'vence_hoy' | 'pendiente_suave' | 'pendiente_directo' | 'aviso_final'>;
 
-export interface Escalon { concepto: ConceptoRecordatorio; desde: number; hasta: number; mora: boolean }
+export interface Escalon {
+    concepto: ConceptoRecordatorio; desde: number; hasta: number; mora: boolean;
+    /** Plantilla que sale si NO es la del concepto (cobros únicos). El registro en collection_notices usa `concepto`. */
+    plantilla?: ConceptoCobro;
+}
 
 /** En orden de severidad creciente. */
 export const ESCALONES: Escalon[] = [
@@ -97,6 +103,21 @@ export const ESCALONES: Escalon[] = [
     { concepto: 'pendiente_suave', desde: 3, hasta: 9, mora: true },
     { concepto: 'pendiente_directo', desde: 10, hasta: 19, mora: true },
     { concepto: 'aviso_final', desde: 20, hasta: 23, mora: true },
+];
+
+/**
+ * Escalera de los COBROS ÚNICOS (torneo, uniforme, clase extra…): dos pasos, por WhatsApp.
+ * Las plantillas de mensualidad dicen «la mensualidad de…», así que tienen las suyas
+ * (cobro_unico_*, aprobadas el 2026-11-20). `concepto` es el escalón equivalente de la
+ * escalera principal: así `collection_notices.notice_type` (CHECK a esos seis valores),
+ * el estampado y la severidad se reutilizan sin migración. Un cobro es mensualidad o
+ * único, nunca los dos, por lo que (payment_id, notice_type) no choca.
+ * Sin «recordatorio previo» ni «vence hoy» (el aviso de nacimiento ya lo dio el
+ * estado de cuenta), sin escalones de mora, sin correo.
+ */
+export const ESCALONES_UNICO: Escalon[] = [
+    { concepto: 'vence_manana', desde: -1, hasta: -1, mora: false, plantilla: 'cobro_unico_vence_manana' },
+    { concepto: 'pendiente_suave', desde: 3, hasta: 9, mora: true, plantilla: 'cobro_unico_pendiente' },
 ];
 
 const SEVERIDAD = new Map(ESCALONES.map((e, i) => [e.concepto, i]));
@@ -115,8 +136,21 @@ export function diasDesdeVencimiento(dueDate: string, hoyISO: string): number {
     return Math.round((b - a) / 86_400_000);
 }
 
-export function escalonDelDia(delta: number): Escalon | null {
-    return ESCALONES.find((e) => delta >= e.desde && delta <= e.hasta) ?? null;
+export function escalonDelDia(delta: number, unico = false): Escalon | null {
+    return (unico ? ESCALONES_UNICO : ESCALONES).find((e) => delta >= e.desde && delta <= e.hasta) ?? null;
+}
+
+/**
+ * Escalón del recordatorio A PEDIDO (Mapi, plan §4): no sale de la ventana del día
+ * sino de si el cobro ya venció. Decide la PLANTILLA (`recordatorio_previo` si no ha
+ * vencido, `pendiente_suave` si ya venció); el registro va como 'recordatorio_manual'
+ * (ver `tipoRegistro` en enviarContacto). Solo mensualidades: un cobro único no tiene
+ * plantilla que sea cierta cualquier día (ESCALONES_UNICO cubre la víspera y +3..+9).
+ */
+export function escalonManual(delta: number, unico = false): Escalon | null {
+    if (unico) return null;
+    const concepto: ConceptoRecordatorio = delta > 0 ? 'pendiente_suave' : 'recordatorio_previo';
+    return ESCALONES.find((e) => e.concepto === concepto) ?? null;
 }
 
 /** Fecha 'YYYY-MM-DD' corrida n días. */
@@ -169,6 +203,8 @@ export interface ContactoPlaneado {
     /** Aviso de política de cobranza de la escuela (school_settings.collection_policy_notice). */
     avisoPolitica?: string | null;
     concepto: ConceptoRecordatorio;
+    /** Plantilla de cobro único que sale en lugar de la del concepto (ver ESCALONES_UNICO). */
+    plantilla?: ConceptoCobro;
     /** Cobros que menciona el mensaje; el primero es el "líder" (el más viejo): botón y candado. */
     paymentIds: string[];
     /**
@@ -214,6 +250,12 @@ export interface EntradaPlan {
     diaCorte?: number | null;
     /** Aviso de política de cobranza de la escuela, destacado en el correo. */
     avisoPolitica?: string | null;
+    /**
+     * Recordatorio a pedido (Mapi): el escalón sale de escalonManual y NO aplican los
+     * candados propios de la cadencia (escalón ya registrado, previo reciente, vencido ya
+     * avisado, interruptores previo/mora). Sí aplican el candado familia-día y el opt-in.
+     */
+    manual?: boolean;
 }
 
 /**
@@ -228,7 +270,7 @@ export function planificar(e: EntradaPlan): Plan {
     };
     const limitePrevio = `${sumarDias(e.hoy, -DIAS_SIN_REPETIR_PREVIO)}T05:00:00Z`; // 00:00 COT
 
-    type Cand = { paymentId: string; escalon: Escalon; delta: number; atleta: string; saldo: number; mora: number; vence: string };
+    type Cand = { paymentId: string; escalon: Escalon; delta: number; atleta: string; saldo: number; mora: number; vence: string; unico: boolean; cobro: string };
     // Clave del destinatario: 'wa:<id>' (WhatsApp) o el correo (correo).
     const porDestino = new Map<string, { canal: CanalRecordatorio; familias: Familia[]; cands: Cand[] }>();
 
@@ -237,19 +279,26 @@ export function planificar(e: EntradaPlan): Plan {
         for (const r of f.filas) {
             if (!r.vence) continue;
             const delta = diasDesdeVencimiento(r.vence, e.hoy);
-            const esc = escalonDelDia(delta);
+            const unico = r.unico === true;
+            const esc = e.manual ? escalonManual(delta, unico) : escalonDelDia(delta, unico);
             if (!esc) { descartes.sin_escalon_hoy++; continue; }
-            if (esc.mora ? e.tipos?.mora === false : e.tipos?.previo === false) { descartes.sin_escalon_hoy++; continue; }
-            if (e.enviados.has(`${r.paymentId}|${esc.concepto}`)) { descartes.ya_enviado++; continue; }
+            // Candados propios de la CADENCIA. El manual no los usa: lo pidió la escuela y
+            // su tope (1 por cobro cada 7 días) lo pone quien lo prepara.
+            const cadencia = !e.manual;
+            if (cadencia && (esc.mora ? e.tipos?.mora === false : e.tipos?.previo === false)) { descartes.sin_escalon_hoy++; continue; }
+            if (cadencia && e.enviados.has(`${r.paymentId}|${esc.concepto}`)) { descartes.ya_enviado++; continue; }
             const p = e.pagos.get(r.paymentId);
-            if (esc.concepto === 'recordatorio_previo' && p?.charge_notice_sent_at && p.charge_notice_sent_at >= limitePrevio) {
+            if (cadencia && esc.concepto === 'recordatorio_previo' && p?.charge_notice_sent_at && p.charge_notice_sent_at >= limitePrevio) {
                 descartes.previo_ya_recibido++; continue;
             }
             // El aviso de vencido (pendiente_suave o su correo) ya salió por payment-lifecycle.
-            if (esc.concepto === 'pendiente_suave' && p?.overdue_notice_sent_at) {
+            if (cadencia && esc.concepto === 'pendiente_suave' && p?.overdue_notice_sent_at) {
                 descartes.vencido_ya_avisado++; continue;
             }
-            cands.push({ paymentId: r.paymentId, escalon: esc, delta, atleta: r.atleta, saldo: r.saldo, mora: r.mora ?? 0, vence: r.vence });
+            cands.push({
+                paymentId: r.paymentId, escalon: esc, delta, atleta: r.atleta, saldo: r.saldo, mora: r.mora ?? 0, vence: r.vence,
+                unico, cobro: String(r.concepto ?? '').split(' — ')[0].trim(),
+            });
         }
         if (cands.length === 0) continue;
         if (f.avisadaHoy || e.contactadosHoy.has(f.clave) || (f.waId && e.contactadosHoy.has(`wa:${f.waId}`))) {
@@ -262,7 +311,8 @@ export function planificar(e: EntradaPlan): Plan {
             destino = `wa:${f.waId}`;
             canal = 'whatsapp';
         } else if (e.canalCorreo && f.email) {
-            suyos = cands.filter((c) => ESCALONES_CORREO.has(c.escalon.concepto));
+            // Los cobros únicos no tienen correo en esta escalera (ver ESCALONES_UNICO).
+            suyos = cands.filter((c) => !c.unico && ESCALONES_CORREO.has(c.escalon.concepto));
             if (suyos.length === 0) { descartes.sin_escalon_hoy++; continue; }
             destino = f.email.trim().toLowerCase();
             canal = 'email';
@@ -279,10 +329,13 @@ export function planificar(e: EntradaPlan): Plan {
     const contactos: ContactoPlaneado[] = [];
     for (const [destino, g] of porDestino) {
         const max = Math.max(...g.cands.map((c) => SEVERIDAD.get(c.escalon.concepto)!));
-        const grupo = g.cands
-            .filter((c) => SEVERIDAD.get(c.escalon.concepto) === max)
-            .sort((a, b) => a.vence.localeCompare(b.vence));
+        let grupo = g.cands.filter((c) => SEVERIDAD.get(c.escalon.concepto) === max);
+        // Empate de escalón entre mensualidad y cobro único: manda la mensualidad (un solo contacto
+        // por día y su plantilla no se puede mezclar con la de cobro único).
+        if (grupo.some((c) => !c.unico)) grupo = grupo.filter((c) => !c.unico);
+        grupo = grupo.sort((a, b) => a.vence.localeCompare(b.vence));
         const lider = grupo[0];
+        const soloUnicos = lider.unico;
         const fam = g.familias[0];
         const total = grupo.reduce((s, c) => s + c.saldo, 0);
         const mora = grupo.reduce((s, c) => s + c.mora, 0);
@@ -295,10 +348,19 @@ export function planificar(e: EntradaPlan): Plan {
             diaCorte: e.diaCorte ?? null,
             avisoPolitica: e.avisoPolitica ?? null,
             concepto: lider.escalon.concepto,
+            ...(soloUnicos ? { plantilla: lider.escalon.plantilla } : {}),
             paymentIds: grupo.map((c) => c.paymentId),
             total,
             mora,
-            datos: {
+            datos: soloUnicos ? {
+                nombreContacto: fam.nombre.split(' ')[0] || fam.nombre,
+                nombreAtleta: unirNombres(grupo.map((c) => c.atleta)),
+                nombreEscuela: e.escuela,
+                conceptoPago: [...new Set(grupo.map((c) => c.cobro).filter(Boolean))].join(' y '),
+                fechaVencimiento: fechaLarga(lider.vence),
+                monto: fmtCop(total),
+                diasVencido: lider.delta > 0 ? lider.delta : null,
+            } : {
                 nombreContacto: fam.nombre.split(' ')[0] || fam.nombre,
                 nombreAtleta: unirNombres(grupo.map((c) => c.atleta)),
                 nombreEscuela: e.escuela,
@@ -334,6 +396,46 @@ export function entraEnRecordatorios(p: { payment_type?: string | null; payment_
     // Sin payment_type en la fila (la consulta ya filtra 'subscription') se toma como tal.
     const tipo = p.payment_type ?? 'subscription';
     return tipo === 'subscription' && esMensualidad({ ...p, payment_type: tipo });
+}
+
+/**
+ * ¿Es un cobro único que la escalera de cobros únicos puede recordar? Categoría distinta
+ * de mensualidad (`payment_type` no es fiable) y que NO entre ya como mensualidad. Pura.
+ */
+export function esUnicoRecordable(p: { payment_type?: string | null; payment_category?: string | null; concept?: string | null }): boolean {
+    return !entraEnRecordatorios(p) && esCobroUnico(p.payment_category);
+}
+
+/**
+ * Cobros de lotes creados SIN «Avisar a las familias» (spec cobros-multiples I21/Q9). La
+ * escuela decidió no avisar: si la familia nunca recibió el aviso de nacimiento
+ * (`charge_notice_sent_at` vacío), el recordatorio sería su primer contacto y por una
+ * vía que la escuela no pidió. Mismo criterio que payment-lifecycle-emails
+ * (`idsDeLotesSinAviso`), sin importar ese job (importaría este servicio de vuelta).
+ * Ante error de consulta no se excluye nada.
+ */
+export async function cobrosDeLotesSilenciosos(paymentIds: string[]): Promise<Set<string>> {
+    const fuera = new Set<string>();
+    if (paymentIds.length === 0) return fuera;
+    try {
+        const filas: { id: string; charge_batch_id: string }[] = [];
+        for (const t of trozos(paymentIds)) {
+            const { data, error } = await supabase.from('payments').select('id, charge_batch_id').in('id', t).not('charge_batch_id', 'is', null);
+            if (error) return fuera;
+            filas.push(...((data as any[]) ?? []));
+        }
+        const lotes = [...new Set(filas.map((f) => f.charge_batch_id))];
+        const silenciosos = new Set<string>();
+        for (const t of trozos(lotes)) {
+            const { data, error } = await supabase.from('charge_batches').select('id, notify_families').in('id', t);
+            if (error) return fuera;
+            for (const b of (data as any[]) ?? []) if (b.notify_families !== true) silenciosos.add(b.id);
+        }
+        for (const f of filas) if (silenciosos.has(f.charge_batch_id)) fuera.add(f.id);
+    } catch {
+        /* sin dato: no se excluye nada */
+    }
+    return fuera;
 }
 
 /**
@@ -464,8 +566,26 @@ export interface DiagnosticoEscuela {
     duplicadosExcluidos: number;
     /** Cobros de atletas que la escuela dio de baja: no se recuerdan. */
     atletaDadoDeBaja: number;
+    /** Cobros sin correo ni teléfono de contacto (agruparPorFamilia los deja fuera). */
+    sinContacto: number;
     migracionAplicada: boolean;
+    /**
+     * (2026-11-27, B-1) El asistente de WhatsApp de la escuela está encendido. Apagado = el WhatsApp no aplica (como
+     * sin integración) y la familia recibe la cadencia por correo si la escuela la tiene; nunca por WhatsApp.
+     */
+    asistenteEncendido?: boolean;
 }
+
+/** Columnas de `payments` que lee la cadencia (y el recordatorio a pedido, que las necesita iguales). */
+export const COLUMNAS_PAGO_RECORDATORIO = 'id, school_id, parent_id, user_id, child_id, unregistered_athlete_id, concept, amount, amount_paid, early_payment_discount_applied, late_fee_amount, status, due_date, payment_type, payment_category, period_year, period_month, charge_notice_sent_at, overdue_notice_sent_at, requires_review';
+
+/**
+ * Recordatorio a pedido (Mapi, plan §4): en vez de leer los cobros de la ventana
+ * de la escalera, se planifica sobre ESTOS (filas de `payments` con
+ * COLUMNAS_PAGO_RECORDATORIO, ya filtradas por escuela, periodo y equipo) y
+ * `planificar` corre en modo manual.
+ */
+export interface PedidoManual { cobros: Record<string, any>[] }
 
 /**
  * Arma el plan de una escuela para el día de `ahora`. No escribe nada.
@@ -475,6 +595,7 @@ export interface DiagnosticoEscuela {
 export async function planDeEscuela(
     schoolId: string, ahora: Date, hoyOverride?: string,
     canales: CanalesEscuela = { whatsapp: true, correo: false },
+    manual?: PedidoManual,
 ): Promise<{ plan: Plan; diag: DiagnosticoEscuela }> {
     const hoy = hoyOverride ?? fechaColombia(ahora);
     const desde = sumarDias(hoy, -ESCALONES[ESCALONES.length - 1].hasta);
@@ -493,19 +614,29 @@ export async function planDeEscuela(
         : null;
     const avisoPolitica = String((ajustes as any)?.collection_policy_notice ?? '').trim() || null;
 
-    // Solo mensualidades (las plantillas dicen "la mensualidad de …"), con saldo
-    // y sin comprobante en revisión: a quien ya pagó y espera aprobación no se le cobra.
-    const { data: crudos, error } = await supabase.from('payments')
-        .select('id, school_id, parent_id, user_id, child_id, unregistered_athlete_id, concept, amount, amount_paid, early_payment_discount_applied, late_fee_amount, status, due_date, payment_type, payment_category, period_year, period_month, charge_notice_sent_at, overdue_notice_sent_at, requires_review')
-        .eq('school_id', schoolId)
-        .eq('payment_type', 'subscription')
-        .in('status', ['pending', 'overdue', 'partial'])
-        .gte('due_date', desde)
-        .lte('due_date', hasta)
-        .limit(5000);
-    if (error) throw new Error(`payments: ${error.message}`);
-    const pagos = ((crudos as any[]) ?? [])
-        .filter((p) => p.requires_review !== true && entraEnRecordatorios(p)) as PagoEstado[];
+    // Mensualidades (escalera principal) y cobros únicos (ESCALONES_UNICO), con saldo y sin
+    // comprobante en revisión: a quien ya pagó y espera aprobación no se le cobra. Sin filtrar
+    // por `payment_type` en la consulta (no es fiable): la partición se hace abajo, en código.
+    let crudos: any[];
+    if (manual) {
+        crudos = manual.cobros;
+    } else {
+        const { data, error } = await supabase.from('payments')
+            .select(COLUMNAS_PAGO_RECORDATORIO)
+            .eq('school_id', schoolId)
+            .in('status', ['pending', 'overdue', 'partial'])
+            .gte('due_date', desde)
+            .lte('due_date', hasta)
+            .limit(5000);
+        if (error) throw new Error(`payments: ${error.message}`);
+        crudos = (data as any[]) ?? [];
+    }
+    const candidatos = crudos.filter((p) => p.requires_review !== true);
+    const unicosCandidatos = candidatos.filter(esUnicoRecordable);
+    // Un cobro único de un lote silencioso al que nunca se avisó no se recuerda (ver arriba).
+    const silenciosos = await cobrosDeLotesSilenciosos(unicosCandidatos.filter((p) => !p.charge_notice_sent_at).map((p) => p.id));
+    const pagos = candidatos
+        .filter((p) => entraEnRecordatorios(p) || (esUnicoRecordable(p) && !silenciosos.has(p.id))) as PagoEstado[];
 
     const duplicados = new Set(await findDuplicatePaymentIds(schoolId, pagos as any));
     const vivos = pagos.filter((p) => !duplicados.has(p.id));
@@ -532,7 +663,7 @@ export async function planDeEscuela(
     const cobrables = vivos.filter((p) => !inactivos.has(p.id));
 
     const ahoraDelDia = hoyOverride ? new Date(`${hoyOverride}T13:00:00Z`) : ahora;
-    const { familias } = agruparPorFamilia(cobrables, {
+    const { familias, sinContacto } = agruparPorFamilia(cobrables, {
         perfiles: new Map(perfiles.map((x) => [x.id, x])),
         hijos: new Map(hijos.map((x) => [x.id, x])),
         noRegistrados: new Map(noReg.map((x) => [x.id, x])),
@@ -547,9 +678,15 @@ export async function planDeEscuela(
         migracionAplicada = false;
     }
 
+    // (2026-11-27, B-1 y M-13) El interruptor del asistente se consulta UNA vez por escuela, antes del bucle. Calla SOLO
+    // WhatsApp: con el bot apagado nadie tiene opt-in para la cadencia (igual que sin integración) y la familia la
+    // recibe por correo si la escuela tiene ese canal. Antes se reservaba por familia, se llamaba a la plantilla, que
+    // respondía `bot_apagado`, y se borraba la reserva: ni WhatsApp ni el correo de siempre.
+    const encendido = integracion && canales.whatsapp ? await asistenteEncendido(integracion) : false;
     const [optin, estadoHoy, recordatorioHoy] = await Promise.all([
-        // Sin el canal WhatsApp prendido, nadie tiene opt-in para la cadencia: todo va por correo (si está).
-        integracion && canales.whatsapp ? telefonosConOptin(integracion) : Promise.resolve(new Set<string>()),
+        // Sin el canal WhatsApp prendido (o con el asistente apagado), nadie tiene opt-in para la cadencia: todo va
+        // por correo (si está).
+        integracion && canales.whatsapp && encendido ? telefonosConOptin(integracion) : Promise.resolve(new Set<string>()),
         contactosConEstadoDeCuentaHoy(schoolId, ahoraDelDia).catch(() => new Set<string>()),
         contactosConRecordatorioHoy(schoolId, ahoraDelDia),
     ]);
@@ -570,12 +707,14 @@ export async function planDeEscuela(
         tipos: { previo: canales.previo !== false, mora: canales.mora !== false },
         diaCorte,
         avisoPolitica,
+        manual: !!manual,
     });
     return {
         plan,
         diag: {
             escuela: nombreEscuela, integracion, plantillas, telefonosConOptin: optin.size,
-            cobrosEnVentana: cobrables.length, duplicadosExcluidos: duplicados.size, atletaDadoDeBaja: inactivos.size, migracionAplicada,
+            cobrosEnVentana: cobrables.length, duplicadosExcluidos: duplicados.size, atletaDadoDeBaja: inactivos.size,
+            sinContacto, migracionAplicada, asistenteEncendido: encendido,
         },
     };
 }
@@ -583,6 +722,9 @@ export async function planDeEscuela(
 // ─── Envío ───────────────────────────────────────────────────────────────────
 
 export type ResultadoContacto = 'enviado' | 'ya_reclamado' | `no_enviado:${string}`;
+
+/** Valores de collection_notices.notice_type: los seis escalones y el recordatorio a pedido (migración 20261123120036). */
+export type TipoAviso = ConceptoRecordatorio | 'recordatorio_manual';
 
 type EnvioCanal = { enviado: true; waMessageId?: string | null; plantilla?: string | null } | { enviado: false; motivo: string };
 
@@ -623,16 +765,120 @@ async function enviarPorCorreo(schoolId: string, c: ContactoPlaneado, lider: str
 }
 
 /**
+ * Filas del resto de cobros de un mismo mensaje: una por una, ignorando 23505
+ * (ese cobro ya tenía este escalón). Sin `upsert(..., { onConflict })` a
+ * propósito: desde la migración 20261123120036 el índice único
+ * (payment_id, notice_type) es PARCIAL (deja fuera 'recordatorio_manual') y
+ * PostgreSQL no lo usa para un `ON CONFLICT (payment_id, notice_type)` sin su
+ * WHERE: fallaría con 42P10. Esto funciona con el índice viejo y con el nuevo,
+ * por eso se despliega ANTES de aplicar esa migración. Son 1–3 filas por familia.
+ */
+export async function reclamarFilasHermanas(filas: Record<string, unknown>[]): Promise<void> {
+    for (const fila of filas) {
+        const { error } = await supabase.from('collection_notices').insert(fila);
+        if (error && (error as any).code !== '23505') {
+            console.warn('[recordatorios-cobro] fila de cobro hermano no registrada:', error.message);
+        }
+    }
+}
+
+/** (2026-11-27) Horas hacia atrás en las que un archivo de la familia sin resolver frena el recordatorio. */
+export const HORAS_COMPROBANTE_FRENA_RECORDATORIO = 72;
+
+/**
+ * (2026-11-27) ¿La familia ya mandó algo que puede ser el pago de estos cobros? Pura. Frena el recordatorio:
+ *  - una imagen o un documento de las últimas 72 h que sigue SIN resolver (en la cola, esperando respuesta o en la
+ *    bandeja de la escuela), o
+ *  - un pie que nombra uno de estos cobros por su referencia (los 8 primeros hex del id, «ref. XXXXXXXX»).
+ * Recordarle a una familia que ya mandó el comprobante («mañana vence…» con la foto en la bandeja) es justo lo que
+ * rompe la confianza en el canal.
+ */
+export function comprobanteFrenaRecordatorio(
+    filas: { status?: string | null; result_type?: string | null; message_type?: string | null; media_caption?: string | null }[],
+    paymentIds: string[],
+): boolean {
+    const refs = paymentIds.map((id) => String(id).replace(/-/g, '').slice(0, 8).toLowerCase()).filter((r) => r.length === 8);
+    return filas.some((f) => {
+        const pie = String(f.media_caption ?? '').toLowerCase();
+        if (pie && refs.some((r) => pie.includes(r))) return true;
+        if (f.message_type && !['image', 'document'].includes(String(f.message_type))) return false;
+        const st = String(f.status ?? '');
+        if (['pending', 'processing', 'waiting_user'].includes(st)) return true;
+        return st === 'ignored' && f.result_type === 'escalated';
+    });
+}
+
+type FilaColaReciente = { wa_phone_number?: string | null; status?: string | null; result_type?: string | null; message_type?: string | null; media_caption?: string | null };
+
+/**
+ * La cola de la escuela de las últimas 72 h, por número: UNA lectura por escuela y corrida (no una por familia: la
+ * tabla no tiene índice por escuela y teléfono, y la base compartida no aguanta un barrido por contacto). Ante un
+ * error, null (no frena nada).
+ */
+export async function colaRecienteDeLaEscuela(schoolId: string, ahora: Date): Promise<Map<string, FilaColaReciente[]> | null> {
+    try {
+        const { data, error } = await supabase.from('whatsapp_inbound_queue')
+            .select('wa_phone_number, status, result_type, message_type, media_caption')
+            .eq('school_id', schoolId)
+            .gte('created_at', new Date(ahora.getTime() - HORAS_COMPROBANTE_FRENA_RECORDATORIO * 3600_000).toISOString())
+            .limit(5000);
+        if (error) return null;
+        const m = new Map<string, FilaColaReciente[]>();
+        for (const f of (Array.isArray(data) ? data : []) as FilaColaReciente[]) {
+            const k = String(f.wa_phone_number ?? '');
+            if (!k) continue;
+            if (!m.has(k)) m.set(k, []);
+            m.get(k)!.push(f);
+        }
+        return m;
+    } catch {
+        return null;
+    }
+}
+
+/** Lee la cola de ese número (72 h) y aplica `comprobanteFrenaRecordatorio`. Nunca lanza: ante un error, no frena. */
+async function hayComprobanteSinResolver(
+    schoolId: string, c: ContactoPlaneado, ahora: Date, cola?: Map<string, FilaColaReciente[]> | null,
+): Promise<boolean> {
+    if (!c.waId) return false;
+    if (cola) return comprobanteFrenaRecordatorio(cola.get(c.waId) ?? [], c.paymentIds);
+    try {
+        const { data } = await supabase.from('whatsapp_inbound_queue')
+            .select('status, result_type, message_type, media_caption')
+            .eq('school_id', schoolId).eq('wa_phone_number', c.waId)
+            .gte('created_at', new Date(ahora.getTime() - HORAS_COMPROBANTE_FRENA_RECORDATORIO * 3600_000).toISOString())
+            .limit(50);
+        return comprobanteFrenaRecordatorio((Array.isArray(data) ? data : []) as any[], c.paymentIds);
+    } catch {
+        return false;
+    }
+}
+
+/**
  * Reclama el contacto en la base y lo manda. Orden:
  *   1. fila líder (candado familia-día + cobro-escalón). 23505 = otro BFF o ya hecho.
- *   2. filas del resto de cobros del mensaje (ignoreDuplicates).
+ *   2. filas del resto de cobros del mensaje (reclamarFilasHermanas, ignora 23505).
  *   3. enviarCobroPorPlantilla (vuelve a validar opt-in, plantilla y horario).
  *   4. Salió: status 'sent' + estampa charge/overdue_notice_sent_at.
  *      No salió: se borran las filas (la familia no fue contactada; otro día
  *      dentro de la ventana puede intentarse).
+ *
+ * `tipoRegistro` es lo que queda en collection_notices.notice_type. Por defecto,
+ * el escalón (`c.concepto`), que además decide la plantilla, el correo y qué se
+ * estampa. El recordatorio a pedido de Mapi manda la plantilla de su escalón y
+ * registra 'recordatorio_manual' (plan §4): así no gasta el escalón del cron y
+ * queda fuera del índice único (payment_id, notice_type) desde 20261123120036.
  */
-export async function enviarContacto(schoolId: string, c: ContactoPlaneado, ahora: Date, hoy = fechaColombia(ahora)): Promise<ResultadoContacto> {
-    const base = { school_id: schoolId, notice_type: c.concepto, channel: c.canal, family_key: c.familyKey, contact_day: hoy, status: 'claimed' };
+export async function enviarContacto(
+    schoolId: string, c: ContactoPlaneado, ahora: Date, hoy = fechaColombia(ahora),
+    tipoRegistro: TipoAviso = c.concepto,
+    /** La cola reciente de la escuela (`colaRecienteDeLaEscuela`), para no leerla por cada familia. */
+    colaReciente?: Map<string, FilaColaReciente[]> | null,
+): Promise<ResultadoContacto> {
+    // (2026-11-27) La familia mandó un comprobante que la escuela todavía no resolvió (o que nombra este cobro): hoy no
+    // se le recuerda nada. Sin reservar: otro día, ya resuelto, el escalón sale si sigue en su ventana.
+    if (await hayComprobanteSinResolver(schoolId, c, ahora, colaReciente)) return 'no_enviado:comprobante_sin_resolver';
+    const base = { school_id: schoolId, notice_type: tipoRegistro, channel: c.canal, family_key: c.familyKey, contact_day: hoy, status: 'claimed' };
     const [lider, ...resto] = c.paymentIds;
     const { data: filaLider, error: errLider } = await supabase.from('collection_notices')
         .insert({ ...base, payment_id: lider, is_lead: true }).select('id').maybeSingle();
@@ -640,21 +886,20 @@ export async function enviarContacto(schoolId: string, c: ContactoPlaneado, ahor
         if ((errLider as any).code === '23505') return 'ya_reclamado';
         return `no_enviado:reserva ${errLider.message}`;
     }
-    if (resto.length) {
-        await supabase.from('collection_notices')
-            .upsert(resto.map((payment_id) => ({ ...base, payment_id, is_lead: false })), { onConflict: 'payment_id,notice_type', ignoreDuplicates: true });
-    }
+    if (resto.length) await reclamarFilasHermanas(resto.map((payment_id) => ({ ...base, payment_id, is_lead: false })));
     const r = c.canal === 'email'
         ? await enviarPorCorreo(schoolId, c, lider)
         : await enviarCobroPorPlantilla({
-            schoolId, concepto: c.concepto, telefono: c.waId!, datos: c.datos,
+            schoolId, concepto: c.plantilla ?? c.concepto, telefono: c.waId!, datos: c.datos,
             tokenBoton: await emitirTokenCobro(lider), paymentId: lider, parentId: c.perfilId, ahora,
+            // (D1) Todos los cobros del mensaje y su total: con varios, ninguno cuenta como «el recordatorio al que responde».
+            cobrosCubiertos: c.paymentIds, montoCobrado: c.total,
         });
 
     if (!r.enviado) {
         await supabase.from('collection_notices').delete()
             .eq('school_id', schoolId).eq('family_key', c.familyKey).eq('contact_day', hoy)
-            .eq('notice_type', c.concepto).in('payment_id', c.paymentIds);
+            .eq('notice_type', tipoRegistro).in('payment_id', c.paymentIds);
         return `no_enviado:${r.motivo}`;
     }
 
@@ -662,7 +907,7 @@ export async function enviarContacto(schoolId: string, c: ContactoPlaneado, ahor
     await supabase.from('collection_notices')
         .update({ status: 'sent', sent_at: ahoraIso, wa_message_id: r.waMessageId ?? null, detail: r.plantilla })
         .eq('school_id', schoolId).eq('family_key', c.familyKey).eq('contact_day', hoy)
-        .eq('notice_type', c.concepto).in('payment_id', c.paymentIds);
+        .eq('notice_type', tipoRegistro).in('payment_id', c.paymentIds);
     const esMora = ESCALONES.find((e) => e.concepto === c.concepto)!.mora;
     const columna = esMora ? 'overdue_notice_sent_at' : 'charge_notice_sent_at';
     await supabase.from('payments').update({ [columna]: ahoraIso }).in('id', c.paymentIds).is(columna, null);
@@ -700,8 +945,9 @@ export async function runRecordatoriosCobro(ahora: Date = new Date()): Promise<R
                 escuela: diag.escuela, contactos: plan.contactos.length, enviados: 0, yaReclamados: 0,
                 noEnviados: {}, porEscalon: {}, descartes: plan.descartes,
             };
+            const colaReciente = plan.contactos.length ? await colaRecienteDeLaEscuela(schoolId, ahora) : null;
             for (const c of plan.contactos) {
-                const res = await enviarContacto(schoolId, c, ahora, plan.hoy);
+                const res = await enviarContacto(schoolId, c, ahora, plan.hoy, c.concepto, colaReciente ?? new Map());
                 if (res === 'enviado') { r.enviados++; r.porEscalon[c.concepto] = (r.porEscalon[c.concepto] || 0) + 1; }
                 else if (res === 'ya_reclamado') r.yaReclamados++;
                 else { const m = res.slice('no_enviado:'.length); r.noEnviados[m] = (r.noEnviados[m] || 0) + 1; }

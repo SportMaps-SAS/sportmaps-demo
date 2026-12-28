@@ -19,6 +19,7 @@ import enrollmentsRouter from './routes/enrollments';
 import invitationsRouter from './routes/invitations.routes';
 import reportsRouter from './routes/reports';
 import wompiRouter from './routes/wompi';
+import efipayRouter from './routes/efipay';
 import { webhookRouter as mpWebhookRouter, paymentsRouter as mpPaymentsRouter } from './routes/mercadopago';
 import paymentProvidersRouter from './routes/payment-providers.routes';
 import reconciliationRouter from './routes/reconciliation.routes';
@@ -32,6 +33,7 @@ import billingEventsRouter from './routes/billing-events';
 import explorarRoutes from './routes/explorar.routes';
 import helpRoutes from './routes/help.routes';
 import favoritosRoutes from './routes/favoritos.routes';
+import legalAcceptancesRoutes from './routes/legal-acceptances.routes';
 import schoolStaffRouter from './routes/school-staff';
 import facilitiesRouter from './routes/facilities';
 import trialClassesRouter from './routes/trial-classes';
@@ -48,18 +50,23 @@ import adminPaymentsRouter from './routes/admin-payments.routes';
 import adminSupportRouter from './routes/admin-support.routes';
 import adminTacticalAiRouter from './routes/admin-tactical-ai.routes';
 import supportRouter from './routes/support.routes';
+import mapiAgenteRouter from './routes/mapi-agente.routes';
+import { mcpPublicRouter, mcpAdminRouter } from './routes/mcp.routes';
 import platformInvoicingRouter from './routes/platform-invoicing.routes';
 import paymentTokensRouter from './routes/payment-tokens.routes';
 import { vendorPayoutsRouter, adminPayoutsRouter } from './routes/vendor-payouts.routes';
 import vendorBankAccountsRouter from './routes/vendor-bank-accounts.routes';
 import shippingRouter, { shippingWebhookRouter, vendorShippingRouter } from './routes/shipping.routes';
-import { requireTrainerAuth, requireAthleteAuth, requireAuth, requireRole } from './middlewares/authMiddleware';
+import { requireTrainerAuth, requireAthleteAuth, requireAuth } from './middlewares/authMiddleware';
+import { requirePlatformAdmin } from './middlewares/requirePlatformAdmin';
 import { requireCsrfHeader } from './middlewares/csrfHeader';
+import { CorsOriginError, globalErrorHandler } from './middlewares/errorHandler';
 import { requireOperationalSchool } from './middlewares/requireOperationalSchool';
 import systemRouter from './routes/system';
 import whatsappWebhookRouter from './routes/whatsapp';
 import resendInboundRouter from './routes/resend-inbound.routes';
 import whatsappAdminRouter from './routes/whatsapp-admin.routes';
+import whatsappPorClasificarRouter from './routes/whatsapp-por-clasificar.routes';
 import whatsappMetricasRouter from './routes/whatsapp-metricas.routes';
 import whatsappImportarChatRouter from './routes/whatsapp-importar-chat.routes';
 import whatsappCortesiasRouter from './routes/whatsapp-cortesias.routes';
@@ -81,8 +88,12 @@ import referidosRoutes from './routes/referidos.routes';
 import acuerdosDePagoRouter from './routes/acuerdos-de-pago.routes';
 import retiroYPausaRouter from './routes/retiro-y-pausa.routes';
 import soportesRouter from './routes/soportes.routes';
+import firmasRouter from './routes/firmas.routes';
+import firmasPublicoRouter from './routes/firmas-publico.routes';
 import { iniciarReferidosCron } from './jobs/referidos.job';
 import { iniciarSoportesRecordatoriosCron } from './jobs/soportes-recordatorios.job';
+import { iniciarMetaSyncCron } from './jobs/meta-sync.job';
+import metaRouter from './routes/meta.routes';
 import publicBookingRouter from './routes/public-booking.routes';
 import cobroEnlacePublicoRouter from './routes/cobro-enlace-publico.routes';
 import { estadoCuentaPublicoRouter, estadoCuentaAdminRouter } from './routes/estado-cuenta-enlace.routes';
@@ -111,6 +122,9 @@ import storeCouponsRouter from './routes/store-coupons.routes';
 import ogPreviewRouter from './routes/og-preview.routes';
 import certificatesRouter from './routes/certificates';
 import athleteReportsPdfRouter from './routes/athlete-reports-pdf';
+import bateriaRouter from './routes/bateria.routes';
+import bateriaEnviosRouter from './routes/bateria-envios.routes';
+import bateriaIaRouter from './routes/bateria-ia.routes';
 import equipmentActaRouter from './routes/equipment.route';
 import joinQrRouter from './routes/join-qr';
 import { assertMpEnvCoherente } from './services/mercadopago.service';
@@ -138,6 +152,7 @@ import athleteStatsRouter from './routes/athlete/stats';
 import athleteTrainingRouter from './routes/athlete/training';
 import athleteBiomechRouter from './routes/athlete/biomech';
 import schoolPerformanceRouter from './routes/school/performance';
+import schoolAtletaHistorialRouter from './routes/school/atleta-historial';
 import schoolCompetitionResultsRouter from './routes/school/competition-results';
 import schoolFootballRouter from './routes/school/football';
 import schoolExercisesRouter from './routes/school/exercises';
@@ -146,6 +161,7 @@ import schoolTacticalAiRouter from './routes/school/tactical-ai';
 import schoolTacticalVideosRouter from './routes/school/tacticalVideos';
 import schoolTacticalRivalTeamsRouter from './routes/school/tacticalRivalTeams';
 import schoolVideosRouter, { videoWebhookRouter } from './routes/school/videos';
+import matchVideoRouter from './routes/match-video.routes';
 import schoolRoutinesRouter from './routes/school/routines';
 import schoolReportsRouter from './routes/school/reports';
 import schoolCoachActivityRouter from './routes/school/coach-activity';
@@ -154,6 +170,7 @@ import bulkUploadRouter from './routes/athletes/bulkUpload';
 import meRouter from './routes/me.routes';
 import upgradeRequestsRouter from './routes/upgrade-requests.routes';
 import schoolsRouter from './routes/schools.routes';
+import brandingEscudoRouter from './routes/branding-escudo';
 import customDomainsRouter from './routes/custom-domains.routes';
 import devicesRouter from './routes/devices.routes';
 import usageRouter from './routes/usage.routes';
@@ -164,6 +181,7 @@ import internalAutopayRouter from './routes/internal-autopay.routes';
 import autopayRouter from './routes/autopay.routes';
 import chargeBatchesRouter from './routes/charge-batches.routes';
 import planChangesRouter from './routes/plan-changes.routes';
+import enrollmentAddonsRouter from './routes/enrollment-addons.routes';
 import { iniciarPlanPorAsistenciaCron } from './jobs/plan-por-asistencia.job';
 import paymentAdjustmentsRouter from './routes/payment-adjustments.routes';
 import athleteChargesRouter from './routes/athlete-charges.routes';
@@ -248,6 +266,10 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
     next();
 });
 
+// Conector MCP (docs/specs/mcp-sportmaps.md): descubrimiento OAuth, /oauth/* y POST /mcp. ANTES del CORS
+// global a propósito: lleva su propio CORS abierto sin credenciales (clientes de IA) y sus límites. Nace apagado (MCP_ENABLED).
+app.use(mcpPublicRouter);
+
 // CORS: allowlist explicito en lugar de wildcards amplios.
 //
 // El comodin previo `*.vercel.app` permitia requests credenciados desde
@@ -308,7 +330,7 @@ app.use(cors({
             // origin malformado → bloquear
         }
 
-        return callback(new Error('Bloqueado por CORS'));
+        return callback(new CorsOriginError());
     },
     credentials: true,
 }));
@@ -353,8 +375,10 @@ app.get('/health', (_req: Request, res: Response) => {
 // modelo y qué variables quedaron configuradas, así que NO es público: solo
 // super_admin. Nunca devuelve el valor de una llave, solo si está presente.
 // Sondea el metadato del modelo, que es gratis y no gasta tokens.
-app.get('/health/ai', requireAuth, requireRole('super_admin'), async (_req: Request, res: Response) => {
-    res.status(200).json(await probeAiProviders());
+// requireRole('super_admin') NO sirve: PRIVILEGED_ROLES deja pasar a owner/admin de escuela.
+app.get('/health/ai', requireAuth, requirePlatformAdmin, async (_req: Request, res: Response) => {
+    // Inferencia real de 1 token por proveedor: el metadato da 200 aunque no haya saldo (Gemini 402, 2026-11-20).
+    res.status(200).json(await probeAiProviders(8000, 'inferencia'));
 });
 
 // Bloqueo por fin del periodo de prueba. Va ANTES de todos los routers para que
@@ -372,6 +396,8 @@ app.use('/api/v1/enrollments', generalLimiter, enrollmentsRouter);
 app.use('/api/v1/invitations', generalLimiter, invitationsRouter);
 app.use('/api/v1/reports', generalLimiter, reportsRouter);
 app.use('/api/v1/webhooks/wompi', wompiRouter);
+// Efipay: SOLO webhook de pruebas (E0). 404 mientras no exista EFIPAY_SANDBOX_WEBHOOK_TOKEN.
+app.use('/api/v1/webhooks/efipay', efipayRouter);
 // Webhook único multi-tenant de WhatsApp Cloud API (Bloque 6). Sin generalLimiter:
 // Meta puede ráfagar; el control real es la firma HMAC + idempotencia por wa_message_id.
 app.use('/api/v1/webhooks/whatsapp', whatsappWebhookRouter);
@@ -387,7 +413,10 @@ app.use('/api/v1/webhooks/resend-inbound', resendInboundRouter);
 // alguien agrega un comodín ahí, este seguiría respondiendo. En la MISMA línea
 // y no en un app.use aparte: con dos, cada petición del panel pasaría dos veces
 // por generalLimiter y gastaría doble cupo.
-app.use('/api/v1/whatsapp', generalLimiter, whatsappMetricasRouter, whatsappImportarChatRouter, whatsappCortesiasRouter, whatsappPlataformaRouter, whatsappBuzonRouter, whatsappCampanasRouter, whatsappPreciosEscuelaRouter, whatsappAnunciosRouter, whatsappCoherenciaRouter, whatsappSeguimientoRouter, whatsappAdminRouter);
+app.use('/api/v1/whatsapp', generalLimiter, whatsappMetricasRouter, whatsappImportarChatRouter, whatsappCortesiasRouter, whatsappPlataformaRouter, whatsappBuzonRouter, whatsappCampanasRouter, whatsappPreciosEscuelaRouter, whatsappAnunciosRouter, whatsappCoherenciaRouter, whatsappSeguimientoRouter, whatsappPorClasificarRouter, whatsappAdminRouter);
+// Conexión de la escuela con Meta y tablero de métricas (spec community-manager-y-metricas-meta §3).
+// requireAuth va por ruta: /oauth/callback es público (lo llama Meta) y se valida con el state firmado.
+app.use('/api/v1/meta', generalLimiter, metaRouter);
 
 // Link público de agendamiento de instalaciones — sin requireAuth, rate-limit propio
 const publicBookingLimiter = rateLimit({
@@ -425,6 +454,8 @@ app.use('/api/v1/upgrade-requests', generalLimiter, upgradeRequestsRouter);
 // Schools: branding (white-label), settings. Rate-limit propio del router
 // (10/hora por escuela en branding). generalLimiter actua como segundo cap.
 app.use('/api/v1/schools', generalLimiter, schoolsRouter);
+// Escudo del club (carnet 3D, F2): firma de bytes, SVG -> PNG, WebP con alfa.
+app.use('/api/v1/branding', generalLimiter, brandingEscudoRouter);
 // Dominios propios (Fase 5 — Enterprise) — montado tambien bajo /schools
 // para alinear con el modelo "recurso de la escuela".
 app.use('/api/v1/schools', generalLimiter, customDomainsRouter);
@@ -452,6 +483,9 @@ app.use('/api/v1/billing-events', generalLimiter, billingEventsRouter);
 app.use('/api/explorar',  generalLimiter, explorarRoutes);
 app.use('/api/v1/help', generalLimiter, helpRoutes);
 app.use('/api/favoritos', generalLimiter, favoritosRoutes);
+// Aceptación de Términos/Política (0.2). Fuera de /api/v1 a propósito: requireOperationalSchool
+// exige escuela y un atleta o acudiente recién registrado no la tiene. Ver legal-acceptances.routes.ts.
+app.use('/api/legal', generalLimiter, legalAcceptancesRoutes);
 app.use('/api/v1/school-staff', generalLimiter, schoolStaffRouter);
 app.use('/api/v1/facilities', generalLimiter, facilitiesRouter);
 app.use('/api/v1/trial-classes', generalLimiter, trialClassesRouter);
@@ -465,6 +499,10 @@ app.use('/api/v1/referidos', generalLimiter, referidosRoutes);
 app.use('/api/v1/payment-agreements', generalLimiter, acuerdosDePagoRouter);
 app.use('/api/v1/plan-requests', generalLimiter, retiroYPausaRouter);
 app.use('/api/v1/soportes', generalLimiter, soportesRouter);
+// Firma electrónica de documentos (migración 20261217132828). El panel exige administración de la
+// escuela; la página pública va sin sesión (el token es la credencial) y trae sus límites por IP.
+app.use('/api/v1/firmas', generalLimiter, firmasRouter);
+app.use('/api/v1/public/firma', firmasPublicoRouter);
 app.use('/api/v1/public/reservations', publicReservationsRouter);
 // Glosas: montado ANTES de /api/v1/payments para que la ruta más específica gane.
 app.use('/api/v1/payments/glosas', paymentLimiter, glosasRouter);
@@ -478,6 +516,7 @@ app.use('/api/v1/payments', paymentLimiter, paymentsRouter);
 // 10 lotes/10 min por usuario, 2.000 cobros/hora por escuela).
 app.use('/api/v1/charge-batches', chargeBatchesRouter);
 app.use('/api/v1/plan-changes', generalLimiter, planChangesRouter);
+app.use('/api/v1/enrollment-addons', generalLimiter, enrollmentAddonsRouter);
 app.use('/api/v1/payment-adjustments', paymentAdjustmentsRouter);
 app.use('/api/v1/admin/payments', generalLimiter, adminPaymentsRouter);
 // payment-tokens y recurring: state-changing → CSRF header + cap especifico
@@ -510,6 +549,7 @@ app.use('/api/v1/tournament-live', tournamentLiveRouter);
 app.use('/api/v1/tournament-live', tournamentFollowRouter);
 app.use('/api/v1/school/delegations', generalLimiter, schoolDelegationsRouter);
 app.use('/api/v1/school', generalLimiter, schoolPerformanceRouter);
+app.use('/api/v1/school', generalLimiter, schoolAtletaHistorialRouter);
 app.use('/api/v1/school', generalLimiter, schoolCompetitionResultsRouter);
 app.use('/api/v1/school', generalLimiter, schoolFootballRouter);
 app.use('/api/v1/school', generalLimiter, schoolExercisesRouter);
@@ -520,6 +560,8 @@ app.use('/api/v1/school', generalLimiter, schoolTacticalRivalTeamsRouter);
 // Videos subidos (M6h): el archivo va directo del navegador al proveedor; acá solo
 // cupo, autorización de subida, URL firmada y clips. Detrás del flag por escuela.
 app.use('/api/v1/school', generalLimiter, schoolVideosRouter);
+// Video del partido F0/F1 (spec video-partidos-bunny): transmisión y grabación por enlace (link-out).
+app.use('/api/v1/match-video', generalLimiter, matchVideoRouter);
 app.use('/api/v1/school', generalLimiter, requireAuth, schoolRoutinesRouter);
 app.use('/api/v1/school', generalLimiter, schoolReportsRouter);
 app.use('/api/v1/school', generalLimiter, schoolCoachActivityRouter);
@@ -544,6 +586,11 @@ app.use('/api/v1/store', storeRateLimit, storeCouponsRouter);
 app.use('/api/v1/store', storeRateLimit, storeOrdersRouter);
 app.use('/api/v1/certificates', generalLimiter, certificatesRouter);
 app.use('/api/v1/athlete-reports', generalLimiter, athleteReportsPdfRouter);
+// Batería F6: documentos e IA (spec bateria-de-pruebas §9b). Antes del de PDFs: prefijo más específico.
+app.use('/api/v1/bateria/ia', generalLimiter, bateriaIaRouter);
+// Informe por WhatsApp a quien no tiene cuenta (aspirantes).
+app.use('/api/v1/bateria', generalLimiter, bateriaEnviosRouter);
+app.use('/api/v1/bateria', generalLimiter, bateriaRouter);
 app.use('/api/v1/join-qr', generalLimiter, joinQrRouter);
 app.use('/api/v1/access', generalLimiter, accessApiRouter);
 // Canal para scripts locales (SDK pyzk, ej. scripts/gymrm-door-bridge/) que
@@ -558,6 +605,8 @@ app.use('/api/v1/admin/support', generalLimiter, adminSupportRouter);
 // Uso de IA de la pizarra (super_admin): consumo por escuela/coach y «Dar más cupo».
 app.use('/api/v1/admin/tactical-ai', generalLimiter, adminTacticalAiRouter);
 app.use('/api/v1/support', generalLimiter, supportRouter);
+app.use('/api/v1/mapi', generalLimiter, mapiAgenteRouter);
+app.use('/api/v1/mcp', generalLimiter, mcpAdminRouter);
 // Facturación SaaS SportMaps → escuelas (super_admin).
 app.use('/api/v1/platform/invoices', generalLimiter, platformInvoicingRouter);
 
@@ -601,16 +650,7 @@ Sentry.setupExpressErrorHandler(app);
 // ── Error handler centralizado ────────────────────────────────────────────────
 // IMPORTANTE: debe tener 4 parámetros para que Express lo reconozca como error handler
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
-app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
-    // pino-http adjunta req.log en cada request
-    (req as any).log?.error({ err }, 'Unhandled error');
-
-    const message = process.env.NODE_ENV === 'production'
-        ? 'Error interno del servidor.'
-        : err.message;
-
-    res.status(500).json({ error: message });
-});
+app.use(globalErrorHandler);
 
 // DIN-9 · Fail-fast ANTES de aceptar tráfico: si `MP_ENV` dice sandbox y la
 // credencial de MercadoPago es `APP_USR-` (producción), un pago «de prueba»
@@ -643,6 +683,7 @@ const httpServer = app.listen(PORT, () => {
         iniciarRecordatoriosTorneoCron();
         iniciarReferidosCron();
         iniciarSoportesRecordatoriosCron();
+        iniciarMetaSyncCron();
     } else {
         console.log('   Crons APAGADOS: este BFF no corre en Render (CRONS_LOCALES=true para probarlos).');
     }

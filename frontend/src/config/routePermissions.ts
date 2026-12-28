@@ -13,7 +13,7 @@ import { Permission } from '@/lib/permissions';
 type UserRole =
     | 'athlete' | 'parent' | 'coach' | 'school' | 'school_admin'
     | 'super_admin' | 'wellness_professional' | 'store_owner'
-    | 'admin' | 'organizer' | 'reporter' | 'personal_trainer' | 'accountant' | 'facility_manager';
+    | 'admin' | 'organizer' | 'reporter' | 'personal_trainer' | 'accountant' | 'facility_manager' | 'community_manager';
 
 export interface RoutePermission {
     /** Roles que pueden acceder. Si vacío, cualquier autenticado puede acceder. */
@@ -41,6 +41,9 @@ export const PUBLIC_ROUTES: Record<string, RoutePermission> = {
     '/payment-result': { public: true, description: 'Resultado de pago (webhook)' },
     '/pagos/confirmacion': { public: true, description: 'Confirmación de pago' },
     '/p/:token': { public: true, description: 'Enlace sin login de un cobro (botón de cobranza por WhatsApp)' },
+    '/firma/:token': { public: true, description: 'Firma electrónica de un documento por enlace personal (identidad por código)' },
+    '/firma/copia/:token': { public: true, description: 'Copia del documento firmado para quien firmó' },
+    '/verificar-firma': { public: true, description: 'Verificar que un PDF firmado es el original (huella calculada en el navegador)' },
     '/jugada/:token': { public: true, description: 'Jugada de la pizarra compartida por enlace (solo lectura, sin nombres de deportistas)' },
     '/unauthorized': { public: true, description: 'Página de acceso denegado' },
     '/events': { public: true, description: 'Mapa de eventos públicos' },
@@ -102,7 +105,7 @@ export const ROLE_ROUTES: Record<string, RoutePermission> = {
     '/training-plans': { allowedRoles: ['coach', 'school', 'admin', 'school_admin', 'super_admin'], description: 'Métricas y rendimiento' },
     '/coach-reports': { allowedRoles: ['coach'], requiredPermission: 'reports:create', description: 'Reportes (coach)' },
     '/evaluations': { allowedRoles: ['coach'], description: 'Evaluaciones' },
-    '/announcements': { allowedRoles: ['coach'], description: 'Anuncios' },
+    '/announcements': { allowedRoles: ['coach', 'community_manager'], description: 'Anuncios a familias (coach y community manager)' },
 
     // ── Polls ──
     '/dashboard/polls': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'coach'], description: 'Encuestas' },
@@ -110,6 +113,7 @@ export const ROLE_ROUTES: Record<string, RoutePermission> = {
 
     // ── School / Admin ──
     '/school/enroll/:eventId': { allowedRoles: ['school', 'admin', 'school_admin'], description: 'Inscripción a evento' },
+    '/school/firmas': { allowedRoles: ['school', 'admin', 'school_admin'], description: 'Firma electrónica de documentos' },
     '/school/delegations': { allowedRoles: ['school', 'admin', 'school_admin', 'organizer'], description: 'Delegaciones de escuela' },
     '/school/delegations/:id': { allowedRoles: ['school', 'admin', 'school_admin', 'organizer'], description: 'Detalle de delegación' },
     '/school/routines': { allowedRoles: ['school', 'school_admin', 'admin', 'super_admin', 'coach'], description: 'Biblioteca de rutinas del gimnasio' },
@@ -124,6 +128,7 @@ export const ROLE_ROUTES: Record<string, RoutePermission> = {
     '/mis-evaluaciones': { allowedRoles: ['coach'], description: 'Evaluaciones publicadas del entrenador' },
     '/results-overview': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], description: 'Resumen de resultados' },
     '/finances': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], requiredPermission: 'finances:view', description: 'Finanzas' },
+    '/dinero': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'accountant'], requiredPermission: 'finances:view', description: 'Dinero (hub de finanzas V2)' },
     '/accounting': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'accountant'], requiredPermission: 'finances:view', description: 'Contabilidad' },
     '/accounting/suppliers': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'accountant'], requiredPermission: 'finances:view', description: 'Proveedores y cuentas por pagar' },
     '/accounting/payroll': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'accountant'], requiredPermission: 'finances:view', description: 'Nómina' },
@@ -132,7 +137,7 @@ export const ROLE_ROUTES: Record<string, RoutePermission> = {
     '/facturacion-electronica': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], requiredPermission: 'finances:view', description: 'Facturación electrónica' },
     '/payments-automation': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], requiredPermission: 'finances:manage', description: 'Automatización de pagos' },
     '/payment-reminders': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], requiredPermission: 'finances:manage', description: 'Recordatorios de pago' },
-    '/whatsapp': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], description: 'Canal de WhatsApp' },
+    '/whatsapp': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'community_manager'], description: 'Canal de WhatsApp (la community manager ve solo las pestañas de Comunicación)' },
     '/message-templates': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], description: 'Plantillas de mensaje' },
     '/school-reports': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], requiredPermission: 'reports:view', description: 'Reportes escolares' },
     '/facilities': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'facility_manager'], description: 'Instalaciones' },

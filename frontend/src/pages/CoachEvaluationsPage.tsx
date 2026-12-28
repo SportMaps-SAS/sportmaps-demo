@@ -1,3 +1,4 @@
+// V2-A retirada 2026-11-26: borrar después del 2026-12-26 si nadie la reclamó
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';

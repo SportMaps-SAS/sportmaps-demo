@@ -1,0 +1,33 @@
+{
+  "name": "sm_firma_documento",
+  "language": "es_CO",
+  "category": "UTILITY",
+  "components": [
+    {
+      "type": "BODY",
+      "text": "Hola {{1}}. Tienes un documento pendiente de firma en {{2}}: «{{3}}». Hace parte del trámite de inscripción de tu deportista en la escuela. El enlace es personal y vence en 7 días.",
+      "example": {
+        "body_text": [
+          [
+            "Carolina Pérez",
+            "Academia Tigres FC",
+            "Consentimiento informado 2027"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "BUTTONS",
+      "buttons": [
+        {
+          "type": "URL",
+          "text": "Ver documento",
+          "url": "https://app.sportmaps.co/{{1}}",
+          "example": [
+            "firma/Zk3vQ8mN1pXr7TbY4sLw9aHd2cFg6JuE0oRiKqMnVtB"
+          ]
+        }
+      ]
+    }
+  ]
+}

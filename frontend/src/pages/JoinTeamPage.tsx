@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label';
 import { PhoneInput } from '@/components/ui/phone-input';
 import { Loader2, CheckCircle2, AlertCircle, UserPlus, Shield } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { useTurnstile } from '@/components/auth/TurnstileCaptcha';
 
 /**
  * Pagina publica de auto-registro del acudiente.
@@ -77,6 +78,7 @@ export default function JoinTeamPage() {
   const [phone, setPhone] = useState('+57');
   const [childDoc, setChildDoc] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const { captchaToken, captchaWidget, resetCaptcha, captchaPendiente } = useTurnstile();
   const [validating, setValidating] = useState(false);
   const [matches, setMatches] = useState<AthleteMatch[]>([]);
   const [searched, setSearched] = useState(false);
@@ -165,6 +167,7 @@ export default function JoinTeamPage() {
         email,
         password,
         options: {
+          captchaToken,
           data: { full_name: fullName, phone, role: 'parent' },
           emailRedirectTo: `${window.location.origin}/dashboard`,
         },
@@ -240,6 +243,7 @@ export default function JoinTeamPage() {
     } catch (err: any) {
       toast({ title: 'Error', description: err.message || 'No se pudo completar el registro', variant: 'destructive' });
     } finally {
+      resetCaptcha();
       setSubmitting(false);
     }
   };
@@ -323,12 +327,12 @@ export default function JoinTeamPage() {
           <form onSubmit={handleSubmit} className="space-y-3">
             <div className="space-y-1.5">
               <Label htmlFor="email">Correo electronico *</Label>
-              <Input id="email" type="email" required value={email} onChange={e => setEmail(e.target.value)} placeholder="tu@correo.com" />
+              <Input id="email" type="email" autoComplete="email" required value={email} onChange={e => setEmail(e.target.value)} placeholder="tu@correo.com" />
             </div>
 
             <div className="space-y-1.5">
               <Label htmlFor="password">Contraseña (min 8) *</Label>
-              <Input id="password" type="password" required value={password} onChange={e => setPassword(e.target.value)} placeholder="********" />
+              <Input id="password" type="password" autoComplete="new-password" required value={password} onChange={e => setPassword(e.target.value)} placeholder="********" />
             </div>
 
             <div className="space-y-1.5">
@@ -425,10 +429,12 @@ export default function JoinTeamPage() {
               )}
             </div>
 
+            {captchaWidget}
+
             <Button
               type="submit"
               className="w-full"
-              disabled={submitting || selectedIds.length === 0}
+              disabled={submitting || captchaPendiente || selectedIds.length === 0}
             >
               {submitting ? (
                 <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Registrando...</>

@@ -36,7 +36,8 @@ vi.mock('../utils/emailTemplates', () => ({
 
 import {
     ESCALONES, diasDesdeVencimiento, escalonDelDia, unirNombres, planificar, esHoraDeRecordatorios,
-    enviarContacto, runRecordatoriosCobro, cobrosDeAtletaDadoDeBaja, type EntradaPlan, type ContactoPlaneado,
+    enviarContacto, runRecordatoriosCobro, cobrosDeAtletaDadoDeBaja, esUnicoRecordable, ESCALONES_UNICO, type EntradaPlan, type ContactoPlaneado,
+    escalonManual, comprobanteFrenaRecordatorio,
 } from './recordatorios-cobro.service';
 import type { Familia, PagoEstado } from './estado-de-cuenta.service';
 
@@ -275,9 +276,18 @@ describe('enviarContacto', () => {
         expect(await enviarContacto('s', contacto('vence_manana'), AHORA)).toBe('enviado');
         const lider = ops('collection_notices', 'insert')[0].args[0];
         expect(lider).toMatchObject({ payment_id: 'p1', is_lead: true, contact_day: '2026-10-09', notice_type: 'vence_manana' });
-        expect(ops('collection_notices', 'upsert')[0].args[0]).toEqual([expect.objectContaining({ payment_id: 'p2', is_lead: false })]);
+        // El hermano va con insert simple, sin upsert/onConflict: el índice
+        // (payment_id, notice_type) es parcial desde 20261123120036 (42P10).
+        expect(ops('collection_notices', 'upsert')).toHaveLength(0);
+        expect(ops('collection_notices', 'insert')[1].args[0]).toMatchObject({ payment_id: 'p2', is_lead: false, notice_type: 'vence_manana' });
         expect(h.enviar.mock.calls[0][0]).toMatchObject({ concepto: 'vence_manana', tokenBoton: 'tok', paymentId: 'p1' });
         expect(ops('payments', 'update')[0].args[0]).toHaveProperty('charge_notice_sent_at');
+    });
+
+    it('(N09, auditoría 6) el recordatorio agrupado guarda TODOS sus cobros y el total (no solo el líder)', async () => {
+        h.enviar.mockResolvedValue({ enviado: true, waMessageId: 'wamid', plantilla: 'pago_vence_manana' });
+        await enviarContacto('s', { ...contacto('vence_manana'), total: 300000 }, AHORA);
+        expect(h.enviar.mock.calls[0][0]).toMatchObject({ paymentId: 'p1', cobrosCubiertos: ['p1', 'p2'], montoCobrado: 300000 });
     });
 
     it('escalón de mora estampa overdue_notice_sent_at (el job de vencido no repite)', async () => {
@@ -291,6 +301,31 @@ describe('enviarContacto', () => {
         expect(await enviarContacto('s', contacto('vence_hoy'), AHORA)).toBe('no_enviado:sin_optin');
         expect(ops('collection_notices', 'delete')).toHaveLength(1);
         expect(ops('payments', 'update')).toHaveLength(0);
+    });
+});
+
+describe('(2026-11-27) la familia ya mandó el comprobante: no se le recuerda', () => {
+    const P1 = '1a2b3c4d-0000-4000-8000-000000000001';
+    it('imagen o documento de las últimas 72 h sin resolver (cola, esperando, bandeja) frena; resuelto o un texto no', () => {
+        expect(comprobanteFrenaRecordatorio([{ status: 'pending', message_type: 'image' }], [P1])).toBe(true);
+        expect(comprobanteFrenaRecordatorio([{ status: 'waiting_user', message_type: 'document' }], [P1])).toBe(true);
+        expect(comprobanteFrenaRecordatorio([{ status: 'ignored', result_type: 'escalated', message_type: 'image' }], [P1])).toBe(true);
+        expect(comprobanteFrenaRecordatorio([{ status: 'done', result_type: 'payment_receipt', message_type: 'image' }], [P1])).toBe(false);
+        expect(comprobanteFrenaRecordatorio([{ status: 'ignored', result_type: 'none', message_type: 'image' }], [P1])).toBe(false);
+        expect(comprobanteFrenaRecordatorio([], [P1])).toBe(false);
+    });
+
+    it('el pie del botón de pago de la app nombra ESTE cobro (ref.) → frena aunque ya se haya resuelto', () => {
+        const pie = 'Hola, envío el comprobante de pago de Copa Navidad de Sara. (ref. 1a2b3c4d)';
+        expect(comprobanteFrenaRecordatorio([{ status: 'done', result_type: 'none', message_type: 'image', media_caption: pie }], [P1])).toBe(true);
+        expect(comprobanteFrenaRecordatorio([{ status: 'done', result_type: 'none', message_type: 'image', media_caption: pie }], ['ffffffff-0000-4000-8000-000000000001'])).toBe(false);
+    });
+
+    it('enviarContacto con un comprobante en la bandeja: no reserva ni manda', async () => {
+        const cola = new Map([['573001112233', [{ status: 'ignored', result_type: 'escalated', message_type: 'image' }]]]);
+        expect(await enviarContacto('s', contacto('vence_manana'), AHORA, undefined, 'vence_manana', cola)).toBe('no_enviado:comprobante_sin_resolver');
+        expect(h.enviar).not.toHaveBeenCalled();
+        expect(ops('collection_notices', 'insert')).toHaveLength(0);
     });
 });
 
@@ -364,5 +399,157 @@ describe('mora en la cadencia', () => {
         const params = (BrandedEmailTemplates.recordatorioCobro as any).mock.calls.at(-1)[0];
         expect(params.lateFee).toEqual({ base: '$300.000', fee: '$15.000' });
         expect(params.amount).toBe('$315.000');
+    });
+});
+
+describe('cobros únicos en la escalera (cobro_unico_*)', () => {
+    const unica = (id: string, atleta: string, vence: string, cobro = 'Copa Navidad Cuervos', saldo = 85000, extra: Partial<Familia['filas'][number]> = {}) =>
+        ({ paymentId: id, atleta, concepto: `${cobro} — ${atleta}`, vence, saldo, vencido: false, delMes: false, unico: true, status: 'pending', ...extra });
+    const fam = (filas: any[], extra: Partial<Familia> = {}): Familia => ({
+        clave: 'caro@x.co', email: 'caro@x.co', waId: '573001112233', nombre: 'Carolina Pérez', perfilId: 'perfil-1', filas, avisadaHoy: false, ...extra,
+    });
+
+    it('la escalera de cobros únicos son dos pasos: mañana vence (-1) y quedó pendiente (+3..+9)', () => {
+        expect(ESCALONES_UNICO.map((e) => [e.concepto, e.plantilla, e.desde, e.hasta])).toEqual([
+            ['vence_manana', 'cobro_unico_vence_manana', -1, -1],
+            ['pendiente_suave', 'cobro_unico_pendiente', 3, 9],
+        ]);
+        expect(escalonDelDia(-1, true)?.plantilla).toBe('cobro_unico_vence_manana');
+        expect(escalonDelDia(0, true)).toBeNull();
+        expect(escalonDelDia(-3, true)).toBeNull();
+        expect(escalonDelDia(10, true)).toBeNull();
+        expect(escalonDelDia(-3)?.concepto).toBe('recordatorio_previo'); // la de mensualidad no cambia
+    });
+
+    it('víspera del vencimiento: sale cobro_unico_vence_manana con el nombre del cobro, sin el deportista', () => {
+        const f = fam([unica('t1', 'Ada Luz Valencia', '2026-10-10'), unica('t2', 'Ada Luz Valencia', '2026-10-10')]);
+        const plan = planificar(entrada([f], [pago('t1', '2026-10-10'), pago('t2', '2026-10-10')]));
+        expect(plan.contactos).toHaveLength(1);
+        const c = plan.contactos[0];
+        expect(c.concepto).toBe('vence_manana');          // notice_type de collection_notices
+        expect(c.plantilla).toBe('cobro_unico_vence_manana');
+        expect(c.datos.conceptoPago).toBe('Copa Navidad Cuervos');
+        expect(c.datos.nombreAtleta).toBe('Ada');
+        expect(c.datos.monto).toBe('$170.000');
+        expect(c.paymentIds).toEqual(['t1', 't2']);
+    });
+
+    it('3 días después: cobro_unico_pendiente; sin mora', () => {
+        const f = fam([unica('t1', 'Ada Luz Valencia', '2026-10-06', 'Torneo', 85000, { vencido: true })]);
+        const plan = planificar(entrada([f], [pago('t1', '2026-10-06', { status: 'overdue' })]));
+        expect(plan.contactos[0]).toMatchObject({ concepto: 'pendiente_suave', plantilla: 'cobro_unico_pendiente' });
+        expect(plan.contactos[0].datos.monto).toBe('$85.000');
+    });
+
+    it('fuera de los dos pasos no sale nada (previo, vence hoy, +10, +20)', () => {
+        for (const vence of ['2026-10-12', '2026-10-09', '2026-09-29', '2026-09-19']) {
+            const f = fam([unica('t1', 'Ada', vence)]);
+            expect(planificar(entrada([f], [pago('t1', vence)])).contactos, vence).toHaveLength(0);
+        }
+    });
+
+    it('si el escalón de la mensualidad empata con el del cobro único, manda la mensualidad (un contacto por día)', () => {
+        const f = fam([
+            { paymentId: 'm1', atleta: 'Samuel R', concepto: 'Mensualidad', vence: '2026-10-10', saldo: 150000, vencido: false, delMes: true, status: 'pending' },
+            unica('t1', 'Samuel R', '2026-10-10'),
+        ]);
+        const plan = planificar(entrada([f], [pago('m1', '2026-10-10'), pago('t1', '2026-10-10')]));
+        expect(plan.contactos).toHaveLength(1);
+        expect(plan.contactos[0].plantilla).toBeUndefined();
+        expect(plan.contactos[0].paymentIds).toEqual(['m1']);
+    });
+
+    it('por correo no hay escalera de cobros únicos', () => {
+        const f = fam([unica('t1', 'Ada', '2026-10-06', 'Torneo', 85000, { vencido: true })], { waId: null });
+        const plan = planificar(entrada([f], [pago('t1', '2026-10-06', { status: 'overdue' })], { canalCorreo: true }));
+        expect(plan.contactos).toHaveLength(0);
+    });
+
+    it('respeta el interruptor de mora para el «quedó pendiente» y el candado de ya enviado', () => {
+        const f = () => fam([unica('t1', 'Ada', '2026-10-06', 'Torneo')]);
+        const pagos = [pago('t1', '2026-10-06', { status: 'overdue' })];
+        expect(planificar({ ...entrada([f()], pagos), tipos: { previo: true, mora: false } }).contactos).toHaveLength(0);
+        expect(planificar(entrada([f()], pagos, { enviados: new Set(['t1|pendiente_suave']) })).contactos).toHaveLength(0);
+        expect(planificar(entrada([f()], [pago('t1', '2026-10-06', { status: 'overdue', overdue_notice_sent_at: '2026-10-06T12:00:00Z' })])).contactos).toHaveLength(0);
+    });
+
+    it('esUnicoRecordable: torneo sí (aunque diga subscription), mensualidad no, sin categoría no', () => {
+        expect(esUnicoRecordable({ payment_type: 'one_time', payment_category: 'torneo' })).toBe(true);
+        expect(esUnicoRecordable({ payment_type: 'subscription', payment_category: 'torneo' })).toBe(true);
+        expect(esUnicoRecordable({ payment_type: 'subscription', payment_category: 'mensualidad' })).toBe(false);
+        expect(esUnicoRecordable({ payment_type: 'subscription', payment_category: null })).toBe(false);
+    });
+
+    it('enviarContacto: manda la plantilla de cobro único y registra el escalón equivalente', async () => {
+        h.enviar.mockResolvedValue({ enviado: true, waMessageId: 'wamid', plantilla: 'cobro_unico_vence_manana' });
+        const c: ContactoPlaneado = { ...contacto('vence_manana'), plantilla: 'cobro_unico_vence_manana', paymentIds: ['t1'] };
+        expect(await enviarContacto('s', c, AHORA)).toBe('enviado');
+        expect(h.enviar.mock.calls[0][0]).toMatchObject({ concepto: 'cobro_unico_vence_manana', paymentId: 't1' });
+        expect(ops('collection_notices', 'insert')[0].args[0]).toMatchObject({ notice_type: 'vence_manana', payment_id: 't1' });
+        expect(ops('payments', 'update')[0].args[0]).toHaveProperty('charge_notice_sent_at');
+    });
+});
+
+// ─── Recordatorio a pedido (Mapi, plan §4): plantilla del escalón, registro propio ──
+
+describe('recordatorio manual (Mapi)', () => {
+    const noticeTypes = () => ops('collection_notices', 'eq').filter((l) => l.args[0] === 'notice_type').map((l) => l.args[1]);
+
+    it('escalonManual: la plantilla sale de si ya venció, no de la ventana del día; cobros únicos no', () => {
+        expect(escalonManual(-20)?.concepto).toBe('recordatorio_previo');
+        expect(escalonManual(0)?.concepto).toBe('recordatorio_previo');   // vence hoy: todavía no ha vencido
+        expect(escalonManual(1)?.concepto).toBe('pendiente_suave');
+        expect(escalonManual(45)?.concepto).toBe('pendiente_suave');      // deuda vieja: el cron ya no la toca
+        expect(escalonManual(5, true)).toBeNull();
+    });
+
+    it('planificar manual: ignora ventanas y candados de la cadencia, respeta familia-día y opt-in', () => {
+        // +15 (escalón del cron sería pendiente_directo), ya registrado, vencido ya avisado y la mora apagada.
+        const vencida = familia('caro@x.co', '573001112233', [{ id: 'p1', atleta: 'Samuel', vence: '2026-09-24' }]);
+        // -10: el cron no tiene escalón; previo reciente.
+        const porVencer = familia('dia@x.co', '573009998877', [{ id: 'p2', atleta: 'Tomás', vence: '2026-10-19' }]);
+        const avisada = familia('e@x.co', '573001112233', [{ id: 'p3', atleta: 'Eva', vence: '2026-09-24' }]);
+        const pagos = [
+            pago('p1', '2026-09-24', { status: 'overdue', overdue_notice_sent_at: '2026-09-25T13:00:00Z' }),
+            pago('p2', '2026-10-19', { charge_notice_sent_at: '2026-10-08T13:00:00Z' }),
+            pago('p3', '2026-09-24', { status: 'overdue' }),
+        ];
+        const base = entrada([vencida, porVencer], pagos, {
+            enviados: new Set(['p1|pendiente_directo', 'p1|pendiente_suave']), tipos: { previo: false, mora: false },
+        });
+        expect(planificar(base).contactos).toHaveLength(0); // el cron no manda nada de esto
+        const plan = planificar({ ...base, manual: true });
+        expect(plan.contactos.map((c) => [c.familyKey, c.concepto, c.paymentIds])).toEqual([
+            ['wa:573001112233', 'pendiente_suave', ['p1']],
+            ['wa:573009998877', 'recordatorio_previo', ['p2']],
+        ]);
+        // Familia-día compartido con el cron y opt-in: siguen mandando.
+        const conCandado = planificar({ ...entrada([avisada], pagos, { contactadosHoy: new Set(['wa:573001112233']) }), manual: true });
+        expect(conCandado.contactos).toHaveLength(0);
+        expect(conCandado.descartes.ya_contactada_hoy).toBe(1);
+        const sinOptin = planificar({ ...entrada([vencida], pagos, { optin: new Set() }), manual: true });
+        expect(sinOptin.descartes.sin_optin).toBe(1);
+    });
+
+    it('enviarContacto con tipoRegistro: envía la plantilla del escalón y registra recordatorio_manual', async () => {
+        h.enviar.mockResolvedValue({ enviado: true, waMessageId: 'wamid', plantilla: 'pago_pendiente_suave' });
+        expect(await enviarContacto('s', contacto('pendiente_suave'), AHORA, '2026-10-09', 'recordatorio_manual')).toBe('enviado');
+        expect(h.enviar.mock.calls[0][0]).toMatchObject({ concepto: 'pendiente_suave', paymentId: 'p1' });
+        const [lider, hermana] = ops('collection_notices', 'insert').map((l) => l.args[0]);
+        expect(lider).toMatchObject({ payment_id: 'p1', is_lead: true, notice_type: 'recordatorio_manual', family_key: 'wa:573001112233' });
+        expect(hermana).toMatchObject({ payment_id: 'p2', is_lead: false, notice_type: 'recordatorio_manual' });
+        expect(ops('collection_notices', 'update')[0].args[0]).toMatchObject({ status: 'sent', detail: 'pago_pendiente_suave' });
+        expect(noticeTypes()).toEqual(['recordatorio_manual']); // el update filtra por el tipo registrado
+        // El estampado sigue a la plantilla: ya salió el «quedó pendiente», el job de vencido no lo repite.
+        expect(ops('payments', 'update')[0].args[0]).toHaveProperty('overdue_notice_sent_at');
+    });
+
+    it('enviarContacto con tipoRegistro: si no sale, libera SOLO las filas del manual', async () => {
+        h.enviar.mockResolvedValue({ enviado: false, motivo: 'sin_optin' });
+        expect(await enviarContacto('s', contacto('recordatorio_previo'), AHORA, '2026-10-09', 'recordatorio_manual')).toBe('no_enviado:sin_optin');
+        expect(h.enviar.mock.calls[0][0]).toMatchObject({ concepto: 'recordatorio_previo' });
+        expect(ops('collection_notices', 'delete')).toHaveLength(1);
+        expect(noticeTypes()).toEqual(['recordatorio_manual']);
+        expect(ops('payments', 'update')).toHaveLength(0);
     });
 });

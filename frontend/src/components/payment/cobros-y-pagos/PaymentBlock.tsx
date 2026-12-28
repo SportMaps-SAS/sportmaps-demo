@@ -8,7 +8,7 @@ import { Switch } from '@/components/ui/switch';
 import { FileUpload } from '@/components/common/FileUpload';
 import { BillingDetailsForm } from '@/components/billing/BillingDetailsForm';
 import { cn } from '@/lib/utils';
-import { formatPesos } from '@/lib/cobrosYPagos';
+import { evaluarRecibido, formatPesos } from '@/lib/cobrosYPagos';
 import { mensajeDeComprobante, type DecisionComprobante } from '@/lib/separarHoras';
 import type { PaymentChargeCategory } from '@/lib/payment-accounts';
 import { sinComprobante, type PaymentDraft } from './drafts';
@@ -36,6 +36,8 @@ interface PaymentBlockProps {
     comprobante?: DecisionComprobante;
     /** «Separar las horas»: deja el comprobante para lo principal y pasa las horas a otra operación. */
     onSepararHoras?: () => void;
+    /** Franja de pago del rediseño (pie fijo): una fila compacta en vez de una tarjeta. */
+    compact?: boolean;
 }
 
 /**
@@ -47,7 +49,7 @@ interface PaymentBlockProps {
  */
 export function PaymentBlock({
     value: p, onChange, today, schoolId, totalToPay, expectedAmount, paymentCategory,
-    payerProfileId, payerName, payerKind, invoicingEnabled, comprobante, onSepararHoras,
+    payerProfileId, payerName, payerKind, invoicingEnabled, comprobante, onSepararHoras, compact = false,
 }: PaymentBlockProps) {
     // Último borrador, ACUMULADO: dos cambios en el mismo evento (p. ej. «Efectivo» + quitar el
     // comprobante, o el resultado del OCR + la URL subida) parten del anterior y no del `p` de
@@ -82,6 +84,7 @@ export function PaymentBlock({
         return () => { cancelled = true; };
     }, [p.on, payerProfileId, invoicingEnabled]);
 
+    const recibido = evaluarRecibido(p.amountReceived, totalToPay);
     const clearReceipt = () => { set({ receiptUrl: null, ocr: null }); setUploadKey((k) => k + 1); };
 
     const verdictWarnings: string[] = (() => {
@@ -91,15 +94,15 @@ export function PaymentBlock({
     })();
 
     return (
-        <div className="rounded-xl border p-3 space-y-3" data-testid="cyp-payment-block">
-            <div className="flex items-center justify-between gap-2">
+        <div className={compact ? 'flex flex-wrap items-end gap-x-3 gap-y-2' : 'rounded-xl border p-2.5 space-y-2'} data-testid="cyp-payment-block">
+            <div className={compact ? 'flex h-9 items-center gap-2' : 'flex items-center justify-between gap-2'}>
                 <Label htmlFor="cyp-paid" className="font-bold">Ya lo pagaron</Label>
                 <Switch id="cyp-paid" checked={p.on} onCheckedChange={(v) => set({ on: v })} />
             </div>
-            {!p.on && <p className="text-xs text-muted-foreground">Sin esta casilla los pendientes marcados solo reciben ajustes y los cobros nuevos quedan por pagar.</p>}
+            {!p.on && <p className="text-xs text-muted-foreground">{compact ? 'Los cobros quedan por pagar. Se enciende solo al marcar un pendiente.' : 'Sin esta casilla los pendientes marcados solo reciben ajustes y los cobros nuevos quedan por pagar.'}</p>}
             {p.on && (
                 <>
-                    <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Método de pago">
+                    <div className={compact ? 'flex gap-2' : 'grid grid-cols-2 gap-2'} role="radiogroup" aria-label="Método de pago">
                         {([['cash', 'Efectivo', Banknote], ['transfer', 'Transferencia', Building2]] as const).map(([m, label, Icon]) => (
                             <button
                                 key={m}
@@ -108,7 +111,7 @@ export function PaymentBlock({
                                 aria-checked={p.method === m}
                                 onClick={() => { set({ method: m }); if (m === 'cash' && p.receiptUrl) clearReceipt(); }}
                                 className={cn(
-                                    'flex items-center justify-center gap-2 rounded-lg border-2 h-11 text-sm font-semibold transition-colors',
+                                    'flex items-center justify-center gap-2 rounded-lg border-2 h-9 text-sm font-semibold transition-colors', compact && 'whitespace-nowrap px-3',
                                     p.method === m ? 'border-primary bg-primary/10 text-primary' : 'border-border hover:border-foreground/30',
                                 )}
                             >
@@ -116,16 +119,47 @@ export function PaymentBlock({
                             </button>
                         ))}
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
-                        <div className="space-y-1">
+                    <div className={compact ? 'grid grid-cols-2 items-end gap-2 basis-full sm:basis-auto sm:contents' : 'grid grid-cols-2 gap-2'}>
+                        <div className={compact ? 'min-w-0 sm:w-40 space-y-1' : 'space-y-1'}>
                             <Label htmlFor="cyp-pay-date" className="text-xs">Fecha del pago</Label>
-                            <Input id="cyp-pay-date" type="date" max={today} value={p.date} onChange={(e) => set({ date: e.target.value })} className="h-10" />
+                            <Input id="cyp-pay-date" type="date" max={today} value={p.date} onChange={(e) => set({ date: e.target.value })} className="h-9 w-full min-w-0 max-w-full appearance-none py-0 leading-none [&::-webkit-date-and-time-value]:min-h-0 [&::-webkit-date-and-time-value]:text-left" />
                         </div>
-                        <div className="space-y-1">
+                        <div className={compact ? 'min-w-0 sm:w-36 space-y-1' : 'space-y-1'}>
                             <Label htmlFor="cyp-pay-ref" className="text-xs">Referencia <span className="text-muted-foreground font-normal">(opcional)</span></Label>
-                            <Input id="cyp-pay-ref" value={p.reference} onChange={(e) => set({ reference: e.target.value })} className="h-10" maxLength={80} />
+                            <Input id="cyp-pay-ref" value={p.reference} onChange={(e) => set({ reference: e.target.value })} className="h-9" maxLength={80} />
                         </div>
                     </div>
+
+                    {totalToPay > 0 && (
+                        <div className={compact ? 'basis-full space-y-1' : 'space-y-1'} data-testid="cyp-monto-recibido-bloque">
+                            <Label htmlFor="cyp-monto-recibido" className="text-xs">
+                                Monto recibido <span className="text-muted-foreground font-normal">(si llegó más de lo que cubren los cobros)</span>
+                            </Label>
+                            <Input
+                                id="cyp-monto-recibido"
+                                inputMode="numeric"
+                                placeholder={formatPesos(totalToPay)}
+                                value={p.amountReceived}
+                                onChange={(e) => set({ amountReceived: e.target.value })}
+                                className="h-9 sm:max-w-48"
+                                maxLength={14}
+                                aria-invalid={recibido.estado === 'falta' || recibido.estado === 'invalido'}
+                            />
+                            {recibido.estado === 'sobra' && (
+                                <p className="text-xs text-emerald-700 dark:text-emerald-400" data-testid="cyp-aviso-sobrante">
+                                    Sobran {formatPesos(recibido.excedente)}: quedan como saldo a favor del atleta (se aplican solos a su próxima mensualidad). El cobro conserva su precio.
+                                </p>
+                            )}
+                            {recibido.estado === 'falta' && (
+                                <p className="text-xs text-destructive" role="alert" data-testid="cyp-error-recibido-menor">
+                                    Lo recibido es menor que lo que cubren estos cobros ({formatPesos(totalToPay)}). Registra cada cobro con su abono.
+                                </p>
+                            )}
+                            {recibido.estado === 'invalido' && (
+                                <p className="text-xs text-destructive" role="alert">Escribe el monto solo con números.</p>
+                            )}
+                        </div>
+                    )}
 
                     {sinComprobante(p) && (
                         <RecibidoSinComprobanteCampos
@@ -135,11 +169,12 @@ export function PaymentBlock({
                             mostrarMetodo={false}
                             mostrarFecha={false}
                             idPrefix="cyp-recibido"
+                            compact={compact}
                         />
                     )}
 
                     {p.method === 'transfer' && (
-                        <div className="space-y-2">
+                        <div className={compact ? 'basis-full space-y-2' : 'space-y-2'}>
                             <Label className="text-xs">Comprobante <span className="text-muted-foreground font-normal">(opcional)</span></Label>
                             {p.receiptUrl ? (
                                 <div className="rounded-lg border border-primary/30 bg-primary/5 p-2 space-y-2">
@@ -199,7 +234,7 @@ export function PaymentBlock({
                     )}
 
                     {invoicingEnabled && (
-                        <div className="rounded-lg border bg-muted/20 p-2.5 space-y-2">
+                        <div className={compact ? 'basis-full space-y-2 rounded-lg border bg-muted/20 p-2.5' : 'rounded-lg border bg-muted/20 p-2.5 space-y-2'}>
                             {!payerProfileId ? (
                                 <p className="text-[11px] text-amber-700 dark:text-amber-400 flex gap-1.5">
                                     <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
@@ -236,7 +271,7 @@ export function PaymentBlock({
                             )}
                         </div>
                     )}
-                    <p className="text-xs text-muted-foreground">Se registran {formatPesos(totalToPay)}.</p>
+                    {!compact && <p className="text-xs text-muted-foreground">Se registran {formatPesos(totalToPay)}.</p>}
                 </>
             )}
         </div>

@@ -126,8 +126,12 @@ export interface FilaEstado {
     vencido: boolean;
     /** Cobro del mes del estado de cuenta (lo que menciona la plantilla de WhatsApp). */
     delMes: boolean;
+    /** Cobro único (torneo, uniforme…): categoría distinta de mensualidad. No es «del mes». */
+    unico?: boolean;
     status: string;
     token?: string | null;
+    /** Dueño del saldo a favor ('c:'|'u:'|'p:' + id, igual que _saldo_a_favor_dueno). */
+    dueno?: string | null;
 }
 
 export interface Familia {
@@ -140,6 +144,16 @@ export interface Familia {
     filas: FilaEstado[];
     /** Algún cobro suyo ya tuvo aviso (cobro generado o vencido) HOY. */
     avisadaHoy: boolean;
+    /** Saldo a favor disponible de los atletas de esta familia (solo informativo, va en el correo). */
+    saldoAFavor?: number;
+}
+
+/** Misma regla que la función SQL _saldo_a_favor_dueno. */
+export function duenoDeSaldo(p: { child_id?: string | null; unregistered_athlete_id?: string | null; user_id?: string | null; parent_id?: string | null }): string | null {
+    if (p.child_id) return `c:${p.child_id}`;
+    if (p.unregistered_athlete_id) return `u:${p.unregistered_athlete_id}`;
+    const adulto = p.user_id || p.parent_id;
+    return adulto ? `p:${adulto}` : null;
 }
 
 export type ModoEstado = 'mensual' | 'manual' | 'reenvio';
@@ -215,8 +229,10 @@ export const claveCorrida = (schoolId: string, mes: string) => `${TIPO_CORRIDA}:
  */
 export function elegirCanal(p: {
     pedido: CanalPedido; whatsappEscuela: boolean; waId: string | null; email: string | null; filasDelMes: number;
+    /** Cobros únicos (torneo…): salen por la plantilla `cobro_unico_nuevo` si no hay mensualidad del mes. */
+    filasUnicas?: number;
 }): Canal {
-    const puedeWa = p.pedido === 'auto' && p.whatsappEscuela && !!p.waId && p.filasDelMes > 0;
+    const puedeWa = p.pedido === 'auto' && p.whatsappEscuela && !!p.waId && (p.filasDelMes > 0 || (p.filasUnicas ?? 0) > 0);
     if (puedeWa) return p.email ? 'whatsapp_o_correo' : 'whatsapp';
     return p.email ? 'correo' : 'ninguno';
 }
@@ -293,7 +309,9 @@ export function agruparPorFamilia(
             mora: Math.min(recargoMora(p.late_fee_amount), saldo),
             vencido: p.status === 'overdue' || (!!p.due_date && p.due_date.slice(0, 10) < hoy),
             delMes,
+            unico: esCobroUnico(p.payment_category),
             status: p.status,
+            dueno: duenoDeSaldo(p),
         });
         if ((p.charge_notice_sent_at && p.charge_notice_sent_at >= inicioHoy)
             || (p.overdue_notice_sent_at && p.overdue_notice_sent_at >= inicioHoy)) f.avisadaHoy = true;
@@ -368,6 +386,31 @@ export function datosWhatsAppDeFamilia(f: Familia, escuela: string, mes: string)
         ),
         /** El botón abre el cobro del mes que vence primero; esa página lista los demás. */
         paymentIdBoton: delMes[0]?.paymentId ?? null,
+    };
+}
+
+/**
+ * Variables de cobro_unico_nuevo para una familia SIN mensualidad del mes (solo cobros
+ * únicos). El concepto de un cobro de lote viene como «Copa Navidad — Nombre del
+ * deportista»: a la plantilla va solo el nombre del cobro, sin el deportista. Con varios
+ * cobros se suman y se nombran todos; el botón abre el que vence primero y esa página
+ * lista los demás.
+ */
+export function datosWhatsAppCobroUnico(f: Familia, escuela: string) {
+    const unicas = f.filas.filter((r) => r.unico && !r.delMes);
+    const nombres = [...new Set(unicas.map((r) => nombreCorto(r.atleta)?.split(' ')[0]).filter(Boolean))] as string[];
+    const atletas = nombres.length <= 1 ? (nombres[0] ?? '')
+        : `${nombres.slice(0, -1).join(', ')} y ${nombres[nombres.length - 1]}`;
+    const cobros = [...new Set(unicas.map((r) => String(r.concepto ?? '').split(' — ')[0].trim()).filter(Boolean))];
+    const vence = unicas.map((r) => r.vence).filter(Boolean).sort()[0] ?? null;
+    return {
+        nombreContacto: f.nombre.split(' ')[0] || f.nombre,
+        nombreAtleta: atletas,
+        nombreEscuela: escuela,
+        conceptoPago: cobros.join(' y '),
+        fechaVencimiento: vence ? (() => { const d = new Date(`${vence}T12:00:00Z`); return `${d.getUTCDate()} de ${MESES[d.getUTCMonth()]}`; })() : null,
+        monto: fmtCop(unicas.reduce((s, r) => s + r.saldo, 0)),
+        paymentIdBoton: unicas[0]?.paymentId ?? null,
     };
 }
 
@@ -448,6 +491,7 @@ export function cuerpoCorreoEstado(c: ContenidoCorreo): string {
           <tr><td colspan="2" style="padding:8px;"><strong>Total</strong></td><td style="padding:8px;text-align:right;"><strong>${fmtCop(deuda)}</strong></td></tr>
         </table>
         ${vencido > 0 ? `<p style="color:#b91c1c;">De ese total, <strong>${fmtCop(vencido)}</strong> ya están vencidos.</p>` : ''}
+        ${(f.saldoAFavor ?? 0) > 0 ? `<p style="color:#166534;">Además tienes un <strong>saldo a favor de ${fmtCop(f.saldoAFavor!)}</strong> con ${escaparHtml(c.escuela)}; se descuenta de tu próximo cobro.</p>` : ''}
         <p>Cada botón <strong>Pagar</strong> abre el cobro sin tener que iniciar sesión.</p>
         <h3 style="font-size:16px;margin:20px 0 4px;">Cómo pagar</h3>
         ${c.linkDePago
@@ -488,15 +532,40 @@ async function leerPorIds(tabla: string, cols: string, ids: string[]): Promise<a
     return res.flatMap((r) => (r.data ?? []) as any[]);
 }
 
+/**
+ * Pone `saldoAFavor` en cada familia (suma de sus atletas con saldo disponible).
+ * Informativo: si la lectura falla, el estado de cuenta sale igual, sin la línea.
+ */
+async function adjuntarSaldoAFavor(schoolId: string, familias: Familia[]): Promise<void> {
+    try {
+        const { data, error } = await supabase.rpc('_saldos_a_favor' as any, { p_school_id: schoolId, p_dueno: null } as any);
+        if (error) throw new Error(error.message);
+        const porDueno = new Map<string, number>();
+        for (const r of (data ?? []) as { dueno: string; disponible: number | string }[]) {
+            if (Number(r.disponible) > 0) porDueno.set(r.dueno, Number(r.disponible));
+        }
+        if (porDueno.size === 0) return;
+        for (const f of familias) {
+            const duenos = new Set(f.filas.map((x) => x.dueno).filter(Boolean) as string[]);
+            const total = [...duenos].reduce((s, d) => s + (porDueno.get(d) ?? 0), 0);
+            if (total > 0) f.saldoAFavor = total;
+        }
+    } catch (e) {
+        console.warn('[estado-de-cuenta] saldo a favor no disponible:', (e as Error).message);
+    }
+}
+
 /** Familias con deuda de una escuela, sin cobros duplicados por pagador. */
-export async function familiasConDeuda(schoolId: string, ahora: Date, mes = mesColombia(ahora)) {
+export async function familiasConDeuda(schoolId: string, ahora: Date, mes = mesColombia(ahora), soloPagoIds: Set<string> | null = null) {
     const pagos = await todas<PagoEstado>((desde) => supabase.from('payments')
         .select('id, school_id, parent_id, user_id, child_id, unregistered_athlete_id, concept, amount, amount_paid, early_payment_discount_applied, late_fee_amount, status, due_date, payment_type, payment_category, period_year, period_month, charge_notice_sent_at, overdue_notice_sent_at')
         .eq('school_id', schoolId).in('status', ['pending', 'overdue', 'partial'])
         .order('due_date').range(desde, desde + 999));
 
     const duplicados = new Set(await findDuplicatePaymentIds(schoolId, pagos as any));
-    const vivos = pagos.filter((p) => !duplicados.has(p.id));
+    // `soloPagoIds`: aviso dirigido a unos cobros (p.ej. un torneo recién creado). El
+    // resto de la deuda de la familia NO se incluye ni se estampa como avisada.
+    const vivos = pagos.filter((p) => !duplicados.has(p.id) && (!soloPagoIds || soloPagoIds.has(p.id)));
 
     const ids = (f: (p: PagoEstado) => string | null) => [...new Set(vivos.map(f).filter(Boolean))] as string[];
     const adultos = ids((p) => (!p.child_id && !p.unregistered_athlete_id ? p.user_id : null));
@@ -525,6 +594,7 @@ export async function familiasConDeuda(schoolId: string, ahora: Date, mes = mesC
         hijos: new Map(hijos.map((x) => [x.id, x])),
         noRegistrados: new Map(noReg.map((x) => [x.id, x])),
     }, ahora, mes);
+    await adjuntarSaldoAFavor(schoolId, familias);
     return { familias, cobros: cobrables.length, duplicados: duplicados.size, sinContacto, atletaInactivo: inactivos.size };
 }
 
@@ -640,6 +710,8 @@ export interface OpcionesEnvio {
     bffUrl?: string | null;
     /** Pausa entre correos (Resend ~2/s). */
     pausaMs?: number;
+    /** Si viene, solo estos cobros entran al mensaje (aviso dirigido). */
+    soloPagoIds?: Set<string> | null;
 }
 
 export interface ResumenEnvio {
@@ -694,7 +766,7 @@ export async function enviarEstadoDeCuenta(schoolId: string, o: OpcionesEnvio): 
     const canalPedido: CanalPedido = o.canal ?? 'auto';
 
     const [{ familias, cobros, duplicados, sinContacto, atletaInactivo }, branding, medios, qrEscuela, waEscuela, waDisponible] = await Promise.all([
-        familiasConDeuda(schoolId, ahora, mes),
+        familiasConDeuda(schoolId, ahora, mes, o.soloPagoIds ?? null),
         resolveSchoolBranding(schoolId),
         // Las restringidas (only_for) que no valen para mensualidades no salen
         // (el Nequi personal de inscripciones de Dynasty).
@@ -726,6 +798,7 @@ export async function enviarEstadoDeCuenta(schoolId: string, o: OpcionesEnvio): 
         const canal = elegirCanal({
             pedido: canalPedido, whatsappEscuela: waDisponible, waId: f.waId, email: f.email,
             filasDelMes: f.filas.filter((x) => x.delMes).length,
+            filasUnicas: f.filas.filter((x) => x.unico && !x.delMes).length,
         });
         if (canal === 'ninguno') { r.sin_canal++; continue; }
         if (!o.aplicar) {
@@ -747,11 +820,17 @@ export async function enviarEstadoDeCuenta(schoolId: string, o: OpcionesEnvio): 
             /** Se ofrece activar WhatsApp si no se intentó o si faltó el consentimiento (no por otros fallos). */
             let ofrecerWa = true;
             if (canal === 'whatsapp' || canal === 'whatsapp_o_correo') {
-                const d = datosWhatsAppDeFamilia(f, escuela, mes);
+                // Con mensualidad del mes va la plantilla de mensualidad; si solo hay cobros únicos
+                // (torneo, uniforme…), la de cobro único: la otra les diría «la mensualidad de…».
+                const soloUnicos = !f.filas.some((x) => x.delMes);
+                const d = soloUnicos ? datosWhatsAppCobroUnico(f, escuela) : datosWhatsAppDeFamilia(f, escuela, mes);
                 const tokenBoton = f.filas.find((x) => x.paymentId === d.paymentIdBoton)?.token ?? null;
                 const wa = await enviarCobroPorPlantilla({
-                    schoolId, concepto: 'recordatorio_previo', telefono: f.waId, tokenBoton,
+                    schoolId, concepto: soloUnicos ? 'cobro_unico_nuevo' : 'recordatorio_previo', telefono: f.waId, tokenBoton,
                     paymentId: d.paymentIdBoton ?? undefined, parentId: f.perfilId, datos: d, ahora,
+                    // (D1) El mensaje es de la FAMILIA: todos sus cobros y el total que nombra.
+                    cobrosCubiertos: (soloUnicos ? f.filas.filter((x) => x.unico && !x.delMes) : f.filas.filter((x) => x.delMes)).map((x) => x.paymentId),
+                    montoCobrado: (soloUnicos ? f.filas.filter((x) => x.unico && !x.delMes) : f.filas.filter((x) => x.delMes)).reduce((s, x) => s + x.saldo, 0),
                 });
                 if (wa.enviado) {
                     salioPorWa = true;

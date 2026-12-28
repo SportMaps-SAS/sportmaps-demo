@@ -1,13 +1,20 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   sortReviewQueue, waitingLabel, greenExclusion, bulkGreenSelection, rejectReasonError, rejectErrorMessage,
-  REJECT_REASONS, type QueueItem, receiptGroups, keepReceiptGroupsTogether, orderReceiptGroup, joinSpanish,
+  REJECT_REASONS, type QueueItem, receiptGroups, keepReceiptGroupsTogether, orderReceiptGroup, joinSpanish, compareReceipt,
+  LOTE_VERDES_PAUSADO, MOTIVO_LECTURA_NO_SERVIDOR, MOTIVO_MONTO_NAVEGADOR,
 } from '@/lib/receiptReview';
+
+// Las reglas del lote se prueban con el lote ACTIVO; la pausa por defecto (Paso 0) tiene su caso.
+beforeEach(() => { vi.stubEnv('VITE_LOTE_VERDES_ACTIVO', 'true'); });
+afterEach(() => { vi.unstubAllEnvs(); });
 
 const base = (o: Partial<QueueItem> & { id: string }): QueueItem => ({
   status: 'awaiting_approval', amount: 180000, amount_paid: null, receipt_verdict: 'verde', ocr_amount: 180000,
   // Un archivo por cobro: el mismo receipt_url en dos cobros es UN comprobante de varios.
-  receipt_url: `r/${o.id}.jpg`, created_at: '2026-10-01T00:00:00Z', submitted_at: '2026-10-08T10:00:00Z', ...o,
+  receipt_url: `r/${o.id}.jpg`, created_at: '2026-10-01T00:00:00Z', submitted_at: '2026-10-08T10:00:00Z',
+  // Paso 4: solo lo sellado por el servidor y con monto del servidor entra al lote.
+  receipt_image_sha256_source: 'server_verified', amount_source: 'servidor', ...o,
 });
 
 describe('orden de la cola', () => {
@@ -40,6 +47,11 @@ describe('espera', () => {
 });
 
 describe('aprobar todos los verdes', () => {
+  // Las reglas del lote se prueban ACTIVO; la pausa por defecto (Paso 0) tiene su caso.
+  it('sin VITE_LOTE_VERDES_ACTIVO el lote queda pausado', () => {
+    vi.stubEnv('VITE_LOTE_VERDES_ACTIVO', '');
+    expect(greenExclusion({ status: 'awaiting_approval', receipt_verdict: 'verde' } as any)).toBe(LOTE_VERDES_PAUSADO);
+  });
   it('entra solo lo que se aprobaría sin dudar', () => {
     expect(greenExclusion(base({ id: 'ok' }))).toBeNull();
     expect(greenExclusion(base({ id: 'x', receipt_verdict: 'amarillo' }))).toBe('no está en verde');
@@ -51,6 +63,32 @@ describe('aprobar todos los verdes', () => {
     expect(greenExclusion(base({ id: 'x', status: 'partial' }))).toBe('no está por validar');
     // Tolerancia de 0,5 % (la misma de la hoja de aprobación).
     expect(greenExclusion(base({ id: 'x', ocr_amount: 180500 }))).toBeNull();
+  });
+
+  it('Paso 4: un verde que no selló el servidor no entra (lo pudo escribir la familia)', () => {
+    expect(greenExclusion(base({ id: 'x', receipt_image_sha256_source: 'client_original' }))).toBe(MOTIVO_LECTURA_NO_SERVIDOR);
+    expect(greenExclusion(base({ id: 'x', receipt_image_sha256_source: null }))).toBe(MOTIVO_LECTURA_NO_SERVIDOR);
+    expect(greenExclusion(base({ id: 'x', receipt_image_sha256_source: undefined }))).toBe(MOTIVO_LECTURA_NO_SERVIDOR);
+    expect(MOTIVO_LECTURA_NO_SERVIDOR).toBe('la lectura no la hizo el servidor');
+  });
+
+  it('D8: un verde con el monto elegido por el navegador no entra', () => {
+    expect(greenExclusion(base({ id: 'x', amount_source: 'cliente' }))).toBe(MOTIVO_MONTO_NAVEGADOR);
+    expect(MOTIVO_MONTO_NAVEGADOR).toBe('el monto lo eligió el navegador');
+    // Sin el dato (fila vieja) no se asume «cliente»: la columna es NOT NULL DEFAULT 'servidor'.
+    expect(greenExclusion(base({ id: 'x', amount_source: null }))).toBeNull();
+  });
+
+  it('el lote lista los verdes no sellados como excluidos, con su motivo', () => {
+    const sel = bulkGreenSelection([
+      base({ id: 'sellado' }),
+      base({ id: 'forjado', receipt_image_sha256_source: 'client_original' }),
+      base({ id: 'monto-cliente', amount_source: 'cliente' }),
+    ]);
+    expect(sel.eligible.map((p) => p.id)).toEqual(['sellado']);
+    expect(sel.excludedGreens.map((e) => [e.item.id, e.reason])).toEqual([
+      ['forjado', MOTIVO_LECTURA_NO_SERVIDOR], ['monto-cliente', MOTIVO_MONTO_NAVEGADOR],
+    ]);
   });
 
   it('cuenta y total; los verdes excluidos se listan con el motivo', () => {
@@ -125,5 +163,33 @@ describe('un comprobante, varios cobros (Juliana: $450.000 por sept, oct y nov)'
     expect(joinSpanish([])).toBe('');
     expect(joinSpanish(['Septiembre 2026'])).toBe('Septiembre 2026');
     expect(joinSpanish(['Septiembre 2026', 'Octubre 2026', 'Noviembre 2026'])).toBe('Septiembre 2026, Octubre 2026 y Noviembre 2026');
+  });
+});
+
+describe('compareReceipt — comprobante contra saldo', () => {
+  const cobro = { due: 125000, remaining: 125000, status: 'awaiting_approval', hasReceipt: true };
+  it('igual dentro de la tolerancia y sin lectura', () => {
+    expect(compareReceipt(cobro, 125000).kind).toBe('igual');
+    expect(compareReceipt(cobro, 125500).kind).toBe('igual');
+    expect(compareReceipt(cobro, null).kind).toBe('sin_lectura');
+  });
+  it('trae menos: falta, sin saldo a favor', () => {
+    expect(compareReceipt({ ...cobro, due: 350000, remaining: 350000 }, 175000))
+      .toEqual({ kind: 'falta', diff: 175000, saldoAFavor: 0, sinAcreditar: 0 });
+  });
+  it('trae más: el sobrante completo queda como saldo a favor', () => {
+    expect(compareReceipt({ ...cobro, due: 165000, remaining: 165000 }, 370000))
+      .toEqual({ kind: 'sobra', diff: 205000, saldoAFavor: 205000, sinAcreditar: 0 });
+  });
+  it('con abono previo el sobrante entero queda como saldo a favor (Monster 2026-11-20: $165.000 sobre saldo $105.000; mig 20261120143043)', () => {
+    expect(compareReceipt({ ...cobro, remaining: 105000 }, 165000))
+      .toEqual({ kind: 'sobra', diff: 60000, saldoAFavor: 60000, sinAcreditar: 0 });
+  });
+  it('la base no acredita si no viene de «por validar» o la lectura pasa de 4 veces lo esperado', () => {
+    expect(compareReceipt({ ...cobro, status: 'pending' }, 165000).saldoAFavor).toBe(0);
+    expect(compareReceipt(cobro, 1250000)).toMatchObject({ kind: 'sobra', saldoAFavor: 0, sinAcreditar: 1125000 });
+  });
+  it('el recargo del enlace de pago no es sobrante', () => {
+    expect(compareReceipt({ ...cobro, grossAmount: 132500 }, 132500).kind).toBe('igual');
   });
 });

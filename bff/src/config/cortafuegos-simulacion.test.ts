@@ -50,6 +50,18 @@ describe('ConsultaVirtual', () => {
         expect(r4.data.map((f: any) => f.id)).toEqual(['2', '3']);
     });
 
+    it('(E4, auditoría 8) `or` con condiciones simples filtra (imatch, eq, in); lo que no entiende no filtra', async () => {
+        const c = ctx({ payments: [
+            { id: '1', school_id: 's', receipt_reference_norm: 'M123.456' },
+            { id: '2', school_id: 's', receipt_reference_norm: 'M1234567' },
+            { id: '3', school_id: 's', receipt_reference_norm: null, ocr_reference: 'A1' },
+        ] });
+        const q = (f: string) => new ConsultaVirtual(c, 'payments').select('id').eq('school_id', 's').or(f) as any;
+        expect((await q('receipt_reference_norm.imatch."^[^a-z0-9]*m[^a-z0-9]*1[^a-z0-9]*2[^a-z0-9]*3[^a-z0-9]*4[^a-z0-9]*5[^a-z0-9]*6[^a-z0-9]*$"')).data.map((r: any) => r.id)).toEqual(['1']);
+        expect((await q('ocr_reference.eq.A1,receipt_reference_norm.in.(M1234567)')).data.map((r: any) => r.id)).toEqual(['2', '3']);
+        expect((await q('and(a.eq.1,b.eq.2)')).data).toHaveLength(3);
+    });
+
     it('insert respeta la unicidad (23505) y upsert con onConflict reemplaza', async () => {
         const c = ctx({});
         await new ConsultaVirtual(c, 'whatsapp_conversation_flows').insert({ conversation_id: 'a', flow: 'cortesia', step: 'uno', data: {} });

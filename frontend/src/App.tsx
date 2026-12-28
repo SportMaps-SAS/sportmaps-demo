@@ -3,6 +3,8 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 // v2.1 — polls, reports, events docs
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { configurarRetencionOffline } from "@/lib/offline/queryPersistence";
+import { configurarReconexionEscalonada } from "@/lib/offline/reconexion";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { ThemeProvider } from "@/contexts/ThemeContext";
@@ -16,13 +18,16 @@ import AuthLayout from "@/layouts/AuthLayout";
 import { MobileBottomNav } from "@/components/navigation/MobileBottomNav";
 import { CartDrawer } from "@/components/cart/CartDrawer";
 import { Suspense, lazy } from "react";
-import { ACUDIENTE_V2, ENTRENADOR_V2, DEPORTISTA_V2, SHOW_EXPLORE } from "@/lib/feature-flags";
+import { ACUDIENTE_V2, ENTRENADOR_V2, DEPORTISTA_V2, SHOW_EXPLORE, FINANZAS_V2 } from "@/lib/feature-flags";
 import { MasSegunRol, EntrenosSegunRol, ProgresoSegunRol, CarnetSegunRol, PagosDeportistaSegunRol, EquiposSegunRol, EvaluarEquipoRuta, SesionesSegunRol, PlanificacionCompleta, AsistenciaSegunRol, EntrenamientosCompletos, EstadisticasCompletas } from "@/components/v2/RutasSegunRol";
+// V2 · Ola A: rutas retiradas (flag VITE_V2A_RETIRAR, lista en lib/v2/retiradas.ts).
+import { RutaRetirada } from "@/components/v2/RutaRetirada";
 const ExplorarProntoPage = lazy(() => import("./pages/ExplorarProntoPage"));
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { InstallBanner } from "./pwa/InstallBanner";
 import { UpdateBanner } from "./pwa/UpdateBanner";
 import { IdleTimer } from "@/components/auth/IdleTimer";
+import { ReaceptacionLegalGate } from "@/components/legal/ReaceptacionLegalGate";
 import { IdleConfigProvider } from "@/contexts/IdleConfigContext";
 
 
@@ -37,6 +42,14 @@ const PageLoader = () => (
 );
 
 // ─── Public pages (lazy) ──────────────────────────────────────────────────────
+const PendientesPage = lazy(() => import("./components/coach/v2/PendientesPage"));
+// Batería de pruebas técnicas y físicas (docs/specs/bateria-de-pruebas.md).
+const BateriaCanchaPage = lazy(() => import("./components/bateria/cancha/BateriaCanchaPage"));
+const BateriaImportarExcelPage = lazy(() => import("./components/bateria/importar/ImportarExcelPage"));
+const BateriaAsistenciaJornadaPage = lazy(() => import("./components/bateria/cancha/AsistenciaJornadaPage"));
+const BateriaRevisionJornadaPage = lazy(() => import("./components/bateria/revision/RevisionJornadaPage"));
+const BateriaConfigurarDesdeDocumentosPage = lazy(() => import("./components/bateria/ia/ConfigurarDesdeDocumentosPage"));
+const BateriaConfiguracionPage = lazy(() => import("./components/bateria/configuracion/ConfiguracionBateriaPage"));
 const Index = lazy(() => import("./pages/Index"));
 const LoginPage = lazy(() => import("./pages/LoginPage"));
 const RegisterPage = lazy(() => import("./pages/RegisterPage"));
@@ -46,6 +59,7 @@ const JoinTeamPage = lazy(() => import("./pages/JoinTeamPage"));
 const JoinPlanPage = lazy(() => import("./pages/JoinPlanPage"));
 const TermsPage = lazy(() => import("./pages/TermsPage"));
 const PrivacyPage = lazy(() => import("./pages/PrivacyPage"));
+const OAuthConsentPage = lazy(() => import("./pages/OAuthConsentPage"));
 const AccountDeletionPage = lazy(() => import("./pages/AccountDeletionPage"));
 const SchoolDetailPage = lazy(() => import("./pages/SchoolDetailPage"));
 const UnauthorizedPage = lazy(() => import("./pages/UnauthorizedPage"));
@@ -118,6 +132,7 @@ const ChildReportDetailPage = lazy(() => import("./pages/ChildReportDetailPage")
 const ChildPostTrainingReportPage = lazy(() => import("./pages/ChildPostTrainingReportPage"));
 const AcademicProgressPage = lazy(() => import("./pages/AcademicProgressPage"));
 const AttendancePage = lazy(() => import("./pages/AttendancePage"));
+import { MarkPaymentsViewed } from "@/components/onboarding/MarkPaymentsViewed";
 const MyPaymentsPage = lazy(() => ACUDIENTE_V2 ? import("./pages/MyPaymentsPage") : import("./pages/MyPaymentsPageClassic"));
 const AccountStatementPage = lazy(() => import("./pages/AccountStatementPage"));
 const PostTrainingSelfEvalPage = lazy(() => import("./pages/PostTrainingSelfEvalPage"));
@@ -147,7 +162,10 @@ const CoachMyEvaluationsPage = lazy(() => import("./pages/CoachMyEvaluationsPage
 const ResultsOverviewPage = lazy(() => import("./pages/ResultsOverviewPage"));
 const FinancesPage = lazy(() => import("./pages/FinancesPage"));
 const AccountingPage = lazy(() => import("./pages/AccountingPage"));
-const InvoicingStandalonePage = lazy(() => import("./pages/InvoicingStandalonePage"));
+// Finanzas V2: con VITE_FINANZAS_V2=false vuelven las pantallas anteriores (siguen intactas).
+const InvoicingStandalonePage = lazy(() => FINANZAS_V2 ? import("./pages/FacturacionElectronicaV2Page") : import("./pages/InvoicingStandalonePage"));
+const DineroPage = lazy(() => import("./pages/DineroPage"));
+import { RutaDinero } from "@/components/finanzas/v2/RutaDinero";
 const AccountingSuppliersPage = lazy(() => import("./pages/AccountingSuppliersPage"));
 const PayrollPage = lazy(() => import("./pages/PayrollPage"));
 const AccountingReportsPage = lazy(() => import("./pages/AccountingReportsPage"));
@@ -216,13 +234,20 @@ const PayrollConfigPage = lazy(() => import("./pages/admin/PayrollConfigPage"));
 const AdminAccessLogsPage = lazy(() => import("./pages/AdminAccessLogsPage"));
 const AdminWhatsAppPlataformaPage = lazy(() => import("./pages/admin/AdminWhatsAppPlataformaPage"));
 const AthleteCardPublicPage = lazy(() => import("./pages/AthleteCardPublicPage"));
+const VerificarCarnetPage = lazy(() => import("./pages/VerificarCarnetPage"));
 const CobroPublicoPage = lazy(() => import("./pages/CobroPublicoPage"));
+const FirmaPublicaPage = lazy(() => import("./pages/FirmaPublicaPage"));
+const VerificarFirmaPage = lazy(() => import("./pages/VerificarFirmaPage"));
+const CopiaDeFirmaPage = lazy(() => import("./pages/VerificarFirmaPage").then((m) => ({ default: m.CopiaDeFirmaPage })));
+const SchoolFirmasPage = lazy(() => import("./pages/school/SchoolFirmasPage"));
 const EstadoCuentaPublicoPage = lazy(() => import("./pages/EstadoCuentaPublicoPage"));
 // Pizarra: jugada compartida por enlace (pública) y pizarra libre sin sesión.
 const JugadaCompartidaPage = lazy(() => import("./pages/JugadaCompartidaPage"));
 const PizarraLibrePage = lazy(() => import("./pages/PizarraLibrePage"));
 const SchoolCardsAdminPage = lazy(() => import("./pages/SchoolCardsAdminPage"));
 const SchoolCertificatesAdminPage = lazy(() => import("./pages/SchoolCertificatesAdminPage"));
+// V2 del dueño: carnets, constancias y QR en una sola pantalla (spec carnet-3d-club §12).
+const CarnetsConstanciasQRPage = lazy(() => import("./pages/school/CarnetsConstanciasQRPage"));
 const CertificateTemplatesPage = lazy(() => import("./pages/CertificateTemplatesPage"));
 const MyCertificatesPage = lazy(() => import("./pages/MyCertificatesPage"));
 const CertificateVerifyPublicPage = lazy(() => import("./pages/CertificateVerifyPublicPage"));
@@ -300,6 +325,11 @@ const queryClient = new QueryClient({
   },
 });
 
+// Modo offline (docs/specs/modo-offline-y-sincronizacion.md): las consultas del entrenador viven en
+// memoria tanto como vale su copia guardada, y al volver la red React Query se entera escalonado.
+configurarRetencionOffline(queryClient);
+configurarReconexionEscalonada();
+
 const EnvironmentBanner = () => {
   const env = import.meta.env.VITE_APP_ENV;
   if (!env || env === 'production') return null;
@@ -345,6 +375,7 @@ const App = () => (
                 <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
                 <EnvironmentBanner />
                 <UpdateBanner />
+                <ReaceptacionLegalGate />
                 <InstallBanner />
                 <Suspense fallback={<PageLoader />}>
                   <Routes>
@@ -368,9 +399,14 @@ const App = () => (
                     <Route path="/join-team/:teamId" element={<JoinTeamPage />} />
                     <Route path="/join-plan/:planId" element={<JoinPlanPage />} />
                     <Route path="/c/:qrToken" element={<AthleteCardPublicPage />} />
+                    <Route path="/verificar-carnet" element={<VerificarCarnetPage />} />
                     {/* Enlace sin login de UN cobro: botón de las plantillas de cobranza de WhatsApp
                         (sportmaps.co/p/* redirige aquí desde la landing). El token es la credencial. */}
                     <Route path="/p/:token" element={<CobroPublicoPage />} />
+                    {/* Firma electrónica de documentos, sin login: el enlace personal es la credencial y la identidad se confirma con un código. */}
+                    <Route path="/firma/copia/:token" element={<CopiaDeFirmaPage />} />
+                    <Route path="/firma/:token" element={<FirmaPublicaPage />} />
+                    <Route path="/verificar-firma" element={<VerificarFirmaPage />} />
                     {/* Estado de cuenta de una familia, sin login: botón del correo «Ver mi estado de cuenta». El token es la credencial. */}
                     <Route path="/e/:token" element={<EstadoCuentaPublicoPage />} />
                     {/* Jugada de la pizarra compartida por WhatsApp: solo lectura, sin login. */}
@@ -384,6 +420,8 @@ const App = () => (
                     <Route path="/reservar/:slug" element={<ReservarPage />} />
                     <Route path="/r/:token" element={<ReservaEstadoPage />} />
                     <Route path="/agendar-clase/:slug" element={<PublicTrialClassBookingPage />} />
+                    {/* Consentimiento del conector MCP: /oauth/authorize del BFF redirige aquí. Con sesión; sin ella pasa por el login y vuelve. */}
+                    <Route path="/oauth/consent" element={<ProtectedRoute><OAuthConsentPage /></ProtectedRoute>} />
                     <Route path="/terminos-y-condiciones" element={<TermsPage />} />
                     <Route path="/terms" element={<Navigate to="/terminos-y-condiciones" replace />} />
                     <Route path="/politica-de-privacidad" element={<PrivacyPage />} />
@@ -436,7 +474,7 @@ const App = () => (
                     <Route path="/events" element={<Navigate to="/explorar?category=events" replace />} />
                     <Route path="/event/:slug" element={<EventPublicPage />} />
                     <Route path="/event/:eventId/register" element={<EventIndividualRegisterPage />} />
-                    <Route path="/my-event-registrations" element={<MyEventRegistrationsPage />} />
+                    <Route path="/my-event-registrations" element={<ProtectedRoute><MyEventRegistrationsPage /></ProtectedRoute>} />
                     <Route path="/tournaments/:eventId/results" element={<TournamentResultsPage />} />
                     <Route path="/torneo/:slug/en-vivo" element={<TournamentLivePage />} />
                     <Route path="/torneo/:slug/tv" element={<TournamentTvPage />} />
@@ -501,6 +539,55 @@ const App = () => (
                           <EquiposSegunRol />
                         </ModuleGate>
                       } />
+                      {/* Pendientes por enviar (modo offline): listas y evaluaciones guardadas sin señal. */}
+                      <Route path="pendientes" element={
+                        <ProtectedRoute allowedRoles={['coach', 'athlete', 'parent']}>
+                          <PendientesPage />
+                        </ProtectedRoute>
+                      } />
+                      {/* Batería de pruebas: cancha (todos los entrenadores), revisión e importador.
+                          El alcance real lo validan las RPCs bateria_* (flag + escuela + grupo). */}
+                      <Route path="pruebas" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaCanchaPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="pruebas/configuracion" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaConfiguracionPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="pruebas/configuracion/desde-documentos" element={
+                        <ProtectedRoute allowedRoles={['school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaConfigurarDesdeDocumentosPage />
+                        </ProtectedRoute>
+                      } />
+                      {/* Elegir la prueba dentro de una jornada (la lista de jornadas enlaza aquí). */}
+                      <Route path="pruebas/:jornadaId" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaCanchaPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="pruebas/:jornadaId/resumen" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaRevisionJornadaPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="pruebas/:jornadaId/importar" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaImportarExcelPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="pruebas/:jornadaId/asistencia" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaAsistenciaJornadaPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="pruebas/:jornadaId/:pruebaClave" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'school_admin', 'admin', 'super_admin']}>
+                          <BateriaCanchaPage />
+                        </ProtectedRoute>
+                      } />
                       {/* Entrenador V2: evaluar al equipo en una pantalla. */}
                       {ENTRENADOR_V2 && (
                         <Route path="coach/evaluar/:sessionId" element={
@@ -542,7 +629,7 @@ const App = () => (
                       {DEPORTISTA_V2 && <Route path="training/todo" element={<EntrenamientosCompletos />} />}
                       {DEPORTISTA_V2 && <Route path="stats/todo" element={<EstadisticasCompletas />} />}
                       <Route path="enrollments" element={<MyEnrollmentsPage />} />
-                      <Route path="shop" element={<StoreGate><ShopPage /></StoreGate>} />
+                      <Route path="shop" element={<RutaRetirada><StoreGate><ShopPage /></StoreGate></RutaRetirada>} />
                       <Route path="wellness" element={<AthleteWellnessPage />} />
                       <Route path="athlete-payments" element={
                         <ProtectedRoute allowedRoles={['athlete']}>
@@ -558,6 +645,7 @@ const App = () => (
                       } />
                       <Route path="my-payments" element={
                         <ProtectedRoute allowedRoles={['parent', 'athlete']}>
+                          <MarkPaymentsViewed />
                           <MyPaymentsPage />
                         </ProtectedRoute>
                       } />
@@ -675,7 +763,7 @@ const App = () => (
                       )}
                       <Route path="coach-reports" element={<CoachReportsPage />} />
                       <Route path="coach-reports/entreno-equipo" element={<CoachTeamPostTrainingReportPage />} />
-                      <Route path="evaluations" element={<CoachEvaluationsPage />} />
+                      <Route path="evaluations" element={<RutaRetirada><CoachEvaluationsPage /></RutaRetirada>} />
                       <Route path="announcements" element={<AnnouncementsPage />} />
 
                       {/* Polls routes */}
@@ -686,6 +774,11 @@ const App = () => (
                       <Route path="school/enroll/:eventId" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin']}>
                           <EventEnrollmentPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="school/firmas" element={
+                        <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin']}>
+                          <SchoolFirmasPage />
                         </ProtectedRoute>
                       } />
                       <Route path="school/delegations" element={
@@ -831,11 +924,11 @@ const App = () => (
                           <CoachMyEvaluationsPage />
                         </ProtectedRoute>
                       } />
-                      <Route path="results-overview" element={
+                      <Route path="results-overview" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin']}>
                           <ResultsOverviewPage />
                         </ProtectedRoute>
-                      } />
+                      </RutaRetirada>} />
                       <Route path="finances" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin']}>
                           <ModuleGate moduleKey="reportes_finanzas">
@@ -843,38 +936,43 @@ const App = () => (
                           </ModuleGate>
                         </ProtectedRoute>
                       } />
+                      <Route path="dinero" element={
+                        <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'accountant']}>
+                          <DineroPage />
+                        </ProtectedRoute>
+                      } />
                       <Route path="accounting" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'accountant']}>
                           <ModuleGate moduleKey="finanzas_contabilidad">
-                            <AccountingPage />
+                            <RutaDinero><AccountingPage /></RutaDinero>
                           </ModuleGate>
                         </ProtectedRoute>
                       } />
                       <Route path="accounting/suppliers" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'accountant']}>
                           <ModuleGate moduleKey="finanzas_contabilidad">
-                            <AccountingSuppliersPage />
+                            <RutaDinero><AccountingSuppliersPage /></RutaDinero>
                           </ModuleGate>
                         </ProtectedRoute>
                       } />
                       <Route path="accounting/payroll" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'accountant']}>
                           <ModuleGate moduleKey="finanzas_contabilidad">
-                            <PayrollPage />
+                            <RutaDinero><PayrollPage /></RutaDinero>
                           </ModuleGate>
                         </ProtectedRoute>
                       } />
                       <Route path="accounting/reports" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'accountant']}>
                           <ModuleGate moduleKey="finanzas_contabilidad">
-                            <AccountingReportsPage />
+                            <RutaDinero><AccountingReportsPage /></RutaDinero>
                           </ModuleGate>
                         </ProtectedRoute>
                       } />
                       <Route path="accounting/budget" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'accountant']}>
                           <ModuleGate moduleKey="finanzas_contabilidad">
-                            <AccountingBudgetPage />
+                            <RutaDinero><AccountingBudgetPage /></RutaDinero>
                           </ModuleGate>
                         </ProtectedRoute>
                       } />
@@ -897,6 +995,13 @@ const App = () => (
                           <ModuleGate moduleKey="documentos_carnets">
                             <SchoolCardsAdminPage />
                           </ModuleGate>
+                        </ProtectedRoute>
+                      } />
+                      {/* Sin ModuleGate: la pantalla junta tres módulos (carnets, constancias, QR) y oculta
+                          cada sección cuyo módulo esté apagado; si están los tres apagados, avisa. */}
+                      <Route path="carnets-constancias" element={
+                        <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin']}>
+                          <CarnetsConstanciasQRPage />
                         </ProtectedRoute>
                       } />
                       <Route path="certificates" element={
@@ -942,8 +1047,9 @@ const App = () => (
                           </ModuleGate>
                         </ProtectedRoute>
                       } />
+                      {/* La community manager entra (solo ve las pestañas de Comunicación; el BFF es el gate real). */}
                       <Route path="whatsapp" element={
-                        <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin']}>
+                        <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin', 'super_admin', 'community_manager']}>
                           <ModuleGate moduleKey="comunicacion_whatsapp">
                             <WhatsAppPage />
                           </ModuleGate>
@@ -1043,11 +1149,11 @@ const App = () => (
                           <MyAppointmentsPage />
                         </ProtectedRoute>
                       } />
-                      <Route path="pickup" element={
+                      <Route path="pickup" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['school', 'admin']}>
                           <PickupMonitorPage />
                         </ProtectedRoute>
-                      } />
+                      </RutaRetirada>} />
 
                       {/* Profesionales de salud */}
                       <Route path="pacientes" element={
@@ -1086,15 +1192,15 @@ const App = () => (
                         </ProtectedRoute>
                       } />
                       {/* Rutas viejas del profesional: eran pantallas vacías o rotas. */}
-                      <Route path="athletes" element={<Navigate to="/pacientes" replace />} />
-                      <Route path="evaluations/new" element={<Navigate to="/pacientes" replace />} />
-                      <Route path="medical-history" element={<Navigate to="/historias" replace />} />
-                      <Route path="follow-ups" element={<Navigate to="/historias" replace />} />
-                      <Route path="nutrition" element={
+                      <Route path="athletes" element={<RutaRetirada><Navigate to="/pacientes" replace /></RutaRetirada>} />
+                      <Route path="evaluations/new" element={<RutaRetirada><Navigate to="/pacientes" replace /></RutaRetirada>} />
+                      <Route path="medical-history" element={<RutaRetirada><Navigate to="/historias" replace /></RutaRetirada>} />
+                      <Route path="follow-ups" element={<RutaRetirada><Navigate to="/historias" replace /></RutaRetirada>} />
+                      <Route path="nutrition" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['wellness_professional', 'admin', 'super_admin']}>
                           <NutritionPage />
                         </ProtectedRoute>
-                      } />
+                      </RutaRetirada>} />
                       {/* Lado del paciente / acudiente y de la escuela */}
                       <Route path="salud" element={
                         <ProtectedRoute>
@@ -1113,11 +1219,11 @@ const App = () => (
                       } />
 
                       {/* Store routes */}
-                      <Route path="products" element={
+                      <Route path="products" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['store_owner', 'admin', 'school', 'school_admin', 'super_admin']}>
                           <StoreGate><StoreProductsPage /></StoreGate>
                         </ProtectedRoute>
-                      } />
+                      </RutaRetirada>} />
                       <Route path="orders" element={
                         <ProtectedRoute allowedRoles={['store_owner', 'admin', 'school', 'school_admin', 'super_admin']}>
                           <StoreGate><StoreOrdersPage /></StoreGate>
@@ -1128,35 +1234,35 @@ const App = () => (
                           <StoreGate><StoreInventoryPage /></StoreGate>
                         </ProtectedRoute>
                       } />
-                      <Route path="suppliers" element={
+                      <Route path="suppliers" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['store_owner', 'admin']}>
                           <StoreGate><StoreInventoryPage /></StoreGate>
                         </ProtectedRoute>
-                      } />
-                      <Route path="categories" element={
+                      </RutaRetirada>} />
+                      <Route path="categories" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['store_owner', 'admin']}>
                           <StoreGate><StoreProductsPage /></StoreGate>
                         </ProtectedRoute>
-                      } />
-                      <Route path="customers" element={
+                      </RutaRetirada>} />
+                      <Route path="customers" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['store_owner', 'admin']}>
                           <StoreGate><StoreOrdersPage /></StoreGate>
                         </ProtectedRoute>
-                      } />
-                      <Route path="promotions" element={
+                      </RutaRetirada>} />
+                      <Route path="promotions" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['store_owner', 'admin']}>
                           <StoreGate><StoreProductsPage /></StoreGate>
                         </ProtectedRoute>
-                      } />
-                      <Route path="store-reports" element={
+                      </RutaRetirada>} />
+                      <Route path="store-reports" element={<RutaRetirada>
                         <ProtectedRoute allowedRoles={['store_owner', 'admin']}>
                           <StoreGate><ReportsPage /></StoreGate>
                         </ProtectedRoute>
-                      } />
+                      </RutaRetirada>} />
 
                       {/* Tu tienda (escuela / gimnasio): ajustes de cobros y entrega.
                           Fuera de VendorGuard: la tienda es de la ESCUELA, no del usuario. */}
-                      <Route path="tienda-escuela" element={<Navigate to="/tienda-escuela/ajustes" replace />} />
+                      <Route path="tienda-escuela" element={<RutaRetirada><Navigate to="/tienda-escuela/ajustes" replace /></RutaRetirada>} />
                       <Route path="tienda-escuela/ajustes" element={
                         <ProtectedRoute allowedRoles={['school', 'school_admin', 'admin', 'super_admin']}>
                           <SchoolStoreSettingsPage />
@@ -1173,7 +1279,7 @@ const App = () => (
                         <Route path="vendor/onboarding" element={<VendorOnboardingPage />} />
                         <Route path="vendor/dashboard" element={<VendorDashboardPage />} />
                         <Route path="vendor/services" element={<VendorServicesPage />} />
-                        <Route path="vendor/appointments" element={<VendorAppointmentsPage />} />
+                        <Route path="vendor/appointments" element={<RutaRetirada><VendorAppointmentsPage /></RutaRetirada>} />
                         <Route path="vendor/products" element={<StoreGate><VendorProductsPage /></StoreGate>} />
                         <Route path="vendor/products/new" element={<StoreGate><ProductWizardPage /></StoreGate>} />
                         <Route path="vendor/products/:id/edit" element={<StoreGate><ProductWizardPage /></StoreGate>} />
@@ -1189,16 +1295,16 @@ const App = () => (
                           (spec organizador-torneos-modulo-aparte, D5: se retiran en F1 con confirmación del usuario). */}
                       <Route element={<OrganizerGuard />}>
                         <Route path="organizer/onboarding" element={<OrganizerOnboardingPage />} />
-                        <Route path="organizer/dashboard" element={<Navigate to="/school/tournaments" replace />} />
-                        <Route path="organizer/events" element={<Navigate to="/school/tournaments" replace />} />
-                        <Route path="organizer/calendar" element={<Navigate to="/school/tournaments" replace />} />
-                        <Route path="organizer/finances" element={<Navigate to="/school/tournaments" replace />} />
-                        <Route path="organizer/reports" element={<Navigate to="/school/tournaments" replace />} />
-                        <Route path="organizer/create-event" element={<Navigate to="/school/tournaments/new" replace />} />
-                        <Route path="organizer/torneo-rapido" element={<Navigate to="/school/tournaments/nuevo-rapido" replace />} />
-                        <Route path="organizer/event/:id" element={<OrganizerEventRedirect />} />
-                        <Route path="organizer/profile" element={<Navigate to="/settings" replace />} />
-                        <Route path="organizer/settings" element={<Navigate to="/settings" replace />} />
+                        <Route path="organizer/dashboard" element={<RutaRetirada><Navigate to="/school/tournaments" replace /></RutaRetirada>} />
+                        <Route path="organizer/events" element={<RutaRetirada><Navigate to="/school/tournaments" replace /></RutaRetirada>} />
+                        <Route path="organizer/calendar" element={<RutaRetirada><Navigate to="/school/tournaments" replace /></RutaRetirada>} />
+                        <Route path="organizer/finances" element={<RutaRetirada><Navigate to="/school/tournaments" replace /></RutaRetirada>} />
+                        <Route path="organizer/reports" element={<RutaRetirada><Navigate to="/school/tournaments" replace /></RutaRetirada>} />
+                        <Route path="organizer/create-event" element={<RutaRetirada><Navigate to="/school/tournaments/new" replace /></RutaRetirada>} />
+                        <Route path="organizer/torneo-rapido" element={<RutaRetirada><Navigate to="/school/tournaments/nuevo-rapido" replace /></RutaRetirada>} />
+                        <Route path="organizer/event/:id" element={<RutaRetirada><OrganizerEventRedirect /></RutaRetirada>} />
+                        <Route path="organizer/profile" element={<RutaRetirada><Navigate to="/settings" replace /></RutaRetirada>} />
+                        <Route path="organizer/settings" element={<RutaRetirada><Navigate to="/settings" replace /></RutaRetirada>} />
                       </Route>
 
                       {/* Trainer onboarding — accesible si estás autenticado aunque aún no seas trainer "completo" */}

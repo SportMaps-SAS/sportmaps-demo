@@ -126,7 +126,7 @@ const {
     validarPlantillaDeCampana, destinoTrasErrorDeEnvio, destinoTrasFalloAsincrono, leaseVencido,
     motivoParaPosponer, runCampanas, aprobarCampana, simularCampana, filtroCoincide, contarFilas,
     ajustesCampanasDesdeFila, payloadDeBoton, audienciaVigente, reanudarCampana, reanudarEscuela, activarCampanas,
-    textoDeAceptacionDePausa, RESPONSABILIDAD,
+    textoDeAceptacionDePausa, RESPONSABILIDAD, anuncioCoincide, filtroConcreto, errorEnDatosDeCampana,
 } = svc;
 
 const cupoMod = await import('./whatsapp-campanas-cupo');
@@ -165,6 +165,8 @@ function sembrar(opts: { base?: 'optin' | 'contacto_previo_declarado'; contactos
             access_token_encrypted: 'gcm:x', status: 'active',
         }],
         whatsapp_template_status: [filaPlantilla()],
+        // (2026-11-27, B-2) Interruptor único: el asistente encendido es condición para que salga la campaña.
+        whatsapp_settings: [{ integration_id: INTEG, ai_enabled: true }],
         whatsapp_campanas: [{
             id: CAMP, integration_id: INTEG, school_id: ESC, nombre: 'Cierre 2026', plantilla: 'monster_cierre_2026',
             idioma: 'es_CO', filtro: { intereses: [], branch_ids: [] }, variables: ['nombre'], respuesta_si: 'Te cuento…',
@@ -427,6 +429,22 @@ describe('ajustes y filtro', () => {
         expect(contarFilas([{ contact_wa_id: 'a', ...f }, { contact_wa_id: 'b', intereses: ['precio'], branch_id: null }]))
             .toEqual({ total: 2, porInteres: { clinica: 1, clase_prueba: 1, precio: 1 }, porSede: { S1: 1, sin_sede: 1 } });
     });
+
+    it('filtro por anuncio (retoma 2026-11-26): contiene alguna, ninguna excluida; cuenta como interés concreto; no se mezcla', () => {
+        expect(anuncioCoincide('VACACIONAL DE VOLEIBOL en Suba', { contiene: ['vacacional'] })).toBe(true);
+        expect(anuncioCoincide('Clínica de armadores', { contiene: ['vacacional', 'vacaciones'] })).toBe(false);
+        expect(anuncioCoincide('Clínica de armadores', { contiene: [], excluye: ['vacacional'] })).toBe(true);
+        expect(anuncioCoincide('Vacacional y clínica', { excluye: ['Vacacional'] })).toBe(false);
+        expect(anuncioCoincide(null, {})).toBe(true);
+        expect(filtroConcreto({ anuncio: { contiene: ['vacacional'] } })).toBe(true);
+        expect(filtroConcreto({ anuncio: { contiene: [], excluye: ['x'] } })).toBe(false);
+        expect(filtroConcreto({ intereses: ['clinica'] })).toBe(true);
+        const base = { nombre: 'Retoma vacacional', plantilla: 'monster_retoma_vacacional' };
+        expect(errorEnDatosDeCampana({ ...base, filtro: { anuncio: { contiene: ['vacacional'] }, destino: 'convocatorias' } })).toBeNull();
+        expect(errorEnDatosDeCampana({ ...base, filtro: { anuncio: { contiene: ['x'] }, intereses: ['clinica'] } })).toMatch(/no se mezcla/);
+        expect(errorEnDatosDeCampana({ ...base, filtro: { anuncio: { contiene: [''] } } })).toMatch(/palabras del anuncio/);
+        expect(errorEnDatosDeCampana({ ...base, filtro: { destino: 'otra' as any } })).toMatch(/destino/);
+    });
 });
 
 // ─── Con base ────────────────────────────────────────────────────────────────
@@ -454,6 +472,30 @@ describe('runCampanas', () => {
         expect(meta.enviados).toHaveLength(0);
         expect(db.llamadas.some((l) => l.tabla === 'whatsapp_messages')).toBe(false);
         expect(db.rpcLlamadas).toHaveLength(0);
+    });
+
+    it('(B-2) asistente APAGADO: la campaña programada no manda nada y los envíos quedan pendientes (no enviados ni marcados)', async () => {
+        sembrar();
+        db.t.whatsapp_settings[0].ai_enabled = false;
+        const r = await runCampanas(MARTES_10AM);
+        expect(r.saltadas.bot_apagado).toBe(1);
+        expect(r.enviados).toBe(0);
+        expect(meta.enviados).toHaveLength(0);
+        expect(db.t.whatsapp_campana_envios.every((e: any) => e.estado === 'pendiente' && e.enviado_at === null && e.intentos === 0)).toBe(true);
+        expect(db.t.whatsapp_campanas[0].estado).toBe('aprobada');
+        expect(db.rpcLlamadas).toHaveLength(0);
+
+        // Sin fila de ajustes del asistente = apagado.
+        db.t.whatsapp_settings = [];
+        const r2 = await runCampanas(MARTES_10AM);
+        expect(r2.saltadas.bot_apagado).toBe(1);
+        expect(meta.enviados).toHaveLength(0);
+
+        // Al prenderlo, la campaña sale.
+        db.t.whatsapp_settings = [{ integration_id: INTEG, ai_enabled: true }];
+        const r3 = await runCampanas(MARTES_10AM);
+        expect(r3.enviados).toBeGreaterThan(0);
+        expect(meta.enviados.length).toBeGreaterThan(0);
     });
 
     it('primer tick: manda el piloto con smc: y {{1}}; queda en el buzón con step campana; el 2.º tick no reenvía', async () => {
@@ -678,6 +720,10 @@ describe('runCampanas', () => {
 });
 
 describe('aprobar', () => {
+    // (Auditoría 5 de pruebas: «bomba de tiempo») La audiencia es relativa a MARTES_10AM y el conteo previsto mira los
+    // últimos 90 días desde AHORA: con el reloj real, desde 2027 quedaba vacía. Reloj fijo en MARTES_10AM.
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(MARTES_10AM); });
+    afterEach(() => { vi.useRealTimers(); });
     beforeEach(() => {
         sembrar();
         db.t.whatsapp_campanas[0].estado = 'borrador';

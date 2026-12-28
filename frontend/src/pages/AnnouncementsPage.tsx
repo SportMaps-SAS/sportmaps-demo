@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSchoolContext } from '@/hooks/useSchoolContext';
+import { esCommunityManager } from '@/lib/communityManager';
 import { announcementsApi } from '@/lib/api/announcements';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -22,6 +24,15 @@ import { useToast } from '@/hooks/use-toast';
  */
 export const puedeCrearAnuncios = (role: string | null | undefined): boolean =>
   !!role && !['parent', 'athlete'].includes(role);
+
+/**
+ * Equipos a los que la community manager puede publicar: los ACTIVOS de su
+ * escuela (la policy announcements_insert_cm exige un equipo de su escuela;
+ * sin equipo el insert se rechaza).
+ */
+export function equiposActivosDeEscuela<T extends { active?: boolean | null; status?: string | null }>(teams: T[] | null | undefined): T[] {
+  return (teams ?? []).filter((t) => t.active !== false && (t.status ?? 'active') === 'active');
+}
 
 /** Anuncios para la familia: los de los equipos de sus hijos dirigidos a padres. */
 async function anunciosDeLaFamilia(parentId: string) {
@@ -56,6 +67,10 @@ async function anunciosDeLaFamilia(parentId: string) {
 export default function AnnouncementsPage() {
   const { user, profile } = useAuth();
   const puedeCrear = puedeCrearAnuncios(profile?.role);
+  // Community manager: publica a los equipos de SU escuela (no tiene equipos
+  // propios como el coach) y siempre a un equipo concreto.
+  const { schoolId, currentUserRole } = useSchoolContext();
+  const esCM = esCommunityManager(currentUserRole, profile?.role);
   const { toast } = useToast();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [subject, setSubject] = useState('');
@@ -81,8 +96,17 @@ export default function AnnouncementsPage() {
   ] : [];
 
   const { data: teamsData } = useQuery({
-    queryKey: ['coach-teams', user?.id],
+    queryKey: esCM ? ['cm-school-teams', schoolId] : ['coach-teams', user?.id],
     queryFn: async () => {
+      if (esCM) {
+        const { data, error } = await supabase
+          .from('teams')
+          .select('*')
+          .eq('school_id', schoolId!)
+          .order('name');
+        if (error) throw error;
+        return equiposActivosDeEscuela(data);
+      }
       const { data, error } = await supabase
         .from('teams')
         .select('*')
@@ -90,7 +114,7 @@ export default function AnnouncementsPage() {
       if (error) throw error;
       return data;
     },
-    enabled: !!user?.id,
+    enabled: !!user?.id && (!esCM || !!schoolId),
   });
 
   const teams = teamsData && teamsData.length > 0 ? teamsData : (isDemoUser ? demoTeams : []);
@@ -219,13 +243,13 @@ export default function AnnouncementsPage() {
             </DialogHeader>
             <div className="space-y-4">
               <div>
-                <Label>Equipo (Opcional)</Label>
+                <Label>{esCM ? 'Equipo' : 'Equipo (Opcional)'}</Label>
                 <Select value={selectedTeamId} onValueChange={setSelectedTeamId}>
                   <SelectTrigger>
-                    <SelectValue placeholder="Todos mis equipos" />
+                    <SelectValue placeholder={esCM ? 'Elige un equipo' : 'Todos mis equipos'} />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">Todos mis equipos</SelectItem>
+                    {!esCM && <SelectItem value="">Todos mis equipos</SelectItem>}
                     {teams?.map((team) => (
                       <SelectItem key={team.id} value={team.id}>
                         {team.name}
@@ -274,7 +298,7 @@ export default function AnnouncementsPage() {
               </Button>
               <Button
                 onClick={handleSend}
-                disabled={!subject.trim() || !message.trim()}
+                disabled={!subject.trim() || !message.trim() || (esCM && !selectedTeamId)}
                 className="gap-2"
               >
                 <Send className="w-4 h-4" />

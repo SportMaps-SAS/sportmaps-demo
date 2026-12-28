@@ -5,7 +5,7 @@ import { Loader2 } from 'lucide-react';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
-  allowedRoles?: ('athlete' | 'parent' | 'coach' | 'school' | 'school_admin' | 'wellness_professional' | 'store_owner' | 'admin' | 'super_admin' | 'organizer' | 'reporter' | 'personal_trainer' | 'accountant' | 'facility_manager')[];
+  allowedRoles?: ('athlete' | 'parent' | 'coach' | 'school' | 'school_admin' | 'wellness_professional' | 'store_owner' | 'admin' | 'super_admin' | 'organizer' | 'reporter' | 'personal_trainer' | 'accountant' | 'facility_manager' | 'community_manager')[];
   skipOnboardingCheck?: boolean;
   /** When true, allowedRoles is enforced strictly — school context roles do NOT count. */
   strictRoleCheck?: boolean;
@@ -93,7 +93,17 @@ export function ProtectedRoute({ children, allowedRoles, skipOnboardingCheck = f
         !!schoolId &&
         !!currentUserRole &&
         (SCHOOL_ADMIN_CONTEXT_ROLES as readonly string[]).includes(currentUserRole);
-      if (!hasSchoolAdminContext && !hasAllowedProfileRole) {
+      // Multirol: la persona usa la app con el rol de su membresía activa
+      // (useRolActivo), no con profile.role. Un padre que entra como deportista
+      // rebotaba de /athlete-payments. Cuenta la membresía real si su rol está
+      // en allowedRoles; los roles de administración quedan fuera (los decide
+      // la regla de arriba, y 'admin' de escuela ≠ 'admin' de plataforma).
+      const hasAllowedContextRole =
+        !!schoolId &&
+        !!currentUserRole &&
+        !(SCHOOL_ADMIN_CONTEXT_ROLES as readonly string[]).includes(currentUserRole) &&
+        allowedRoles.includes(currentUserRole as any);
+      if (!hasSchoolAdminContext && !hasAllowedProfileRole && !hasAllowedContextRole) {
         return <Navigate to="/unauthorized" replace />;
       }
     }

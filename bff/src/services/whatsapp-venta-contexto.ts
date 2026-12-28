@@ -33,10 +33,12 @@
 
 import { normalizarFrase, type FilaReciente } from './whatsapp-reglas-turno';
 import { tokensDistintivos } from './whatsapp-venta-servicios.service';
-import { inferirServicio, type ItemConFicha } from './whatsapp-anuncio-destino';
+import { inferirServicio, ventaCerradaDeItem, type ItemConFicha } from './whatsapp-anuncio-destino';
 
 /** Cuántos días hacia atrás cuenta una señal de venta. */
 export const DIAS_CONTEXTO_VENTA = 7;
+/** (Caso 14) Horas sin actividad de la venta tras las que, en el turno del bot, ya no retiene mensajes. */
+export const HORAS_VENTA_VIVA = 72;
 
 /** Marca que TODO saliente de la venta de un servicio lleva en el payload (id del ítem). */
 export const MARCA_VENTA = 'venta_servicio_id';
@@ -191,7 +193,24 @@ export function ventaAntesDelPedidoDelClub(
 export function ventaActiva(
     mensajes: FilaReciente[],
     items: ItemConFicha[],
-    o: { ahora?: number; leadServicioId?: string | null; dias?: number } = {},
+    o: {
+        ahora?: number; leadServicioId?: string | null; dias?: number;
+        /**
+         * (2026-11-30, Monster R16) Para el turno del bot: si DESPUÉS de la última señal de venta el bot mostró una
+         * convocatoria (su lista o una pregunta de la convocatoria guiada) o la persona pidió la convocatoria, la venta
+         * queda cerrada: «¿cuánto cuesta?» es de la convocatoria, no del vacacional. La cola de comprobantes no lo usa.
+         */
+        cerrarConConvocatoria?: boolean;
+        /**
+         * (2026-12-01, Monster caso 14: venta del Vacacional del 19-nov que 12 días después retuvo «quiero que mi hijo
+         * participe… mediados de enero») Para el turno del bot, la venta tiene que estar VIVA:
+         *  · su última señal, de hace ≤ HORAS_VENTA_VIVA;
+         *  · ningún mensaje de una PERSONA del club después de esa señal (el club cambió de tema), y
+         *  · el respaldo del lead del teléfono no vale si el club le escribió en la ventana.
+         * La cola de comprobantes no lo usa (un pago del servicio se reconoce aunque el club haya escrito).
+         */
+        turnoDelBot?: boolean;
+    } = {},
 ): VentaActiva | null {
     if (!items.length) return null;
     const ahora = o.ahora ?? Date.now();
@@ -206,8 +225,18 @@ export function ventaActiva(
     let senal: VentaActiva | null = null;
     let debil: VentaActiva | null = null;
     let clubDespues = false;
+    let clubEscribio = false;
+    /** La señal la puso la escuela (ficha pegada, plantilla, campaña): vale los 7 días; la del bot o un nombre, 72 h. */
+    let senalDeLaEscuela = false;
     for (const f of orden) {
         const texto = textoDe(f);
+        if (o.cerrarConConvocatoria && !senal && !debil) {
+            const p = f.payload ?? {};
+            const deConvocatoria = f.direction === 'outbound'
+                ? (p.step === 'puerta_oferta_lista' || (p.flujo === 'puerta_desconocido' && p.paso_puerta === 'oferta'))
+                : /\bconvocatorias?\b/.test(normalizarFrase(texto)) && !itemNombradoEn(texto, items);
+            if (deConvocatoria) return null;
+        }
         if (f.direction === 'inbound') {
             if (!senal && pideElClub(texto)) clubDespues = true;
             const it = itemNombradoEn(texto, items);
@@ -228,9 +257,16 @@ export function ventaActiva(
         // presentaciones sin que cambie el tema.
         const esPersona = f.ai_generated !== true && f.type !== 'template' && !f.payload?.campana_id && !f.payload?.[MARCA_VENTA];
         if (!senal && esPersona && pideElClub(texto) && !itemNombradoEn(texto, items)) { clubDespues = true; continue; }
+        // (Caso 14) Turno del bot: CUALQUIER mensaje escrito por una persona del club después de la última señal (sin
+        // nombrar el servicio) suelta la venta. Los automáticos de la app no cuentan.
+        if (o.turnoDelBot && esPersona && f.payload?.automatico !== true && f.payload?.automatico !== 'true'
+            && !f.payload?.step && texto.trim() && !itemNombradoEn(texto, items)) {
+            clubEscribio = true;
+            if (!senal) { clubDespues = true; continue; }
+        }
         const marcado = itemMarcadoEn(f, items);
         if (marcado && PASOS_DERIVADOS_DE_VENTA.has(String(f.payload?.step ?? ''))) continue;
-        if (marcado) { senal = { item: marcado, origen: 'marca', desde: iso(f) }; break; }
+        if (marcado) { senal = { item: marcado, origen: 'marca', desde: iso(f) }; senalDeLaEscuela = f.ai_generated !== true; break; }
         // Salientes del bot SIN marca no cuentan por el texto: el bot nombra la clínica en
         // su presentación («tenemos la clínica y el vacacional») sin que sea una venta. Sí
         // cuentan la escuela (ficha pegada a mano), las plantillas y la respuesta de campaña.
@@ -238,17 +274,53 @@ export function ventaActiva(
             || f.payload?.campana_id || f.payload?.step === 'campana_respuesta_si';
         if (deLaEscuelaOCampana && texto.length >= 60) {
             const it = itemNombradoEn(texto, items);
-            if (it) { senal = { item: it, origen: 'texto_saliente', desde: iso(f) }; break; }
+            if (it) { senal = { item: it, origen: 'texto_saliente', desde: iso(f) }; senalDeLaEscuela = true; break; }
         }
     }
     if (!senal && debil) senal = debil;
+    // (Caso 14) Turno del bot: una venta sin actividad en HORAS_VENTA_VIVA ya no retiene mensajes.
+    // Una ficha o campaña de la ESCUELA sigue valiendo sus 7 días (Nicolás, 308de503).
+    if (senal && o.turnoDelBot && !senalDeLaEscuela && senal.desde
+        && ahora - new Date(senal.desde).getTime() > HORAS_VENTA_VIVA * 3600_000) return null;
     if (senal) return clubDespues ? null : senal;
     if (clubDespues) return null;
-    if (o.leadServicioId) {
+    if (o.leadServicioId && !(o.turnoDelBot && clubEscribio)) {
         const it = items.find((x) => x.id === o.leadServicioId);
         if (it) return { item: it, origen: 'lead', desde: null };
     }
     return null;
+}
+
+/**
+ * ¿De qué servicio con la VENTA CERRADA habla la persona? (Monster 2026-11-20, la clínica.) Pura.
+ *
+ *  · Si lo que escribe (o la ráfaga) nombra un servicio del catálogo: ese. Cerrado → el servicio; abierto (el
+ *    vacacional) → null, aunque más atrás de la conversación se hablara de la clínica.
+ *  · Si nombra una palabra distintiva del nombre de un servicio cerrado («armadores»): ese.
+ *  · Si no nombra nada (un «Hola», un «¿cuánto cuesta?»): el de la venta activa de la conversación, si está cerrado.
+ *  · Pide el club de forma explícita (clase de prueba, mensualidad…): null, sigue el bot de siempre.
+ *
+ * `items`: TODOS los vigentes (también los cerrados). `cerradosPorEnv` se pasa tal cual a `ventaCerradaDeItem`.
+ */
+export function servicioCerradoQueSeConsulta(p: {
+    items: ItemConFicha[]; textos: (string | null | undefined)[]; mensajes: FilaReciente[];
+    ahora?: number; leadServicioId?: string | null; cerradosPorEnv?: string | string[];
+}): ItemConFicha | null {
+    const ahora = p.ahora ?? Date.now();
+    const cerrado = (it: ItemConFicha) => ventaCerradaDeItem(it, ahora, p.cerradosPorEnv ?? process.env.WA_VENTAS_CERRADAS_ITEMS);
+    const cerrados = p.items.filter(cerrado);
+    if (!cerrados.length) return null;
+    const textos = p.textos.filter((t): t is string => !!t && !!t.trim());
+    if (textos.some((t) => pideElClub(t))) return null;
+    for (const t of textos) {
+        const nombrado = itemNombradoEn(t, p.items);
+        if (nombrado) return cerrado(nombrado) ? nombrado : null;
+    }
+    const palabras = new Set(textos.flatMap((t) => normalizarFrase(t).split(' ')));
+    const porPalabra = cerrados.filter((it) => tokensDistintivos(it.name).some((k) => k.length >= 5 && palabras.has(k)));
+    if (porPalabra.length === 1) return porPalabra[0];
+    const venta = ventaActiva(p.mensajes, p.items, { ahora, leadServicioId: p.leadServicioId ?? null });
+    return venta && cerrado(venta.item) ? venta.item : null;
 }
 
 function iso(f: FilaReciente): string | null {

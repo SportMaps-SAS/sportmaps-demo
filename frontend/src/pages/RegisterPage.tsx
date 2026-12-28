@@ -27,7 +27,9 @@ import { usePublicTenant } from '@/hooks/usePublicTenant';
 import { getUserFriendlyError } from '@/lib/error-translator';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem } from '@/components/ui/command';
 import { useSportsCatalog } from '@/hooks/useSportsCatalog';
+import { SCHOOL_TYPE_OPTIONS, isSchoolTypeValue } from '@/lib/schoolTypes';
 import { GoogleSignInButton, AuthDivider } from '@/components/auth/GoogleSignInButton';
+import { useTurnstile } from '@/components/auth/TurnstileCaptcha';
 
 // Roles que representan instituciones/negocios (no personas físicas)
 // 'facility_manager' = dueño de espacios («Club / Canchas»): una escuela-venue
@@ -73,6 +75,11 @@ const registerSchema = z.object({
   // pasaba la validación: la escuela elegía su deporte y el formulario se
   // negaba a enviarse, sin que el error apuntara a nada visible.
   sportId: z.union([z.string(), z.number()]).optional(),
+  // Tipo de organización de la escuela (escuela | club | academy | gimnasio).
+  // Antes no se preguntaba y toda escuela por correo nacía 'academy'.
+  schoolType: z.string().optional(),
+  // Consentimiento para avisos por WhatsApp (opcional; solo dueños de negocio).
+  whatsappConsent: z.boolean().optional(),
   acceptTerms: z.boolean().refine(val => val === true, {
     message: 'Debes aceptar los términos y condiciones para continuar',
   }),
@@ -123,6 +130,9 @@ const registerSchema = z.object({
 }, {
   message: 'El deporte es requerido para academias',
   path: ['sportId'],
+}).refine((data) => data.role !== 'school' || isSchoolTypeValue(data.schoolType), {
+  message: 'Elige el tipo de organización',
+  path: ['schoolType'],
 });
 
 type RegisterFormData = z.infer<typeof registerSchema>;
@@ -199,6 +209,7 @@ export default function RegisterPage() {
     : null;
 
   const { signUp, user } = useAuth();
+  const { captchaToken, captchaWidget, resetCaptcha, captchaPendiente } = useTurnstile();
 
   const {
     register,
@@ -206,6 +217,7 @@ export default function RegisterPage() {
     setValue,
     watch,
     control,
+    clearErrors,
     formState: { errors },
   } = useForm<RegisterFormData>({
     resolver: zodResolver(registerSchema),
@@ -219,6 +231,7 @@ export default function RegisterPage() {
       // "Required" en inglés y nada más.
       acceptTerms: false,
       isAdult: false,
+      whatsappConsent: false,
     }
   });
 
@@ -349,12 +362,22 @@ export default function RegisterPage() {
         referral_code: referralCode || undefined,
       };
 
+      // Consentimiento explícito (casilla sin marcar por defecto). Se guarda con fecha en la base.
+      if (data.whatsappConsent === true && ['school', 'facility_manager', 'organizer'].includes(data.role)) {
+        metadata.whatsapp_consent = true;
+      }
+
       if (data.role === 'facility_manager') {
         // Dueño de espacios: la cuenta nace con rol facility_manager y una
         // escuela-venue (school_type 'venue'). Sin deporte, categorías ni equipos.
         // Lo materializa handle_new_user (ver reporte: hoy su lista blanca de
         // roles NO incluye facility_manager y la escuela se crea sin school_type).
         metadata.school_type = 'venue';
+      }
+
+      if (data.role === 'school') {
+        // fn_schools_type_from_signup lo copia a la escuela (20261213102103).
+        metadata.school_type = data.schoolType;
       }
 
       if (data.role === 'school' && selectedSport) {
@@ -371,7 +394,7 @@ export default function RegisterPage() {
         metadata.suggested_categories = defaultCategories.slice(0, 10);
       }
 
-      await signUp(data.email, data.password, metadata);
+      await signUp(data.email, data.password, metadata, captchaToken);
       setIsSubmitted(true);
 
       if (data.role === 'personal_trainer') {
@@ -396,6 +419,7 @@ export default function RegisterPage() {
         description: getUserFriendlyError(error),
       });
     } finally {
+      resetCaptcha();
       setIsLoading(false);
     }
   };
@@ -645,7 +669,7 @@ export default function RegisterPage() {
                     onInput={(e) => checkPw(e.currentTarget.value)}
                     className="w-full bg-[#0f2614] border border-white/5 rounded-xl py-3.5 pl-11 pr-12 text-sm focus:outline-none focus:border-[#248223] focus:ring-4 focus:ring-[#248223]/10 transition-all placeholder:text-[#4a5246]"
                   />
-                  <button type="button" onClick={() => setShowPassword(!showPassword)} className="absolute right-4 top-1/2 -translate-y-1/2 text-[#4a5246] hover:text-[#f5f7f2]">
+                  <button type="button" aria-label={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"} aria-pressed={showPassword} onClick={() => setShowPassword(!showPassword)} className="absolute right-4 top-1/2 -translate-y-1/2 text-[#4a5246] hover:text-[#f5f7f2]">
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
@@ -709,15 +733,15 @@ export default function RegisterPage() {
                 )}
                 <div className="role-card-grid">
                   {[
-                    { id: 'athlete', icon: '⚽', label: 'Atleta 18+' },
-                    { id: 'parent', icon: '👨‍👩‍👧', label: 'Acudiente' },
-                    { id: 'coach', icon: '📋', label: 'Coach' },
-                    { id: 'school', icon: '🏫', label: 'Escuela' },
-                    { id: 'facility_manager', icon: '🏟️', label: 'Club / Canchas' },
-                    { id: 'organizer', icon: '🏆', label: 'Organizador' },
-                    { id: 'wellness_professional', icon: '💚', label: 'Profesional' },
-                    { id: 'store_owner', icon: '🏪', label: 'Tienda' },
-                    { id: 'personal_trainer', icon: '🏋️', label: 'Entrenador' },
+                    { id: 'athlete', icon: '⚽', label: 'Atleta 18+', hint: 'Me inscribo yo, soy mayor de edad' },
+                    { id: 'parent', icon: '👨‍👩‍👧', label: 'Acudiente', hint: 'Inscribo a un menor a mi cargo' },
+                    { id: 'coach', icon: '📋', label: 'Coach', hint: 'Entreno en una escuela' },
+                    { id: 'school', icon: '🏫', label: 'Escuela', hint: 'Tengo alumnos, grupos y mensualidades' },
+                    { id: 'facility_manager', icon: '🏟️', label: 'Club / Canchas', hint: 'Alquilo canchas o espacios por horas' },
+                    { id: 'organizer', icon: '🏆', label: 'Organizador', hint: 'Organizo torneos' },
+                    { id: 'wellness_professional', icon: '💚', label: 'Profesional', hint: 'Fisioterapia, nutrición o psicología' },
+                    { id: 'store_owner', icon: '🏪', label: 'Tienda', hint: 'Vendo artículos deportivos' },
+                    { id: 'personal_trainer', icon: '🏋️', label: 'Entrenador', hint: 'Entreno a mis propios clientes' },
                   ].map((role) => (
                     <div 
                       key={role.id}
@@ -732,6 +756,7 @@ export default function RegisterPage() {
                     >
                       <span className="text-xl mb-1">{role.icon}</span>
                       <span className="text-[9px] font-bold uppercase tracking-tight text-[#d4d8d0]">{role.label}</span>
+                      <span className="mt-0.5 text-center text-[9px] leading-tight text-[#8a9186]">{role.hint}</span>
                       {roleValue === role.id && <div className="absolute top-1 right-1 w-1.5 h-1.5 bg-[#2ea82d] rounded-full"></div>}
                     </div>
                   ))}
@@ -855,7 +880,7 @@ export default function RegisterPage() {
                     {errors.schoolName && <p className="text-[10px] text-red-500 font-medium px-1 mt-1">{errors.schoolName.message}</p>}
                   </div>
                   <p className="text-[11px] text-[#8a9186] px-1">
-                    {roleValue === 'organizer' ? 'Crea y publica tus torneos con tabla y marcador en vivo, sin necesidad de ser una escuela. Plan Gratis, sin tarjeta.' : 'Publica tus canchas y recibe reservas, sin necesidad de ser una escuela.'}
+                    {roleValue === 'organizer' ? 'Crea y publica tus torneos con tabla y marcador en vivo, sin necesidad de ser una escuela. Plan Gratis, sin tarjeta.' : 'Publica tus canchas y recibe reservas, sin necesidad de ser una escuela. ¿No alquilas canchas por horas sino que tienes alumnos? Elige «Escuela».'}
                   </p>
                 </div>
               )}
@@ -877,6 +902,40 @@ export default function RegisterPage() {
                       />
                     </div>
                     {errors.schoolName && <p className="text-[10px] text-red-500 font-medium px-1 mt-1">{errors.schoolName.message}</p>}
+                  </div>
+
+                  <div className="space-y-2">
+                    <label id="school-type-label" className="text-[10px] font-bold uppercase tracking-widest text-[#d4d8d0]">Tipo de organización</label>
+                    <Controller
+                      name="schoolType"
+                      control={control}
+                      render={({ field }) => (
+                        <div role="radiogroup" aria-labelledby="school-type-label" className="grid grid-cols-2 gap-2">
+                          {SCHOOL_TYPE_OPTIONS.map((opt) => {
+                            const activo = field.value === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={activo}
+                                onClick={() => { field.onChange(opt.value); clearErrors('schoolType'); }}
+                                className={cn(
+                                  "rounded-xl border px-3 py-3 text-sm font-medium transition-all",
+                                  activo
+                                    ? "border-[#248223] bg-[#248223]/20 text-[#f5f7f2]"
+                                    : "border-white/5 bg-[#0f2614] text-[#d4d8d0] hover:border-[#248223]/50",
+                                  errors.schoolType && !activo && "border-red-500/60"
+                                )}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    />
+                    {errors.schoolType && <p className="text-[10px] text-red-500 font-medium px-1 mt-1">{errors.schoolType.message}</p>}
                   </div>
 
                   <div className="space-y-2">
@@ -925,11 +984,28 @@ export default function RegisterPage() {
                       )}
                     />
                     {errors.sportId && <p className="text-[10px] text-red-500 font-medium px-1 mt-1">{errors.sportId.message}</p>}
-                    <p className="text-[9px] text-[#8a9186] px-1 italic">Este deporte autogenerará categorías sugeridas para tu academia.</p>
+                    <p className="text-[9px] text-[#8a9186] px-1 italic">Lo usamos para dejar listo tu primer grupo. Podrás agregar más deportes después.</p>
                   </div>
                 </div>
               )}
             </div>
+
+            {['school', 'facility_manager', 'organizer'].includes(roleValue || '') && !inviteId && (
+              <div className="flex items-start gap-4 pt-4">
+                <div
+                  role="checkbox"
+                  aria-checked={!!watch('whatsappConsent')}
+                  className={cn("w-5 h-5 rounded-md border flex items-center justify-center cursor-pointer transition-all flex-shrink-0 mt-0.5",
+                    watch('whatsappConsent') ? "bg-[#248223] border-[#248223]" : "bg-[#0f2614] border-white/10")}
+                  onClick={() => setValue('whatsappConsent', !watch('whatsappConsent'))}
+                >
+                  {watch('whatsappConsent') && <Check className="w-3.5 h-3.5 text-white" />}
+                </div>
+                <p className="text-xs text-[#8a9186] leading-relaxed select-none">
+                  Quiero recibir por WhatsApp avisos para configurar mi cuenta (opcional). Puedo pedir que paren cuando quiera.
+                </p>
+              </div>
+            )}
 
             <div className="flex items-start gap-4 pt-4">
               <div 
@@ -945,13 +1021,15 @@ export default function RegisterPage() {
             </div>
             {errors.acceptTerms && <p className="text-[10px] text-red-500 font-medium px-1 -mt-4">{errors.acceptTerms.message}</p>}
 
+            {captchaWidget}
+
             <Button 
               type="submit"
               // Color de la escuela por estilo inline: es un hex arbitrario y
               // Tailwind no genera clases para valores que no conoce en build.
               style={colorMarca ? { backgroundColor: colorMarca } : undefined}
               className={`w-full ${colorMarca ? 'text-white hover:opacity-90' : 'bg-[#248223] hover:bg-[#2ea82d] text-white shadow-xl shadow-[#248223]/15'} py-8 rounded-2xl text-base font-bold syne tracking-wide transition-all group`}
-              disabled={isLoading}
+              disabled={isLoading || captchaPendiente}
             >
               {isLoading ? <Loader2 className="w-5 h-5 animate-spin mr-2" /> : <ArrowRight className="w-5 h-5 mr-1 group-hover:translate-x-1 transition-transform" />}
               Crear mi cuenta

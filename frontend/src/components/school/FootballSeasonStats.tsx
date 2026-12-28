@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Loader2, Trophy, Users } from 'lucide-react';
 import { useTeamPerformanceRoster } from '@/hooks/usePerformanceData';
 import { useFootballSeasonStats } from '@/hooks/useFootballData';
+import { useEntitlements } from '@/hooks/useEntitlements';
 
 interface FootballSeasonStatsProps {
   teamId: string;
@@ -17,6 +18,8 @@ interface FootballSeasonStatsProps {
 export function FootballSeasonStats({ teamId }: FootballSeasonStatsProps) {
   const { data: roster, isLoading: loadingRoster } = useTeamPerformanceRoster({ team_id: teamId });
   const { data: statsData, isLoading: loadingStats } = useFootballSeasonStats(teamId);
+  // MOD-37 (solo Carmel): % de minutos sobre la duración de todos los partidos del equipo.
+  const conPorcentaje = useEntitlements().stageEvaluationsEnabled;
 
   const nameOf = useMemo(() => {
     const map = new Map<string, string>();
@@ -53,6 +56,13 @@ export function FootballSeasonStats({ teamId }: FootballSeasonStatsProps) {
 
   return (
     <div className="space-y-2">
+      {conPorcentaje && (statsData?.team_matches_played ?? 0) > 0 && (
+        <p className="px-1 text-xs text-muted-foreground">
+          {statsData?.minutes_possible
+            ? `${statsData.team_matches_played} partidos jugados · ${statsData.minutes_possible} minutos posibles. El % es sobre todos los partidos del equipo.`
+            : 'Para ver el % de minutos, define la duración del partido de esta categoría en Ajustes › Métricas de evaluación.'}
+        </p>
+      )}
       {sortedStats.map((s) => {
         const key = `${s.subject_type}:${s.subject_id}`;
         return (
@@ -65,6 +75,7 @@ export function FootballSeasonStats({ teamId }: FootballSeasonStatsProps) {
                 <p className="font-medium text-sm truncate">{nameOf(s.subject_type, s.subject_id)}</p>
                 <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
                   <Users className="w-2.5 h-2.5" /> {s.matches_played} PJ · {s.minutes_played}'
+                  {conPorcentaje && s.minutes_pct != null && <> · <strong className="text-foreground">{s.minutes_pct} % de minutos</strong></>}
                 </div>
               </div>
               <div className="flex gap-1 shrink-0 flex-wrap justify-end max-w-[55%]">

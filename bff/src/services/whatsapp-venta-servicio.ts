@@ -45,7 +45,8 @@ import {
 } from './whatsapp-anuncio-destino';
 import { comoPagar, estadoDeSalientes, numeroLegible, type CuentaDePagoEmbudo } from './whatsapp-embudo-prospecto';
 import { cop, tokensDistintivos } from './whatsapp-venta-servicios.service';
-import { hoyBogota, opcionesDelItem } from './wa-cobro-desde-comprobante.service';
+import { hoyBogota, opcionesDelItem, opcionVigente, type ItemDeServicio } from './wa-cobro-desde-comprobante.service';
+import { cobroConAbono, lineasDeSaldoDelCobro, type CobroPrevioParaIa } from './whatsapp-catalogo-para-ia';
 import type { Motivo } from './motivos-de-cobro';
 import type { PreguntaDeServicio, RespuestaDeServicio } from './whatsapp-servicio-ia';
 import { nombreDeAsistente, puedeSerPalabraDeNombre } from './whatsapp-comprobante-de-ficha.service';
@@ -203,11 +204,16 @@ export function tienePrecioDeAfiliado(item: ItemConFicha): boolean {
     return Number(item.precio_afiliado) > 0 || opcionesDelItem(item).some((o) => Number(o.precio_afiliado) > 0);
 }
 
+/** El precio sin el «(afiliados $X)» de cada opción: para quien pidió justo la tarifa de no afiliados. Pura. */
+function sinNotaDeAfiliado(p: PrecioDeServicio): PrecioDeServicio {
+    return { ...p, opciones: p.opciones.map(({ precioAfiliado: _pa, ...resto }) => resto) };
+}
+
 /** Las líneas del valor de hoy: afiliado, opciones o lista por tramo, y el abono. Pura. */
 export function lineasDeValorDeVenta(p: PrecioDeServicio): string[] {
     const lineas: string[] = [];
     if (p.opciones.length) {
-        lineas.push(`Valores${p.deAfiliado ? ' de afiliado' : ''}:`, ...p.opciones.map((o) => `• ${o.etiqueta}: *${cop(o.precio)}*`));
+        lineas.push(`Valores${p.deAfiliado ? ' de afiliado' : ''}:`, ...p.opciones.map((o) => `• ${o.etiqueta}: *${cop(o.precio)}*${o.precioAfiliado ? ` (afiliados *${cop(o.precioAfiliado)}*)` : ''}`));
     } else if (p.hoy !== null) {
         // «antes $X»: solo con descuento temporal (`precioAntesDelTramo`); el dato sale del catálogo.
         const antes = p.antes ? `antes ${cop(p.antes)}` : '';
@@ -240,11 +246,15 @@ export function textoDePagoDeServicio(
     item: ItemConFicha,
     precio: PrecioDeServicio | null,
     cuentas: CuentaDePagoEmbudo[],
-    o: { afiliado?: boolean; hoy?: string; cierre?: string } = {},
+    o: { afiliado?: boolean; hoy?: string; cierre?: string; cobroPrevio?: CobroPrevioParaIa | null } = {},
 ): string {
     const cierre = o.cierre ?? CIERRE_DE_PAGO;
     const p = precio ?? precioDelServicio(item, { afiliado: o.afiliado === true, hoy: o.hoy ?? hoyBogota(Date.now()) });
-    const valor = lineasDeValorDeVenta(p);
+    // Con un abono hecho, el valor es el SALDO de su cobro, nunca el precio de hoy ni un abono de otra fecha.
+    const cobro = cobroConAbono(o.cobroPrevio);
+    const valor = cobro ? lineasDeSaldoDelCobro(cobro) : lineasDeValorDeVenta(p);
+    // Vacacional: se dan las dos tarifas y se pide que diga cuál es (no se asume externa).
+    if (!cobro && !p.deAfiliado && p.opciones.some((x) => x.precioAfiliado)) valor.push('Si entrenas en el club (afiliada/o) aplica el valor de afiliados; cuéntame cuál es tu caso.');
     const como = cuentas.length ? comoPagar(cuentas).replace(/\n+$/, '') : null;
     const pagar = como
         ? `Transfiere ${como}${como.includes('\n') ? '' : '.'}`
@@ -319,7 +329,9 @@ export function textoBotonDelClubEnVenta(item: ItemConFicha, o: { pagado: boolea
  * club»): antes de agendar nada se le dice que va aparte del servicio y cuánto cuesta
  * (Nicolás terminó pagando $15.000 creyendo que eran parte de la clínica). Pura.
  */
-export function textoClubAparteDeLaVenta(item: ItemConFicha, t: Pick<TextosClase, 'nombre' | 'precio' | 'gratis'>): string {
+export function textoClubAparteDeLaVenta(item: ItemConFicha, t: Pick<TextosClase, 'nombre' | 'precio' | 'gratis'> & { disponible?: boolean }): string {
+    // (2026-11-25) `disponible: false` = hoy no hay clase de prueba (`estadoDeOfertas`): no se nombra.
+    if (t.disponible === false) return `Claro 🙌 Lo del club va aparte ${deLaDelServicio(item)}: la escuela te cuenta por aquí cómo entrar.`;
     const valor = t.gratis || !t.precio ? 'que es gratis' : `que cuesta *${t.precio}*`;
     return `Claro 🙌 Lo del club va aparte ${deLaDelServicio(item)}: para empezar se agenda una *${t.nombre}*, ${valor}.`;
 }
@@ -707,6 +719,26 @@ export function intencionEnVenta(texto: string | null | undefined): IntencionVen
     return 'detalle';
 }
 
+/**
+ * (Monster 2026-11-20, un proveedor) Un mensaje que COBRA a la escuela: «me colaboras con un pago pendiente que tenemos
+ * de $245.000», «puedes pagar en este enlace», factura, cuenta de cobro. No es un cliente que quiere pagar: no inicia
+ * venta ni recibe datos de pago; pasa a la escuela. Con el nombre o el tema del servicio («pago de la clínica») es de un
+ * cliente y NO entra aquí. Pura.
+ */
+export function reclamaPagoALaEscuela(texto: string | null | undefined, item?: Pick<ItemDeServicio, 'name'> | null): boolean {
+    const t = normalizarFrase(texto);
+    if (!t) return false;
+    const url = /:\/\/|www\.|\b[a-z0-9-]+\.(?:com|co|net|org|io|app|link|me|ly|info|biz|site|online|page|pay|cc|ws)\b/.test(String(texto ?? '').toLowerCase());
+    const fuerte = /\b(factura|facturas|cuenta de cobro|cuentas de cobro|orden de compra|remision|pago pendiente|saldo pendiente|deuda pendiente)\b/.test(t);
+    const reclama = fuerte
+        || /\b(me|nos) (deben|adeudan)\b|\b(pendiente|pendientes) (de )?(pago|pagarme|pagarnos)\b|\b(que|para que) (la escuela|el club|ustedes) (me |nos )?(pague|paguen|cancele|cancelen|consigne|consignen|gire|giren)\b|\b(pagarme|pagarnos|cancelarme|cancelarnos|girarme|girarnos)\b|\bpagar(me|nos)? en (este|el siguiente|ese) (enlace|link)\b|\b(me|nos) (colabora|colaboras|colaboran|ayuda|ayudas|ayudan|puede|puedes|pueden) (con|a) (el|un|su|ese|este) pago\b/.test(t);
+    if (!reclama) return false;
+    if (url || fuerte) return true;
+    if (/\b(clinica|torneo|vacacional|campamento|inscripcion|inscribir|inscribirme|cupo|mensualidad|abono|apartar|separar|mi hij[oa])\b/.test(t)) return false;
+    const nombre = normalizarFrase(item?.name);
+    return !(nombre && nombre.length > 4 && t.includes(nombre));
+}
+
 /** ¿Pide los datos para pagar? (la ficha del anuncio manda el pago aparte solo si los pidió). Pura. */
 export function pideDatosDePago(texto: string | null | undefined): boolean {
     return intencionEnVenta(texto) === 'pago';
@@ -722,7 +754,10 @@ const PIDE_LLAVE = /\b(llave|llaves|bre b|breb)\b/;
 /** (auditoría Monster 14–16 nov 2026) El bloque de pago completo sale UNA vez; después, la línea con lo que pidió. */
 export const MIN_BLOQUE_DE_PAGO_ENVIADO = 48 * 60;
 /** «¿Puedo pagar hasta mañana?», «Puedo pagar mañana?», «¿hay plazo?»: pregunta por el plazo, no pide el bloque. */
-const PIDE_PLAZO = /\b(hasta (manana|hoy|cuando|que (dia|fecha|hora)|el (lunes|martes|miercoles|jueves|viernes|sabado|domingo|\d{1,2}))|plazo|fecha limite|ultimo dia|a mas tardar|(puedo|podemos|podria|podriamos|puede|pueden) (pagar|abonar|consignar|transferir) (manana|despues|luego|mas tarde|otro dia|la proxima semana)|pagar (manana|despues|luego|mas tarde))\b/;
+const PIDE_PLAZO = /\b(hasta (manana|hoy|cuando|que (dia|fecha|hora)|el (lunes|martes|miercoles|jueves|viernes|sabado|domingo|\d{1,2}))|plazo|fecha limite|ultimo dia|a mas tardar|(puedo|podemos|podria|podriamos|puede|pueden) (pagar|abonar|consignar|transferir) (manana|despues|luego|mas tarde|otro dia|la proxima semana)|pagar (manana|despues|luego|mas tarde)|(manana|pasado manana|hoy|esta semana|la proxima semana|el (lunes|martes|miercoles|jueves|viernes|sabado|domingo))\b[a-z0-9 ]{0,30}\b(puedo|podemos|podria|podriamos|puede|pueden) (pagar|abonar|consignar|transferir)|(puedo|podemos|podria|podriamos|puede|pueden) (pagar|abonar|consignar|transferir) (el (lunes|martes|miercoles|jueves|viernes|sabado|domingo)|hoy|pasado manana|esta semana))\b/;
+/** «Ya me sale en la aplicación que estoy al día»: avisa que está al día; solo merece un acuse corto. */
+const DICE_ESTAR_AL_DIA = /\b(estoy|estamos|quede|quedo|aparece|sale|figura)\b[a-z0-9 ]{0,40}\bal dia\b/;
+const TEXTO_ACUSE_AL_DIA = '¡Qué bueno! 🙌 Gracias por avisarme. Si necesitas algo más, me escribes por aquí.';
 /** «¿Me pasas el número de Nequi?», «¿a dónde consigno?», «los datos»: pide el dato de la cuenta. */
 const PIDE_DATO_DE_CUENTA = /\b(nequi|daviplata|bancolombia|numero|cuenta|cuentas|titular|a nombre|nombre de quien|donde (pago|consigno|transfiero|se paga|puedo pagar)|a donde|datos)\b/;
 /** «¿Y para NO afiliados?», «el vacacional para no afiliados»: pide la tarifa de quien no es del club. */
@@ -735,6 +770,53 @@ const NO_AFILIADO = /\b(no afiliad[oa]s?|no son afiliad[oa]s?|sin ser afiliad[oa
 export function pideTarifaDeNoAfiliado(texto: string | null | undefined): boolean {
     return NO_AFILIADO.test(normalizarFrase(texto));
 }
+
+// ─── Auditoría del vacacional (Monster 2026-11-22, antes de prender anuncios) ───────────────
+
+const NUMERO_DE_CUPOS = '(?:dos|tres|cuatro|cinco|2|3|4|5)';
+const QUIENES = '(?:ninos|ninas|hijos|hijas|hermanos|hermanas|hermanitos|hermanitas|cupos|personas|inscripciones|jovenes|chicos|chicas|sobrinos|sobrinas|primos|primas)';
+const VARIOS_CUPOS = new RegExp(
+    `\\b${NUMERO_DE_CUPOS} ${QUIENES}\\b|\\bson ${NUMERO_DE_CUPOS}\\b(?! (?:semanas?|dias?|horas?|meses|mil))|\\b(?:para|a|de) (?:los|las|mis) ${NUMERO_DE_CUPOS}\\b(?! (?:semanas?|dias?))`
+    + `|\\bmis (?:hijos|hijas|ninos|ninas|sobrinos|sobrinas)\\b|\\bpara una y\\b|\\bpara uno y\\b|\\bl[oa]s hermanit?[oa]s\\b`);
+
+/**
+ * ¿Habla de inscribir a MÁS de una persona? («para dos hermanos cuánto es», «son dos niñas, 3 semanas cada una»,
+ * «2 cupos», «mis hijos»). El cobro es por persona y lo arma la escuela: el bot cotizaba el valor de UNO
+ * («Listo 🙌 3 semanas: $170.000») y el pago de los dos no cuadraba con nada. Pura.
+ */
+export function pideVariosCupos(texto: string | null | undefined): boolean {
+    return VARIOS_CUPOS.test(normalizarFrase(texto));
+}
+export const TEXTO_VARIOS_CUPOS = 'Con gusto 🙌 El cupo es por persona. Escríbeme el nombre completo y la fecha de nacimiento de cada uno, y qué va a tomar cada quien; '
+    + 'la escuela te confirma por aquí el valor total y te pasa los datos de pago.';
+
+const PIDE_ABONAR = /\b(abonar|abono|abonando|abonamos|la mitad|mitad y mitad|en cuotas|a cuotas|por cuotas|por partes|en dos pagos|en 2 pagos|pagar una parte|una parte ahora|(guardan|guardar|guarden|apartan|apartar|aparten|reservan|reservar|reserven) (el|un|mi) cupo sin pagar|el resto (despues|luego|mas adelante))\b/;
+
+/**
+ * ¿Pide ABONAR o pagar por partes? En un servicio que no admite abonos el bot respondía con los datos de pago
+ * («Ya te envié los datos de pago arriba») y el abono llegaba sin cuadrar con ningún valor. Pura.
+ */
+export function pideAbonar(texto: string | null | undefined): boolean {
+    return PIDE_ABONAR.test(normalizarFrase(texto));
+}
+export function textoSinAbonos(item: ItemConFicha): string {
+    return `El cupo ${deLaDelServicio(item)} se separa con el pago total de lo que vayas a tomar: no manejamos abonos ni se guarda el cupo sin el pago. `
+        + 'Cuando quieras, te paso los datos de pago 🙌';
+}
+
+const DICE_SER_AFILIADO = /\b((soy|somos|es|son|esta|estan|estoy|estamos) (ya )?(afiliad[oa]s?|del club|parte del club|de la escuela|alumn[oa]s?|deportistas? del club)|(ya )?(entren[ao]|entrenan|entrenamos|juega|juego|juegan) (en|con) (el club|ustedes|la escuela|monster\w*)|(mi|mis) (hij[oa]s?|nin[oa]s?) (ya )?(es|son|esta|estan|entrena|entrenan|juega|juegan)\b[a-z ]{0,20}\b(afiliad[oa]s?|club|ustedes|escuela))\b/;
+
+/**
+ * «Soy afiliado», «mi hija entrena en el club»: la respuesta a «cuéntame cuál es tu caso». El precio NO cambia por
+ * decirlo (eso lo decide el número y lo valida la escuela), pero tampoco se manda a la escuela una pregunta que el
+ * bot mismo hizo. Solo cuando NO es la negación («no soy afiliado»). Pura.
+ */
+export function diceSerAfiliado(texto: string | null | undefined): boolean {
+    const t = normalizarFrase(texto);
+    return DICE_SER_AFILIADO.test(t) && !NO_AFILIADO.test(t) && !/\bno (es|son|esta|estan|entrena|entrenan|juega|juegan)\b/.test(t);
+}
+export const TEXTO_DICE_SER_AFILIADO = 'Perfecto 🙌 Lo anoto. La escuela confirma que ya entrenas en el club cuando valide tu comprobante y, si es así, aplica el valor de afiliados. '
+    + '¿Te paso los datos de pago?';
 
 /** «¿los entrenos serían normales?»: pregunta por los entrenamientos de siempre del club, que el servicio no trae. */
 const ENTRENOS = '(?:entreno|entrenos|entrenamiento|entrenamientos)';
@@ -960,6 +1042,170 @@ export function ventaCedeAlEmbudo(recientes: FilaReciente[], item: ItemConFicha,
 }
 
 /**
+ * (2026-11-26, auditoría Monster …5131 / …8713) LA INTENCIÓN ACTUAL MANDA sobre un estado viejo: con una venta
+ * abierta (el Vacacional, 7 días), quien escribe ahora «¡Hola! Quiero inscribirme a la convocatoria de suba»
+ * recibía «Para separar tu cupo en el Vacacional… $100.000». Si el mensaje del turno pide una convocatoria
+ * (`pideConvocatoria`: `preguntaPorConvocatoria` del bot, inyectada para no atar este módulo a la cortesía), la
+ * escuela tiene convocatorias guiadas vigentes y el mensaje NO nombra el servicio de la venta, la venta cede
+ * (como cede al embudo y a `pideElClub`) y el turno sigue al camino de la convocatoria. `item` null: la venta
+ * que se iba a iniciar o continuar sin servicio fijo aún. Pura.
+ */
+export function ventaCedeALaConvocatoria(
+    textos: (string | null | undefined)[],
+    item: ItemConFicha | null,
+    o: { pideConvocatoria: (t: string) => boolean; hayConvocatoriasGuiadas: boolean },
+): boolean {
+    if (!o.hayConvocatoriasGuiadas) return false;
+    const t = textos.filter((x): x is string => !!x && !!x.trim());
+    if (!t.some((x) => o.pideConvocatoria(x))) return false;
+    return !item || !t.some((x) => nombraElServicio(x, item));
+}
+
+// ─── Otro servicio en plena venta (Monster 2026-12-01) ──────────────────────
+
+/**
+ * Familias de palabras de servicio. Un mensaje que nombra una de ellas habla de ESE tipo de servicio; la venta en
+ * curso solo lo retiene si su ítem es de la misma familia (o si el mensaje nombra el ítem).
+ */
+const FAMILIAS_DE_SERVICIO: { clave: string; re: RegExp; kinds: string[]; raices: string[] }[] = [
+    { clave: 'torneo', re: /\b(torneos?|campeonatos?|copas?|festival(es)?)\b/, kinds: ['torneo'], raices: ['torneo', 'campeonato', 'copa', 'festival'] },
+    { clave: 'vacacional', re: /\b(vacacional(es)?|vacaciones|campamentos?)\b/, kinds: ['vacacional'], raices: ['vacacional', 'vacaciones', 'campamento'] },
+    { clave: 'clinica', re: /\bclinicas?\b/, kinds: ['clase_extra'], raices: ['clinica'] },
+];
+/** Una consulta (no un dato de pasada como «jugué torneos intercolegiados»). */
+const CONSULTA_DE_SERVICIO = /\b(cuanto|cuesta|cuestan|vale|valen|valor|precio|precios|costo|consulta|pregunta|duda|informacion|info|confirmar|confirman|confirmas|cuando|donde|hora|horario|fecha|inscrib\w*)\b/;
+// (Auditoría 2026-12-01, H4) «hay / puedo / pueden» solos no son una consulta por OTRO servicio, y «partido» no es
+// un servicio del catálogo («¿hay partido el sábado? mi hijo puede ir» no cambia la venta al torneo).
+
+export type ServicioAjeno =
+    | { tipo: 'item'; item: ItemConFicha }
+    | { tipo: 'sin_item'; familia: string };
+
+/**
+ * «¿Me podrían confirmar el precio del campeonato?» con la venta del Vacacional abierta (Monster 2026-12-01: el bot le
+ * contestó con los valores del Vacacional). ¿El mensaje (o la ráfaga) CONSULTA por otro tipo de servicio que el de la
+ * venta, sin nombrar el ítem de la venta? Entonces la venta no lo retiene:
+ *  · si hay en el catálogo vigente un ítem de ese tipo (o que se nombra), `item` → la venta pasa a ese ítem;
+ *  · si no, `sin_item` → «eso te lo confirma la escuela» y a la escuela (nunca la respuesta de otro servicio).
+ * null = el mensaje es de la venta (o no consulta por otro servicio). Pura.
+ */
+export function servicioAjenoALaVenta(
+    textos: (string | null | undefined)[], item: ItemConFicha, items: ItemConFicha[],
+): ServicioAjeno | null {
+    const t = textos.filter((x): x is string => !!x && !!x.trim());
+    if (!t.length || t.some((x) => nombraElServicio(x, item))) return null;
+    const n = normalizarFrase(t.join(' \n '));
+    // La consulta tiene que ser SOBRE ese servicio («confirmar el precio del campeonato»): «ese día tenemos torneo,
+    // ¿hay otra fecha?» habla de la fecha de la venta, no pregunta por el torneo.
+    const familias = FAMILIAS_DE_SERVICIO.filter((f) => f.re.test(n)
+        && new RegExp(`${CONSULTA_DE_SERVICIO.source}[^.?!\n]{0,40}${f.re.source}`).test(n));
+    if (!familias.length) return null;
+    if (/\b(otra|otras) (fecha|fechas|semana|semanas)\b|\botro dia\b|\bcambiar (la |de )?(fecha|semana|dia)\b/.test(n)) return null;
+    const nombreDelItem = new Set(normalizarFrase(item.name).split(' '));
+    const deLaVenta = (f: typeof familias[number]) => f.kinds.includes(String(item.kind))
+        || f.raices.some((r) => nombreDelItem.has(r) || nombreDelItem.has(`${r}s`));
+    // Nombra también la familia del servicio de la venta («el vacacional y el torneo»): se queda en la venta.
+    if (familias.some(deLaVenta)) return null;
+    const familia = familias[0];
+    const palabras = new Set(n.split(' '));
+    const otros = items.filter((it) => it.id !== item.id);
+    const candidatos = otros.filter((it) => {
+        const nombre = new Set(normalizarFrase(it.name).split(' '));
+        return familia.kinds.includes(String(it.kind)) || familia.raices.some((r) => nombre.has(r) || nombre.has(`${r}s`));
+    });
+    if (candidatos.length === 1) return { tipo: 'item', item: candidatos[0] };
+    if (candidatos.length > 1) {
+        const puntaje = candidatos.map((it) => ({ it, hits: tokensDistintivos(it.name).filter((k) => palabras.has(k)).length }));
+        const max = Math.max(...puntaje.map((p) => p.hits));
+        const mejores = puntaje.filter((p) => p.hits === max);
+        if (max > 0 && mejores.length === 1) return { tipo: 'item', item: mejores[0].it };
+    }
+    return { tipo: 'sin_item', familia: familia.clave };
+}
+
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+
+/**
+ * (Monster 2026-12-01, retoma de las 10:42) «…Me puedes enviar nuevamente la información para empezar a mediados de
+ * enero» con la venta del Vacacional abierta (termina el 11-dic): el bot le mandó el Vacacional. Si el mensaje habla
+ * SOLO de meses en los que el servicio no existe (y no lo nombra), no es de esta venta: la venta no lo retiene y el
+ * turno sigue (convocatorias, embudo, la escuela). Sin fechas del ítem o sin meses en el mensaje: false. Pura.
+ */
+export function ventaFueraDeSusFechas(
+    textos: (string | null | undefined)[], item: Pick<ItemConFicha, 'name' | 'starts_at' | 'ends_at'> & Partial<ItemConFicha>,
+    hoy: string,
+): boolean {
+    const t = textos.filter((x): x is string => !!x && !!x.trim());
+    if (!t.length || !item.ends_at || t.some((x) => nombraElServicio(x, item as ItemConFicha))) return false;
+    const n = normalizarFrase(t.join(' \n '));
+    // Un pago o una confirmación de pago es de la venta, nombre el mes que nombre («ya pagué el 30 de noviembre,
+    // confirmar»; auditoría 2026-12-01, H3).
+    if (/\b(ya )?(pague|pagamos|pagado|consigne|consignamos|transferi|transferimos|abone)\b|\b(comprobante|soporte|consignacion|transferencia|pago)\b|\bconfirm\w*\b/.test(n)) return false;
+    const nombrados = MESES.map((m, i) => (new RegExp(`\\b${m}\\b`).test(n) ? i + 1 : 0)).filter(Boolean);
+    if (!nombrados.length) return false;
+    const [anioHoy, mesHoy] = hoy.split('-').map(Number);
+    const clave = (iso: string) => { const [a, m] = iso.slice(0, 7).split('-').map(Number); return a * 12 + m; };
+    const hasta = clave(item.ends_at);
+    // Cada mes nombrado, en su ocurrencia más cercana a hoy («enero» en diciembre = enero del año que viene;
+    // «noviembre» en diciembre = el que acaba de pasar). Solo meses FUTUROS y posteriores al fin del servicio
+    // («para empezar a mediados de enero»): un mes pasado o el actual habla de lo que ya pasó o de la venta misma.
+    const ahora = anioHoy * 12 + mesHoy;
+    return nombrados.every((m) => {
+        const k = [anioHoy - 1, anioHoy, anioHoy + 1].map((a) => a * 12 + m)
+            .reduce((mejor, x) => (Math.abs(x - ahora) < Math.abs(mejor - ahora) ? x : mejor));
+        return k > ahora && k > hasta;
+    });
+}
+
+/** Lo que se dice cuando preguntan por un servicio que no está en el catálogo (sin otro servicio a cambio). */
+export const TEXTO_SERVICIO_AJENO = 'Eso te lo confirma la escuela por aquí 🙌 Ya le pasé tu pregunta.';
+/** Paso (payload.step) de esa respuesta. */
+export const PASO_SERVICIO_AJENO = 'servicio_sin_catalogo';
+
+// ─── Dirección del servicio (Monster 2026-12-01) ────────────────────────────
+
+const PIDE_DIRECCION = /\b(direccion|ubicacion|ubicados|ubicadas|donde (queda|quedan|es|son|seria|sera|estan|esta)|como (llego|llegar|se llega)|el (pin|mapa)|la ubicacion)\b/;
+
+/** «Me puedes enviar la dirección», «¿dónde queda?», «me confirmas la ubicación». Pura. */
+export function pideDireccion(texto: string | null | undefined): boolean {
+    return PIDE_DIRECCION.test(normalizarFrase(texto));
+}
+
+/** El lugar que escribió la escuela en la ficha del servicio («📍 Parque Pinar de Suba 2»). Pura. */
+export function lugarDelServicio(item: Pick<ItemConFicha, 'description'>): string | null {
+    const linea = String(item.description ?? '').split('\n').map((l) => l.trim()).find((l) => l.startsWith('📍'));
+    const lugar = linea?.replace(/^📍\s*/, '').replace(/[*_]/g, '').trim();
+    return lugar || null;
+}
+
+/** La sede que nombra el servicio («Vacacional de voleibol — Sede Suba» → «Sede Suba»). Pura. */
+export function sedeDelServicio(item: Pick<ItemConFicha, 'name' | 'description'>): string | null {
+    for (const texto of [item.name, item.description]) {
+        const m = String(texto ?? '').match(/\bsede\s+([A-Za-zÁÉÍÓÚÑáéíóúñ]+(?:\s+[A-Za-zÁÉÍÓÚÑáéíóúñ]+)?)/i);
+        if (m) return `Sede ${m[1].replace(/[*_]/g, '').split(/\s+/)[0]}`;
+    }
+    return null;
+}
+
+/**
+ * «📍 El Vacacional es en el *Parque Pinar de Suba 2*, Cl. 152 #No. 94A 67 (Sede Suba).» Con el lugar de la ficha y la
+ * dirección de la sede (`school_branches.address`). null si no hay ni lugar ni dirección (no se inventa). Pura.
+ */
+export function textoDireccionDelServicio(
+    item: Pick<ItemConFicha, 'name' | 'description'>, sede: { nombre: string; direccion: string | null } | null,
+): string | null {
+    const lugar = lugarDelServicio(item);
+    const dir = sede?.direccion?.trim() || null;
+    if (!lugar && !dir) return null;
+    const que = `${articuloDelServicio(item as ItemConFicha) === 'la' ? 'La' : 'El'} ${item.name.split(/\s+[—–-]\s+/)[0]}`;
+    const donde = [lugar ? `*${lugar}*` : null, dir].filter(Boolean).join(', ');
+    return `📍 ${que} es en ${donde}${sede?.nombre ? ` (${sede.nombre})` : ''}.`;
+}
+
+/** La segunda vez que pide la dirección (ya se le dio): no se repite; la escuela le manda la ubicación exacta. */
+export const TEXTO_DIRECCION_A_LA_ESCUELA = 'Le pido a la escuela que te comparta la ubicación exacta por aquí 🙌';
+
+/**
  * ¿Ya salió algún mensaje de esta venta (ficha, campaña, texto de la escuela o un
  * saliente marcado)? Si no, el primer contacto lo atiende la ficha del destino
  * por anuncio. Pura.
@@ -1029,6 +1275,11 @@ export interface CtxVentaServicio {
     guardarLead: (servicio: { id: string; nombre: string; tipo: string }) => Promise<string | null>;
     /** B4: el motivo del próximo comprobante, vigente hasta el fin del servicio. */
     registrarEsperado: (e: { motivo: Motivo; leadId: string | null; venceEn: string | null }) => Promise<boolean>;
+    /**
+     * (2026-11-19) El cobro que esta persona YA tiene de este servicio (`payments.amount` / `amount_paid`, p. ej. con
+     * `cobroPrevioDelServicio`). Con abono, su saldo y su mínimo salen de ahí, no del precio de hoy. null = no tiene.
+     */
+    cobroPrevio?: (item: ItemConFicha) => Promise<CobroPrevioParaIa | null>;
     /** IA anclada al ítem (frente B). */
     responderPregunta: (p: PreguntaDeServicio) => Promise<RespuestaDeServicio>;
     /** UN mensaje; `contexto` va al payload del saliente. Con `botones`, botones de respuesta (si no salen, el texto solo). */
@@ -1057,6 +1308,8 @@ export interface CtxVentaServicio {
      * `fechas_dichas`) y en el aviso a la escuela. Nunca lanza.
      */
     anotarOpcion?: (opcion: OpcionElegida & { precio: number | null }, item: ItemConFicha) => Promise<boolean | void>;
+    /** (2026-12-01) La dirección de una sede de la escuela por su nombre («Sede Suba»), o null. Solo se lee si piden la dirección. */
+    direccionDeSede?: (sede: string) => Promise<string | null>;
     ahora?: () => Date;
 }
 
@@ -1180,6 +1433,42 @@ async function afiliadoSiHaceFalta(ctx: CtxVentaServicio, item: ItemConFicha, te
     return seguro(() => ctx.afiliado(), false);
 }
 
+/** El cobro con abono que la persona ya tiene del servicio (null si no tiene o no se pudo leer). Nunca lanza. */
+async function cobroPrevioDe(ctx: CtxVentaServicio, item: ItemConFicha): Promise<CobroPrevioParaIa | null> {
+    if (!ctx.cobroPrevio) return null;
+    return cobroConAbono(await seguro(() => ctx.cobroPrevio!(item), null));
+}
+
+/**
+ * El hook `ctx.cobroPrevio` del bot: el cobro con abono que el PROSPECTO ya tiene de este servicio (el dueño es su
+ * lead, el que el bot ya resuelve con `leadDeVenta`). Una lectura del lead y una del cobro por ítem, memorizadas en
+ * el turno. Familias del club y simulación: null (siguen con el precio vigente). Nunca lanza. Inyectable para probar.
+ */
+export function crearCobroPrevioDelTurno(d: {
+    omitir: boolean;
+    leadId: () => Promise<string | null | undefined>;
+    cobro: (dueno: { leadId: string }, item: ItemConFicha) => Promise<{ amount: number; amountPaid: number } | null>;
+}): (item: ItemConFicha) => Promise<CobroPrevioParaIa | null> {
+    const memo = new Map<string, Promise<CobroPrevioParaIa | null>>();
+    return (item) => {
+        if (d.omitir) return Promise.resolve(null);
+        let p = memo.get(item.id);
+        if (!p) {
+            p = (async () => {
+                try {
+                    const leadId = await d.leadId();
+                    if (!leadId) return null;
+                    return cobroConAbono(await d.cobro({ leadId }, item));
+                } catch {
+                    return null;
+                }
+            })();
+            memo.set(item.id, p);
+        }
+        return p;
+    };
+}
+
 /**
  * El mensaje de pago aparte: precio de hoy, cuentas, lead con el servicio y el
  * esperado B4 (para que el comprobante cree el cobro del servicio). Lo usan la
@@ -1192,7 +1481,8 @@ export async function enviarPagoDeServicio(
     const marca = { [MARCA_VENTA]: item.id, ...(o.extra ?? {}) };
     const hoy = hoyBogota((ctx.ahora ?? (() => new Date()))().getTime());
     const afiliado = await afiliadoSiHaceFalta(ctx, item, o.pregunta);
-    const precio = precioDelServicio(item, { afiliado, hoy });
+    const precioCompleto = precioDelServicio(item, { afiliado, hoy });
+    const precio = pideTarifaDeNoAfiliado(o.pregunta) ? sinNotaDeAfiliado(precioCompleto) : precioCompleto;
     if (precio.hoy === null && !precio.opciones.length) {
         await ctx.enviar(textoSinPrecioDeServicio(item), { ...marca, step: PASO_VENTA.SIN_PRECIO, pendiente_escuela: 'valor del servicio' });
         await seguro(() => ctx.avisarEscuela(`Pregunta por «${item.name}», que no tiene precio cargado: escríbele con el valor.`), undefined);
@@ -1214,15 +1504,16 @@ export async function enviarPagoDeServicio(
     const ahoraMs = (ctx.ahora ?? (() => new Date()))().getTime();
     const registro = await registroDelTurno(ctx, null, ahoraMs);
     const faltanDatos = registro ? faltantesDe(registro, hoy) : null;
+    const cobroPrevio = await cobroPrevioDe(ctx, item);
     await ctx.enviar(textoDePagoDeServicio(item, precio, cuentas,
-        registro && faltanDatos ? { cierre: cierreDePagoSegunRegistro(faltanDatos, registro) } : {}) + nota, {
+        { ...(registro && faltanDatos ? { cierre: cierreDePagoSegunRegistro(faltanDatos, registro) } : {}), cobroPrevio }) + nota, {
         ...marca,
         step: PASO_VENTA.PAGO,
         ...(faltanDatos?.length ? { faltan_datos: faltanDatos } : {}),
         repetible: true,
         datos_de_pago: cuentas.length > 0,
         precio_hoy: precio.hoy,
-        ...(precio.abono !== null ? { abono: precio.abono } : {}),
+        ...(cobroPrevio ? { saldo_cobro_previo: cobroPrevio.amount - cobroPrevio.amountPaid } : precio.abono !== null ? { abono: precio.abono } : {}),
         ...(precio.deAfiliado ? { afiliado: true } : {}),
         motivo_esperado: { motivo, monto: null, registrado },
         ...(cuentas.length ? {} : { sin_cuentas: true }),
@@ -1322,7 +1613,9 @@ async function respuestaCortaDePago(
 
     if (pideValor) {
         const afiliado = await afiliadoSiHaceFalta(ctx, item, texto);
-        const lineas = lineasDeValorDeVenta(precioDelServicio(item, { afiliado, hoy }));
+        // «Y para NO afiliados»: solo la tabla de lista, sin la nota de afiliados (pidió justo esa).
+        const precioHoy = precioDelServicio(item, { afiliado, hoy });
+        const lineas = lineasDeValorDeVenta(pideTarifaDeNoAfiliado(texto) ? sinNotaDeAfiliado(precioHoy) : precioHoy);
         if (!lineas.length) return null;
         const cierre = cuentas.length ? 'Los datos de pago son los mismos que te envié arriba 🙌' : SIN_CUENTAS_DE_PAGO;
         return responder(pideTarifaDeNoAfiliado(texto) ? 'valor_no_afiliado' : 'valor', `${lineas.join('\n')}\n\n${cierre}`, { afiliado });
@@ -1410,6 +1703,11 @@ export async function atenderVentaDeServicio(
     if (intencion === 'club') return null;
     const ahora = (ctx.ahora ?? (() => new Date()))().getTime();
     const marca = { [MARCA_VENTA]: item.id, intencion_venta: intencion };
+    // Un proveedor que le cobra a la escuela no es un cliente: ni datos de pago ni nombre de asistente; pasa a la escuela.
+    if (reclamaPagoALaEscuela(texto, item)) {
+        await seguro(() => ctx.avisarEscuela(`Mensaje que parece COBRARLE a la escuela (no es una compra de «${item.name}»): «${texto.slice(0, 300)}».`), undefined);
+        return 'venta_a_la_escuela';
+    }
     // Un comprobante en la ráfaga (o en la cola): lo contesta la cola, una sola vez.
     const colaContesta = async () => (ctx.comprobanteEnCurso ? seguro(() => ctx.comprobanteEnCurso!(), false) : false);
     // «Comparto soporte de pago… / Gabriela Covaleda García / 13 años»: dice que pagó Y da los datos de quien asiste.
@@ -1422,6 +1720,101 @@ export async function atenderVentaDeServicio(
     const ruta: IntencionVenta = conDatosDeAsistente && !colaEnYaPago ? 'detalle' : intencion;
     // «3 semanas», «Pago 2 semanas», «Del 23 al 27 nov / Del 30 al 04 dic»: eligió una opción del servicio.
     const eleccion = intencion === 'detalle' || intencion === 'pago' || intencion === 'ya_pago' ? opcionElegidaEnVenta(texto, item) : null;
+
+    // (Auditoría F10-03) Eligió una opción que ya no cabe («3 semanas» el 2-dic con el servicio terminando el 10):
+    // NO se confirma con precio; se dice cuáles quedan. Con comprobante ya enviado se deja a la escuela y a la cola.
+    if (eleccion && (intencion === 'detalle' || intencion === 'pago') && !pagoRecibidoEnVenta(ctx.recientes, venta, ahora)) {
+        const hoyOpcion = hoyBogota(ahora);
+        const opElegida = opcionesDelItem(item).find((o) => o.clave === eleccion.clave);
+        if (opElegida && !opcionVigente(item, opElegida, hoyOpcion)) {
+            const afiliadoOpcion = await afiliadoSiHaceFalta(ctx, item);
+            const quedan = precioDelServicio(item, { afiliado: afiliadoOpcion, hoy: hoyOpcion }).opciones;
+            const lista = quedan.map((p) => `• ${p.etiqueta}: ${cop(p.precio)}`).join('\n');
+            await ctx.enviar(
+                quedan.length
+                    ? `Esa opción (*${eleccion.etiqueta}*) ya no alcanza a cumplirse antes de que termine ${item.name}. Hoy puedes elegir:\n${lista}\n¿Cuál prefieres?`
+                    : `Esa opción (*${eleccion.etiqueta}*) ya no está disponible. Le paso tu mensaje a la escuela para que te confirme qué queda. 🙌`,
+                { ...marca, intencion_venta: 'opcion_vencida', step: PASO_VENTA.RESPUESTA, fija_de_venta: 'opcion_vencida', repetible: true });
+            if (!quedan.length) {
+                await seguro(() => ctx.avisarEscuela(`En «${item.name}» pidió «${eleccion.etiqueta}», que ya no cabe antes del cierre: confírmale qué queda.`), undefined);
+                return 'venta_a_la_escuela';
+            }
+            return 'venta_respuesta';
+        }
+    }
+
+    // (2026-11-22) Tres respuestas fijas ANTES de cotizar o de pasar a la IA, solo sin comprobante en curso.
+    if ((intencion === 'detalle' || intencion === 'pago') && !(await colaContesta())) {
+        const dichoHace = (clave: string, minutos: number) => ctx.recientes.some((f) => f.direction === 'outbound'
+            && f.payload?.fija_de_venta === clave && momento(f) >= ahora - minutos * 60_000);
+        // «Para dos hermanos», «son dos niñas, 3 semanas cada una»: el cobro por persona lo arma la escuela.
+        // Salvo que el bot acabe de preguntar «¿dos cupos o uno solo?»: esa respuesta la lee la rama de `detalle` (elegirEntreNombres).
+        const ultimoSalienteDeVenta = [...ctx.recientes]
+            .filter((f) => f.direction === 'outbound' && momento(f) >= ahora - 24 * 3600_000).sort((a, b) => momento(b) - momento(a))[0];
+        const respondeAPreguntaDeNombres = Array.isArray(ultimoSalienteDeVenta?.payload?.asistentes_dichos)
+            && ultimoSalienteDeVenta!.payload.asistentes_dichos.length >= 2;
+        if (!respondeAPreguntaDeNombres && pideVariosCupos(texto) && !dichoHace('varios_cupos', 30)) {
+            await ctx.enviar(TEXTO_VARIOS_CUPOS, {
+                ...marca, step: PASO_VENTA.A_LA_ESCUELA, fija_de_venta: 'varios_cupos', repetible: true,
+                pendiente_escuela: `varios cupos: ${texto}`.slice(0, 300), ...payloadDeOpcion(eleccion),
+            });
+            await seguro(() => ctx.avisarEscuela(
+                `En «${item.name}» quiere inscribir a más de una persona: «${texto.slice(0, 300)}». El cobro es por persona: confírmale el valor total y los datos de pago.`), undefined);
+            return 'venta_a_la_escuela';
+        }
+        // «¿Puedo abonar la mitad?» en un servicio sin abonos: se dice que no, no se mandan los datos de pago.
+        if (item.allow_installments !== true && pideAbonar(texto) && !pagoRecibidoEnVenta(ctx.recientes, venta, ahora)) {
+            if (dichoHace('sin_abonos', 5)) return 'venta_silencio';
+            await ctx.enviar(textoSinAbonos(item), { ...marca, step: PASO_VENTA.RESPUESTA, fija_de_venta: 'sin_abonos', repetible: true },
+                botonesDeVenta(item, ['separar', 'humano']));
+            return 'venta_respuesta';
+        }
+        // «Soy afiliado», «mi hija entrena en el club»: lo que el propio bot preguntó («cuéntame cuál es tu caso»).
+        // Solo si es una afirmación: «soy afiliado, ¿cuánto cuesta?» es una pregunta de precio y la contesta la cotización.
+        if (!eleccion && !/[?¿]/.test(texto) && diceSerAfiliado(texto) && tienePrecioDeAfiliado(item)) {
+            if (dichoHace('dice_ser_afiliado', 5)) return 'venta_silencio';
+            await ctx.enviar(TEXTO_DICE_SER_AFILIADO, { ...marca, step: PASO_VENTA.RESPUESTA, fija_de_venta: 'dice_ser_afiliado', repetible: true },
+                botonesDeVenta(item, ['separar', 'humano']));
+            return 'venta_respuesta';
+        }
+    }
+
+    // «Ya me sale en la aplicación que estoy al día»: un acuse corto (antes caía en «detalle» y no recibía nada).
+    if (intencion === 'detalle' && !/[?¿]/.test(texto) && DICE_ESTAR_AL_DIA.test(normalizarFrase(texto))) {
+        if (await colaContesta()) return 'venta_silencio';
+        if (ctx.recientes.some((f) => f.direction === 'outbound' && f.payload?.corta_de_pago === 'al_dia'
+            && momento(f) >= ahora - 2 * 60_000)) return 'venta_silencio';
+        await ctx.enviar(TEXTO_ACUSE_AL_DIA, { ...marca, step: PASO_VENTA.RESPUESTA, repetible: true, corta_de_pago: 'al_dia' });
+        return 'venta_respuesta';
+    }
+
+    // (2026-12-01) «Me puedes enviar la dirección» ×2: la primera vez, el lugar de la ficha CON la dirección de la sede;
+    // si la vuelve a pedir, no se repite lo mismo: la escuela le comparte la ubicación exacta (y se le avisa).
+    if (!eleccion && intencion !== 'ya_pago' && pideDireccion(texto)) {
+        const dichaHace = (clave: string, horas: number) => ctx.recientes.some((f) => f.direction === 'outbound'
+            && f.payload?.fija_de_venta === clave && momento(f) >= ahora - horas * 3600_000);
+        if (dichaHace('direccion', 24)) {
+            const detalle = `Pide otra vez la ubicación de «${item.name}» (ya se le dio la dirección): «${texto.slice(0, 300)}». Compártele el pin.`;
+            if (dichaHace('direccion_a_la_escuela', 24)) {
+                await seguro(() => ctx.avisarEscuela(detalle), undefined);
+                return 'venta_a_la_escuela';
+            }
+            await ctx.enviar(TEXTO_DIRECCION_A_LA_ESCUELA, {
+                ...marca, step: PASO_VENTA.A_LA_ESCUELA, fija_de_venta: 'direccion_a_la_escuela', repetible: true,
+                pendiente_escuela: texto.slice(0, 300),
+            });
+            await seguro(() => ctx.avisarEscuela(detalle), undefined);
+            return 'venta_a_la_escuela';
+        }
+        const nombreSede = sedeDelServicio(item);
+        const direccion = nombreSede && ctx.direccionDeSede ? await seguro(() => ctx.direccionDeSede!(nombreSede), null) : null;
+        const textoDir = textoDireccionDelServicio(item, nombreSede ? { nombre: nombreSede, direccion } : null);
+        if (textoDir) {
+            await ctx.enviar(textoDir, { ...marca, step: PASO_VENTA.RESPUESTA, fija_de_venta: 'direccion', repetible: true },
+                botonesDeCierre(item, ctx.recientes, ahora));
+            return 'venta_respuesta';
+        }
+    }
 
     switch (ruta) {
         case 'cierre':
@@ -1596,9 +1989,10 @@ export async function atenderVentaDeServicio(
             }
             const afiliado = await afiliadoSiHaceFalta(ctx, item, texto);
             const cuentas = await seguro(() => ctx.cuentas(motivoDeServicio(item)), [] as CuentaDePagoEmbudo[]);
+            const cobroPrevio = await cobroPrevioDe(ctx, item);
             const r = await seguro<RespuestaDeServicio>(() => ctx.responderPregunta({
                 schoolId: ctx.schoolId, conversationId: ctx.conversationId, item, pregunta: texto,
-                recientes: ctx.recientes, afiliado, cuentas, hoy, comprobanteRecibido: pagado,
+                recientes: ctx.recientes, afiliado, cuentas, hoy, comprobanteRecibido: pagado, cobroPrevio,
             }), { tipo: 'no_se', motivo: 'error' });
             let descartada = false;
             if (r.tipo === 'respuesta' && r.texto.trim()) {

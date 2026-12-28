@@ -9,7 +9,7 @@
  * manda UN resumen por escuela y tramo:
  *
  *   · 07:30 COT ('manana'): solo si hay pagos por validar.
- *   · 17:00 COT ('tarde'): recordatorio extra solo si alguno lleva más de 48 h.
+ *   · 17:00 COT ('tarde'): recordatorio extra solo si alguno lleva más de 24 h.
  *
  * Contenido: cuántos son y cuánto suman (saldo por cubrir), cuántos están en
  * verde y cuántos entran en «Aprobar todos los verdes» (misma regla que
@@ -77,6 +77,7 @@ import { avisarPagosPorValidarPorPlataforma } from '../services/plataforma-wa-av
 import { saldoPorCobrar } from '../utils/saldo-cobro';
 import { BrandedEmailTemplates } from '../utils/emailTemplates';
 import { formatoEspera } from './receipt-review-alerts.job';
+import { idsConResumenDeCuentas } from '../services/resumen-cuentas.config';
 
 export const TIPO_CORREO = 'pagos_por_validar';
 /** Origen fijo de producción. Nunca `env.FRONTEND_URL`. */
@@ -84,7 +85,11 @@ export const ORIGEN_APP = 'https://app.sportmaps.co';
 export const URL_PANEL = `${ORIGEN_APP}/payments-automation`;
 /** El mismo enlace del aviso de comprobantes (pestaña «Cobros», la que abre por defecto). */
 export const LINK_IN_APP = '/payments-automation?tab=recurrent';
-export const UMBRAL_TARDE_MS = 48 * 3600_000;
+/**
+ * Desde cuándo un pago por validar cuenta como «viejo» para el recordatorio de las 17:00. Era 48 h; Monster
+ * (auditoría 19-20 nov 2026) tenía pagos de días sin que nadie los mirara: ahora 24 h.
+ */
+export const UMBRAL_TARDE_MS = 24 * 3600_000;
 export const ROLES_DESTINO = ['owner', 'admin', 'school_admin'] as const;
 const LIMITE = 5000;
 /** Misma tolerancia que la hoja de aprobación y `greenExclusion` (0,5 %). */
@@ -115,12 +120,12 @@ export function pagosPorValidarActivo(env: NodeJS.ProcessEnv = process.env): boo
 // ─── Tipo de cobro (espejo de frontend/src/lib/tipoDeCobro.ts) ───────────────
 
 export type ClaveTipo =
-    | 'mensualidad' | 'inscripcion' | 'clase_prueba' | 'clinica' | 'clase_extra' | 'torneo'
+    | 'mensualidad' | 'inscripcion' | 'clase_prueba' | 'convocatoria' | 'clinica' | 'clase_extra' | 'torneo'
     | 'vacacional' | 'articulos' | 'seguro' | 'viaje' | 'excedente' | 'reserva' | 'otro';
 
 /** Orden del filtro de Gestión de pagos: lo de todos los meses primero, «Otro» al final. */
 export const ORDEN_TIPOS: readonly ClaveTipo[] = [
-    'mensualidad', 'inscripcion', 'clase_prueba', 'clinica', 'clase_extra', 'torneo',
+    'mensualidad', 'inscripcion', 'clase_prueba', 'convocatoria', 'clinica', 'clase_extra', 'torneo',
     'vacacional', 'articulos', 'seguro', 'viaje', 'excedente', 'reserva', 'otro',
 ];
 
@@ -129,6 +134,7 @@ export const ETIQUETA_TIPO: Record<ClaveTipo, string> = {
     mensualidad: 'Mensualidad',
     inscripcion: 'Inscripción / Matrícula',
     clase_prueba: 'Clase de prueba',
+    convocatoria: 'Convocatoria',
     clinica: 'Clínica',
     clase_extra: 'Clase extra',
     torneo: 'Torneo',
@@ -143,7 +149,7 @@ export const ETIQUETA_TIPO: Record<ClaveTipo, string> = {
 
 /** Etiqueta del desglose = la del filtro (`etiquetaDeFiltro`): la cortesía comparte clave con la clase de prueba. */
 export const etiquetaDeDesglose = (clave: ClaveTipo): string =>
-    clave === 'clase_prueba' ? 'Clase de prueba / cortesía' : ETIQUETA_TIPO[clave];
+    clave === 'clase_prueba' ? 'Clase de prueba / cortesía' : clave === 'convocatoria' ? 'Convocatorias' : ETIQUETA_TIPO[clave];
 
 const normalizar = (s: string): string =>
     s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -174,6 +180,8 @@ export function tipoDeCobro(p: { payment_category?: string | null; concept?: str
         if (cat === 'clase_extra') return nombraClinica(texto) ? 'clinica' : 'clase_extra';
         return esMotivo(cat) ? cat : 'otro';
     }
+    // (2026-12-01) Pago de convocatoria: cobro 'otro' del ítem «Convocatoria …» (igual que el frontend).
+    if (/^convocatorias?\b/.test(texto)) return 'convocatoria';
     const porConcepto = claveDesdeConcepto(texto);
     if (porConcepto) return porConcepto;
     const vieja = categoriaDeCobro(cat, p.concept ?? null);
@@ -201,6 +209,16 @@ export interface PagoPorValidar {
     period_month: number | null;
     /** Cuándo entró el comprobante (ISO): el mismo criterio que receipt-review-alerts. */
     enviado_en: string;
+    /** Sede del cobro (payments.branch_id). NULL = «Sin sede». Lo usa Mapi para filtrar por sede. */
+    branch_id?: string | null;
+    /**
+     * Quién calculó la huella y la lectura (payments.receipt_image_sha256_source).
+     * Solo 'server_verified' entra al lote (Paso 4): desde 20261125140410 solo la
+     * escriben el servidor o la administración. Sin el dato, no entra.
+     */
+    receipt_image_sha256_source?: string | null;
+    /** payments.amount_source: 'cliente' = el monto lo eligió el navegador (D8), no entra al lote. */
+    amount_source?: string | null;
 }
 
 /** Lo que falta por cubrir del cobro: amount − abonos − pronto pago (utils/saldo-cobro). Pura. */
@@ -228,7 +246,22 @@ export function comprobantesCompartidos(pagos: readonly Pick<PagoPorValidar, 're
  * de grupos de `bulkGreenSelection` (frontend/src/lib/receiptReview.ts).
  * Devuelve el motivo de exclusión, o null si entra. Pura.
  */
+/**
+ * «Aprobar todos los verdes» PAUSADO por defecto (Paso 0 de
+ * docs/specs/seguridad-veredicto-comprobante-plan.md, 2026-11-25): el veredicto y
+ * el monto leído los puede escribir la familia desde su navegador, así que un
+ * «verde» guardado no prueba nada hasta que lo selle el servidor (Paso 4). Se
+ * reactiva con LOTE_VERDES_ACTIVO=true. Espejo de greenExclusion del frontend.
+ */
+export const LOTE_VERDES_PAUSADO = 'aprobación en lote pausada: revisa cada comprobante desde su fila';
+/** Paso 4: el verde solo vale si lo selló el servidor (receipt_image_sha256_source='server_verified'). */
+export const MOTIVO_LECTURA_NO_SERVIDOR = 'la lectura no la hizo el servidor';
+/** D8: amount_source='cliente', igual que auto_approve_payment. */
+export const MOTIVO_MONTO_NAVEGADOR = 'el monto lo eligió el navegador';
+const loteVerdesActivo = () => process.env.LOTE_VERDES_ACTIVO === 'true';
+
 export function exclusionVerde(p: PagoPorValidar, ctx: ContextoVerdes): string | null {
+    if (!loteVerdesActivo()) return LOTE_VERDES_PAUSADO;
     if (p.receipt_verdict !== 'verde') return 'no está en verde';
     if (!p.receipt_url) return 'sin comprobante';
     if (ctx.compartidos.has(p.receipt_url)) return 'el comprobante cubre varios cobros';
@@ -239,6 +272,10 @@ export function exclusionVerde(p: PagoPorValidar, ctx: ContextoVerdes): string |
     const restante = saldo(p);
     if (p.ocr_amount == null || restante <= 0) return 'sin monto leído';
     if (Math.abs(Number(p.ocr_amount) - restante) / restante > TOLERANCIA_MONTO) return 'el monto leído no coincide';
+    // Paso 4 (seguridad del veredicto): al final, para que un cobro con otro
+    // motivo concreto lo muestre; las dos se exigen siempre.
+    if (p.receipt_image_sha256_source !== 'server_verified') return MOTIVO_LECTURA_NO_SERVIDOR;
+    if (p.amount_source === 'cliente') return MOTIVO_MONTO_NAVEGADOR;
     return null;
 }
 
@@ -257,8 +294,8 @@ export interface ResumenPagos {
     /** Cuándo entró el más antiguo (ISO). */
     masAntiguo: string | null;
     esperaMasAntiguoMs: number;
-    /** Cuántos llevan más de 48 h. */
-    masDe48h: number;
+    /** Cuántos llevan más de 24 h. */
+    masDe24h: number;
     /** Por tipo, de más a menos cobros (empates en el orden del filtro). */
     desglose: LineaDesglose[];
 }
@@ -273,7 +310,7 @@ export function armarResumen(
     let verdes = 0;
     let verdesUnClic = 0;
     const verdesExcluidos: Record<string, number> = {};
-    let masDe48h = 0;
+    let masDe24h = 0;
     let masAntiguo: number | null = null;
     for (const p of pagos) {
         const s = saldo(p);
@@ -286,7 +323,7 @@ export function armarResumen(
         }
         const entro = Date.parse(p.enviado_en);
         if (Number.isFinite(entro)) {
-            if (ahora - entro >= UMBRAL_TARDE_MS) masDe48h++;
+            if (ahora - entro >= UMBRAL_TARDE_MS) masDe24h++;
             if (masAntiguo === null || entro < masAntiguo) masAntiguo = entro;
         }
         const clave = tipoDeCobro(p);
@@ -304,16 +341,16 @@ export function armarResumen(
         verdesExcluidos,
         masAntiguo: masAntiguo === null ? null : new Date(masAntiguo).toISOString(),
         esperaMasAntiguoMs: masAntiguo === null ? 0 : Math.max(0, ahora - masAntiguo),
-        masDe48h,
+        masDe24h,
         // De más a menos; los empates, en el orden del filtro (sort es estable).
         desglose: ORDEN_TIPOS.map((k) => porTipo.get(k)).filter((l): l is LineaDesglose => !!l)
             .sort((a, b) => b.cantidad - a.cantidad),
     };
 }
 
-/** Mañana: si hay algo. Tarde: solo si algo lleva más de 48 h. Pura. */
-export function debeAvisar(r: Pick<ResumenPagos, 'total' | 'masDe48h'>, tramo: Tramo): boolean {
-    return tramo === 'manana' ? r.total > 0 : r.masDe48h > 0;
+/** Mañana: si hay algo. Tarde: solo si algo lleva más de 24 h. Pura. */
+export function debeAvisar(r: Pick<ResumenPagos, 'total' | 'masDe24h'>, tramo: Tramo): boolean {
+    return tramo === 'manana' ? r.total > 0 : r.masDe24h > 0;
 }
 
 export const claveAviso = (schoolId: string, fecha: string, tramo: Tramo) =>
@@ -380,9 +417,9 @@ export function lineaEspera(r: Pick<ResumenPagos, 'total' | 'esperaMasAntiguoMs'
     return r.total === 1 ? `Lleva ${espera} esperando.` : `El más antiguo lleva ${espera} esperando.`;
 }
 
-export function linea48(r: Pick<ResumenPagos, 'masDe48h'>): string | null {
-    if (r.masDe48h === 0) return null;
-    return r.masDe48h === 1 ? '1 lleva más de 48 h esperando.' : `${r.masDe48h} llevan más de 48 h esperando.`;
+export function linea24(r: Pick<ResumenPagos, 'masDe24h'>): string | null {
+    if (r.masDe24h === 0) return null;
+    return r.masDe24h === 1 ? '1 lleva más de 24 h esperando.' : `${r.masDe24h} llevan más de 24 h esperando.`;
 }
 
 /** «Mensualidad 22 · Torneo 5 · Clínica 1». Pura. */
@@ -405,12 +442,12 @@ export function textosDelAviso(r: ResumenPagos, escuela: string, tramo: Tramo, a
     const espera = lineaEspera(r);
     const porTipo = r.desglose.length > 1 ? `Por tipo: ${desgloseCorto(r)}.` : '';
     if (tramo === 'tarde') {
-        const viejos = r.masDe48h === 1 ? '1 pago lleva' : `${r.masDe48h} pagos llevan`;
+        const viejos = r.masDe24h === 1 ? '1 pago lleva' : `${r.masDe24h} pagos llevan`;
         return {
-            titulo: `${viejos} más de 48 h sin validar`,
+            titulo: `${viejos} más de 24 h sin validar`,
             mensaje: [`En total hay ${r.total} por validar (${cop(r.monto)}).`, verdes, espera].filter(Boolean).join(' '),
-            asunto: `Recordatorio — ${nombre}: ${viejos} más de 48 h sin validar`,
-            tituloCorreo: `${viejos} más de 48 h esperando`,
+            asunto: `Recordatorio — ${nombre}: ${viejos} más de 24 h sin validar`,
+            tituloCorreo: `${viejos} más de 24 h esperando`,
         };
     }
     return {
@@ -424,7 +461,8 @@ export function textosDelAviso(r: ResumenPagos, escuela: string, tramo: Tramo, a
 // ─── I/O ─────────────────────────────────────────────────────────────────────
 
 const SELECT_PAGOS = 'id, school_id, amount, amount_paid, early_payment_discount_applied, concept, payment_category, receipt_verdict, receipt_url, '
-    + 'ocr_amount, requires_review, child_id, period_year, period_month, receipt_submitted_at, receipt_verdict_at, created_at';
+    + 'ocr_amount, requires_review, child_id, period_year, period_month, receipt_submitted_at, receipt_verdict_at, created_at, branch_id, '
+    + 'receipt_image_sha256_source, amount_source';
 
 function aPago(f: any): PagoPorValidar {
     return {
@@ -443,11 +481,17 @@ function aPago(f: any): PagoPorValidar {
         period_year: f.period_year ?? null,
         period_month: f.period_month ?? null,
         enviado_en: f.receipt_submitted_at ?? f.receipt_verdict_at ?? f.created_at,
+        branch_id: f.branch_id ?? null,
+        receipt_image_sha256_source: f.receipt_image_sha256_source ?? null,
+        amount_source: f.amount_source ?? null,
     };
 }
 
-/** LA lectura agregada: todos los comprobantes por validar de todas las escuelas. */
-async function leerPendientes(escuela?: string): Promise<PagoPorValidar[]> {
+/**
+ * LA lectura agregada: todos los comprobantes por validar de todas las escuelas.
+ * Con `escuela`, solo esa (la usa también Mapi: `pagos_por_validar`).
+ */
+export async function leerPendientes(escuela?: string): Promise<PagoPorValidar[]> {
     let q = supabase.from('payments').select(SELECT_PAGOS)
         .eq('status', 'awaiting_approval')
         .not('receipt_url', 'is', null)
@@ -459,7 +503,7 @@ async function leerPendientes(escuela?: string): Promise<PagoPorValidar[]> {
 }
 
 /** Meses ya pagados por otro cobro, solo para los verdes con periodo (una lectura). */
-async function periodosYaPagados(lista: readonly PagoPorValidar[]): Promise<Set<string>> {
+export async function periodosYaPagados(lista: readonly PagoPorValidar[]): Promise<Set<string>> {
     const candidatos = lista.filter((p) => p.receipt_verdict === 'verde' && p.child_id && p.period_year && p.period_month);
     if (!candidatos.length) return new Set();
     const hijos = [...new Set(candidatos.map((p) => p.child_id!))];
@@ -492,10 +536,10 @@ async function escuelasConAutoAprobacion(ids: readonly string[]): Promise<Set<st
     return new Set(((data ?? []) as any[]).filter((s) => s.auto_approve_enabled === true).map((s) => s.school_id));
 }
 
-interface Destinatarios { perfiles: string[]; correos: string[] }
+export interface Destinatarios { perfiles: string[]; correos: string[] }
 
 /** Owner + admins activos de varias escuelas, en dos lecturas (miembros y perfiles). */
-async function destinatariosEnLote(escuelas: readonly { id: string; owner_id: string | null }[]): Promise<Map<string, Destinatarios>> {
+export async function destinatariosEnLote(escuelas: readonly { id: string; owner_id: string | null }[]): Promise<Map<string, Destinatarios>> {
     const out = new Map<string, Destinatarios>();
     if (!escuelas.length) return out;
     const { data: miembros, error } = await supabase.from('school_members')
@@ -579,7 +623,7 @@ export async function correoDelPlan(p: PlanEscuela): Promise<{ subject: string; 
         lineaVerdes: lineaVerdes(r, p.autoAprobacion),
         lineaEspera: lineaEspera(r),
         masAntiguoFecha: r.masAntiguo ? horaColombia(r.masAntiguo) : '',
-        linea48: linea48(r),
+        linea48: linea24(r), // (la plantilla conserva el nombre viejo del parámetro)
         desglose: r.desglose.map((l) => ({ etiqueta: l.etiqueta, cantidad: l.cantidad, monto: cop(l.monto) })),
         url: URL_PANEL,
     });
@@ -617,7 +661,7 @@ async function avisarEscuela(p: PlanEscuela, tramo: Tramo, fecha: string, log: L
                 monto_total: r.monto,
                 verdes: r.verdes,
                 verdes_un_clic: r.verdesUnClic,
-                mas_de_48h: r.masDe48h,
+                mas_de_24h: r.masDe24h,
             },
         })));
         if (error) (log as any).warn?.({ schoolId: p.schoolId, err: error.message }, '[pagos-por-validar] no se pudo guardar el aviso in-app');
@@ -680,7 +724,12 @@ export async function runPagosPorValidar(opts: OpcionesCorrida): Promise<Resulta
         .select('id, name, owner_id, account_type, is_demo')
         .in('id', [...porEscuela.keys()]);
     if (errEscuelas) throw new Error(`schools: ${errEscuelas.message}`);
-    const elegibles = ((escuelas ?? []) as any[]).filter(escuelaElegible);
+    // Las escuelas con el resumen de cuentas cada 4 h (resumen-cuentas.job) no reciben además este (sería el mismo correo dos veces).
+    // Solo en la MAÑANA: el recordatorio de las 17:00 (pagos de más de 24 h) también les llega, porque el resumen de
+    // cuentas es solo correo, no trae aviso in-app y no avisa de lo vencido (Monster, 19-20 nov 2026: pagos
+    // «por aprobar» de días sin que nadie los mirara, y el aviso viejo las dejaba fuera por completo).
+    const conResumenDeCuentas = opts.tramo === 'manana' ? idsConResumenDeCuentas() : new Set<string>();
+    const elegibles = ((escuelas ?? []) as any[]).filter((e) => escuelaElegible(e) && !conResumenDeCuentas.has(e.id));
     res.omitidas.noElegible = porEscuela.size - elegibles.length;
     if (!elegibles.length) return res;
 

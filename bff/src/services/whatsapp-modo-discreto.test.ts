@@ -121,6 +121,12 @@ describe('decidirPendientes: un aviso por lo que de verdad quedó sin contestar'
             .toHaveLength(1);
     });
 
+    it('el desconocido con el flujo de convocatoria abierto y un botón sin respuesta → pendiente; sin flujo, no', () => {
+        const flujo = sal(185, { ai_generated: true, payload: { flujo: 'puerta_desconocido', paso_puerta: 'oferta', step: 'desconocido_tema_escolar' } });
+        expect(decidir([ent(180, 'Femenino')], [flujo], conv({ contact_kind: 'desconocido' }))).toHaveLength(1);
+        expect(decidir([ent(180, 'Femenino')], [], conv({ contact_kind: 'desconocido' }))).toHaveLength(0);
+    });
+
     it('conversación tomada o cerrada → nada', () => {
         expect(decidir([ent(180)], [], conv({ tomada_por: 'u1', tomada_hasta: hace(-60) }))).toHaveLength(0);
         expect(decidir([ent(180)], [], conv({ status: 'closed' }))).toHaveLength(0);

@@ -107,6 +107,9 @@ describe('procesarEchos', () => {
         expect(conv('571').status).toBe('closed');
         expect(conv('572').status).toBe('closed');
 
+        // El saludo de la app sale segundos después de un entrante de ESE contacto (2026-11-27: sin entrante justo
+        // antes, un texto repetido es una difusión de la escuela, no la app).
+        estado.tablas.whatsapp_messages.push(entrante('conv-573', 118));
         await procesarEchos(webhook('w3', '573', SALUDO.toUpperCase(), 120));
         expect(msg('w3').payload.automatico).toBe(true);
         expect(msg('w1').payload.automatico).toBe(true);
@@ -130,6 +133,13 @@ describe('procesarEchos', () => {
         await procesarEchos(webhook('w2', '572', SALUDO, 5));
         expect(msg('w2').payload.automatico).toBeUndefined();
         expect(conv('572').status).toBe('closed');
+    });
+
+    it('(2026-11-27, V02/F10) difusión de la escuela desde el celular a 3+ contactos, sin entrante justo antes: NO es automática', async () => {
+        const DIFUSION = '¡Este viernes 27 de noviembre tenemos una oportunidad especial para tu hijo!';
+        // Los entrantes de beforeEach son de hace 2 s respecto a BASE; la difusión sale una hora después.
+        for (const [i, t] of ['571', '572', '573', '574'].entries()) await procesarEchos(webhook(`d${i}`, t, DIFUSION, 3600 + i));
+        for (const i of [0, 1, 2, 3]) expect(msg(`d${i}`).payload.automatico).toBeUndefined();
     });
 
     it('texto corto repetido a 3 contactos ("Hola cómo estás") sigue siendo humano', async () => {

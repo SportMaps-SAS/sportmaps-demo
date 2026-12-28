@@ -36,7 +36,8 @@ import {
     type DuenoFactura, type TipoDocumento, type FilaFactura,
     normalizarDocumento, errorDeDocumento, correoValido,
     normalizarNombre, nombreValido, guardarParaDueno, filaDe, escuelaFacturaElectronicamente,
-    MENSAJE_ERROR, enmascararCorreo,
+    MENSAJE_ERROR, enmascararCorreo, confirmarParaDueno, completarConPrecarga, faltanEnFila,
+    esTipoDocumento,
 } from './factura-pagador.service';
 
 export const FLUJO_FACTURA = 'factura_electronica';
@@ -46,7 +47,7 @@ export const MAX_INTENTOS = 3;
 
 export type PasoFactura =
     | 'preguntar_quiere' | 'elegir_canal' | 'tipo_documento' | 'numero'
-    | 'nombre' | 'correo' | 'confirmar';
+    | 'nombre' | 'correo' | 'confirmar' | 'confirmar_precarga';
 
 export interface DatosFlujo {
     tipo?: TipoDocumento;
@@ -56,6 +57,12 @@ export interface DatosFlujo {
     intentos?: number;
     /** Ya mostró "elige el tipo" con la lista larga (tocó «Otro»). */
     otroTipo?: boolean;
+    /**
+     * La escuela precargó datos y solo se piden los que faltan: al tener lo
+     * que falta se guarda sin pasar por correo ni resumen (spec precarga §3.2).
+     */
+    completar?: boolean;
+    faltaNombre?: boolean;
 }
 
 export interface FlujoGuardado {
@@ -76,6 +83,8 @@ export const BOTON_FE = {
     CORRECTO: 'sm_fe_ok',
     CORREGIR: 'sm_fe_corregir',
     QUIERO_FACTURA: 'sm_fe_quiero',
+    /** Botón de la plantilla de campaña «confirma tus datos de factura». */
+    CONFIRMAR_DATOS: 'sm_fe_confirmar',
 } as const;
 
 export const BOTONES_QUIERE: BotonInteractivo[] = [
@@ -266,6 +275,90 @@ export interface CtxFactura {
     guardar?: typeof guardarParaDueno;
     leerFila?: typeof filaDe;
     escuelaFactura?: typeof escuelaFacturaElectronicamente;
+    confirmar?: typeof confirmarParaDueno;
+}
+
+// ─── Precarga: confirmar o completar ───────────────────────────────────────
+
+/** «Sandra L. C. B.»: para reconocerse sin leer el nombre completo (igual que el SQL). */
+export function nombreEnmascarado(n: string | null | undefined): string | null {
+    const partes = normalizarNombre(n).split(' ').filter(Boolean);
+    if (partes.length === 0) return null;
+    return [partes[0], ...partes.slice(1).map((p) => `${p[0]}.`)].join(' ');
+}
+
+export function textoPrecarga(fila: FilaFactura): string {
+    const faltan = faltanEnFila(fila);
+    const lineas: string[] = [];
+    if (fila.document_number && esTipoDocumento(fila.document_type)) {
+        lineas.push(`• Documento: *${NOMBRE_TIPO[fila.document_type]}* terminada en *${fila.document_number.slice(-4)}*`);
+    }
+    const nombre = nombreEnmascarado(fila.legal_name);
+    if (nombre) lineas.push(`• A nombre de: *${nombre}*`);
+    const correo = enmascararCorreo(fila.invoice_email);
+    if (correo) lineas.push(`• Correo: *${correo}*`);
+    if (fila.address) lineas.push('• Dirección: registrada');
+    const cabeza = 'La escuela ya tiene estos datos para tu *factura electrónica* 🧾:\n\n' +
+        (lineas.length ? lineas.join('\n') + '\n\n' : '');
+    if (faltan.length === 0) return cabeza + '¿Están correctos?';
+    const que = faltan.includes('documento') && faltan.includes('nombre')
+        ? 'el *nombre completo* y el *número de documento* de quien recibe la factura'
+        : faltan.includes('documento') ? 'el *número de documento* de quien recibe la factura'
+            : 'el *nombre completo* de quien recibe la factura';
+    return cabeza + `Solo nos falta ${que}. ¿Lo completamos?`;
+}
+
+export const BOTONES_PRECARGA_COMPLETA: BotonInteractivo[] = [
+    { id: BOTON_FE.CORRECTO, title: 'Sí, están bien' },
+    { id: BOTON_FE.CORREGIR, title: 'Corregir' },
+    { id: BOTON_FE.NO, title: 'No quiero factura' },
+];
+export const BOTONES_PRECARGA_INCOMPLETA: BotonInteractivo[] = [
+    { id: BOTON_FE.SI, title: 'Sí, completar' },
+    { id: BOTON_FE.NO, title: 'No quiero factura' },
+];
+
+async function mostrarPrecarga(ctx: CtxFactura, almacen: AlmacenFlujo, fila: FilaFactura): Promise<boolean> {
+    const faltan = faltanEnFila(fila);
+    if (!(await almacen.guardar(ctx.conversationId, 'confirmar_precarga', {}))) return sinAlmacen(ctx);
+    await ctx.enviar(textoPrecarga(fila), 'factura_confirmar_precarga',
+        faltan.length ? BOTONES_PRECARGA_INCOMPLETA : BOTONES_PRECARGA_COMPLETA);
+    return true;
+}
+
+/** Arranca el paso a paso SOLO por lo que falta. */
+async function pedirLoQueFalta(ctx: CtxFactura, almacen: AlmacenFlujo, fila: FilaFactura): Promise<boolean> {
+    const faltan = faltanEnFila(fila);
+    if (faltan.includes('documento')) {
+        await almacen.guardar(ctx.conversationId, 'tipo_documento',
+            { completar: true, faltaNombre: faltan.includes('nombre') });
+        await ctx.enviar(PREGUNTA_TIPO, 'factura_tipo_documento', BOTONES_TIPO);
+        return true;
+    }
+    const tipo = esTipoDocumento(fila.document_type) ? fila.document_type : 'CC';
+    await almacen.guardar(ctx.conversationId, 'nombre', { completar: true, tipo });
+    await ctx.enviar(preguntaNombre(tipo), 'factura_nombre');
+    return true;
+}
+
+/** Guarda lo que escribió + lo precargado como 'quiere'. */
+async function guardarCompletado(ctx: CtxFactura, almacen: AlmacenFlujo, d: DatosFlujo): Promise<boolean> {
+    const fila = await (ctx.leerFila ?? filaDe)(ctx.dueno);
+    const datos = completarConPrecarga(fila, {
+        tipoDocumento: d.tipo ?? null, numeroDocumento: d.numero ?? null, nombre: d.nombre ?? null,
+    });
+    const r = await (ctx.guardar ?? guardarParaDueno)(ctx.dueno, datos, 'whatsapp');
+    await almacen.borrar(ctx.conversationId);
+    if (!r.ok) {
+        await ctx.enviar(
+            `${MENSAJE_ERROR[r.error] ?? MENSAJE_ERROR.no_disponible} Escríbeme *factura* para intentarlo de nuevo.`,
+            'factura_error_guardar');
+        return true;
+    }
+    await ctx.enviar(
+        `¡Listo! ✅ Quedaron completos tus datos. Tus facturas salen a nombre de *${nombreEnmascarado(datos.nombre)}*.`,
+        'factura_guardada');
+    return true;
 }
 
 function esBotonFactura(id: string | null): boolean {
@@ -321,6 +414,13 @@ async function iniciar(ctx: CtxFactura, almacen: AlmacenFlujo, texto: string, bo
     // «No quiero factura» de entrada: se registra sin preguntar nada más.
     if (noQuiereFactura(texto) || botonId === BOTON_FE.NO) {
         return guardarNoQuiere(ctx, almacen);
+    }
+
+    // La escuela precargó sus datos: se muestran (enmascarados) para que solo
+    // confirme o complete lo que falta, en vez de pedirle todo desde cero.
+    const filaPre: FilaFactura | null = await (ctx.leerFila ?? filaDe)(ctx.dueno);
+    if (filaPre?.preference === 'por_confirmar') {
+        return mostrarPrecarga(ctx, almacen, filaPre);
     }
 
     // Botón «Quiero factura» (oferta tras un pago) o «Sí»: directo al canal.
@@ -413,6 +513,40 @@ async function continuar(
     const sinIntentos = (x: DatosFlujo): DatosFlujo => { const { intentos: _i, ...resto } = x; return resto; };
 
     switch (flujo.step) {
+        case 'confirmar_precarga': {
+            const n = normalizarTexto(texto);
+            if (botonId === BOTON_FE.NO || noQuiereFactura(texto)) return guardarNoQuiere(ctx, almacen);
+            if (botonId === BOTON_FE.CORREGIR || n === 'corregir') {
+                await almacen.guardar(ctx.conversationId, 'tipo_documento', {});
+                await ctx.enviar(`Vamos a corregirlos. ${PREGUNTA_TIPO}`, 'factura_tipo_documento', BOTONES_TIPO);
+                return true;
+            }
+            const si = botonId === BOTON_FE.CORRECTO || botonId === BOTON_FE.SI
+                || botonId === BOTON_FE.CONFIRMAR_DATOS || respuestaSiNo(texto, null) === 'si';
+            if (!si) {
+                if (pareceOtraConversacion(texto)) { await almacen.borrar(ctx.conversationId); return false; }
+                const fila = await (ctx.leerFila ?? filaDe)(ctx.dueno);
+                return reintentar(ctx, almacen, 'confirmar_precarga', d,
+                    'Toca una de las opciones de arriba para seguir.',
+                    fila && faltanEnFila(fila).length ? BOTONES_PRECARGA_INCOMPLETA : BOTONES_PRECARGA_COMPLETA);
+            }
+            const r = await (ctx.confirmar ?? confirmarParaDueno)(ctx.dueno, 'whatsapp');
+            if (r.ok) {
+                await almacen.borrar(ctx.conversationId);
+                await ctx.enviar('¡Listo! ✅ Confirmaste tus datos. Tus facturas salen a tu nombre.', 'factura_guardada');
+                return true;
+            }
+            if (r.error === 'faltan_datos') {
+                const fila = await (ctx.leerFila ?? filaDe)(ctx.dueno);
+                if (fila) return pedirLoQueFalta(ctx, almacen, fila);
+            }
+            await almacen.borrar(ctx.conversationId);
+            await ctx.enviar(
+                `${MENSAJE_ERROR[r.error] ?? MENSAJE_ERROR.no_disponible} Escríbeme *factura* para intentarlo de nuevo.`,
+                'factura_error_guardar');
+            return true;
+        }
+
         case 'preguntar_quiere': {
             const r = respuestaSiNo(texto, botonId);
             if (r === 'no') return guardarNoQuiere(ctx, almacen);
@@ -457,7 +591,8 @@ async function continuar(
                     d.otroTipo ? PREGUNTA_TIPO_OTRO : `No reconocí el tipo. ${PREGUNTA_TIPO}`,
                     d.otroTipo ? undefined : BOTONES_TIPO);
             }
-            await almacen.guardar(ctx.conversationId, 'numero', { tipo: t });
+            await almacen.guardar(ctx.conversationId, 'numero',
+                d.completar ? { tipo: t, completar: true, faltaNombre: d.faltaNombre } : { tipo: t });
             await ctx.enviar(preguntaNumero(t), 'factura_numero');
             return true;
         }
@@ -474,6 +609,7 @@ async function continuar(
             if (error) {
                 return reintentar(ctx, almacen, 'numero', d, `${error} ${preguntaNumero(tipo)}`);
             }
+            if (d.completar && !d.faltaNombre) return guardarCompletado(ctx, almacen, { ...sinIntentos(d), numero });
             await almacen.guardar(ctx.conversationId, 'nombre', { ...sinIntentos(d), numero });
             await ctx.enviar(preguntaNombre(tipo), 'factura_nombre');
             return true;
@@ -485,6 +621,7 @@ async function continuar(
                 return reintentar(ctx, almacen, 'nombre', d,
                     `Necesito el nombre completo (al menos 3 letras). ${preguntaNombre(d.tipo ?? 'CC')}`);
             }
+            if (d.completar) return guardarCompletado(ctx, almacen, { ...sinIntentos(d), nombre });
             await almacen.guardar(ctx.conversationId, 'correo', { ...sinIntentos(d), nombre });
             await ctx.enviar(PREGUNTA_CORREO, 'factura_correo');
             return true;
@@ -561,6 +698,12 @@ export async function ofertaTrasPago(p: {
 }): Promise<{ texto: string; botones: BotonInteractivo[] } | null> {
     if (!(await (p.escuelaFactura ?? escuelaFacturaElectronicamente)(p.schoolId))) return null;
     const fila = await (p.leerFila ?? filaDe)(p.dueno);
+    if (fila?.preference === 'por_confirmar') {
+        return {
+            texto: 'La escuela ya tiene tus datos para la *factura electrónica*. Toca el botón para revisarlos y confirmarlos.',
+            botones: [{ id: BOTON_FE.CONFIRMAR_DATOS, title: 'Revisar mis datos' }],
+        };
+    }
     if (fila && fila.preference !== 'sin_respuesta') return null;
     return {
         texto: '¿Necesitas *factura electrónica* a tu nombre? Toca el botón y te pido los datos.',

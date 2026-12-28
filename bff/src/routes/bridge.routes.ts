@@ -16,19 +16,14 @@
 // para el diseño completo y los hallazgos que este archivo resuelve.
 
 import { Router, Request, Response } from 'express';
-import crypto from 'crypto';
+import { apiKeyMatches } from '../utils/bridgeApiKey';
 import { supabase } from '../config/supabase';
-import { normalizeRosterUsers, replaceDeviceRoster } from '../services/accessRoster.service';
+import { isRosterEnabled, normalizeRosterUsers, replaceDeviceRoster } from '../services/accessRoster.service';
 
 const router = Router();
 
 function apiKeyOk(req: Request): boolean {
-  const key = process.env.BRIDGE_API_KEY;
-  if (!key) return false; // fail-closed: sin key en env, no se acepta nada
-  const got = String(req.header('x-bridge-api-key') || '');
-  const a = Buffer.from(got);
-  const b = Buffer.from(key);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  return apiKeyMatches(req.header('x-bridge-api-key')); // fail-closed: sin key en env, no se acepta nada
 }
 
 // ─── GET /bridge/door-commands?school_id=<uuid>&command_types=open_door,set_group ─
@@ -105,14 +100,9 @@ export async function claimAndMapCommands(schoolId: string, commandTypes: string
 
 // Mismo chequeo de X-Bridge-Api-Key que usa el endpoint HTTP, pero contra un
 // valor recibido en un mensaje WS en vez de un header -- usado por
-// bridgeWsServer.ts en el mensaje `auth`.
-export function apiKeyMatches(candidate: string): boolean {
-  const key = process.env.BRIDGE_API_KEY;
-  if (!key) return false;
-  const a = Buffer.from(String(candidate || ''));
-  const b = Buffer.from(key);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
+// bridgeWsServer.ts en el mensaje `auth`. Vive en utils/bridgeApiKey.ts (lo usa
+// también el filtro de /iclock); se re-exporta para no tocar a los importadores.
+export { apiKeyMatches };
 
 router.get('/door-commands', async (req: Request, res: Response) => {
   if (!apiKeyOk(req)) return res.status(401).json({ error: 'unauthorized' });
@@ -247,6 +237,13 @@ router.post('/device-users', async (req: Request, res: Response) => {
       .maybeSingle();
     if (devErr) throw devErr;
     if (!device) return res.status(403).json({ error: 'Ese lector no pertenece a la escuela.', code: 'DEVICE_NOT_IN_SCHOOL' });
+
+    // Interruptor de la escuela (school_settings.access_roster_enabled): sin él NO se guarda nada. El bridge
+    // sincroniza solo y periódicamente; este es el único punto donde la escuela decide si SportMaps
+    // conserva los nombres del lector. El bridge trata este 403 como «apagado, reintento luego».
+    if (!(await isRosterEnabled(schoolId))) {
+      return res.status(403).json({ error: 'La escuela no tiene activada la lista de usuarios del lector.', code: 'ROSTER_DISABLED' });
+    }
 
     const { users: limpios, descartados } = normalizeRosterUsers(users);
     if (limpios.length === 0) {

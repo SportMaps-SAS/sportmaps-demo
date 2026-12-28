@@ -95,11 +95,33 @@ describe('evaluatePaymentReceipt con pronto pago', () => {
         expect(h.correos[0].amount.replace(/[^\d]/g, '')).toBe('137750');
     });
 
-    it('sin el pronto pago en la comparación saldría MONTO_DIFIERE (control: un cobro sin descuento)', async () => {
-        h.db = supabaseFalso(escenario({ early_payment_discount_applied: null }));
+    it('(base v7) al sellar la lectura del servidor antes de aprobar, la referencia y su normalizada van JUNTAS (nunca la norm vieja)', async () => {
+        const base = escenario({ ocr_reference: 'VIEJA-123', receipt_reference_norm: 'VIEJA123' });
+        h.db = supabaseFalso(base);
+        await evaluatePaymentReceipt('pay1');
+        expect(base.tablas.payments[0]).toMatchObject({ ocr_reference: 'M48217730', receipt_reference_norm: 'M48217730' });
+        expect(h.contextos[0]).toMatchObject({ referenceNorm: 'M48217730', reference: 'M48217730' });
+    });
+
+    it('sin el pronto pago en la comparación saldría MONTO_DIFIERE (control: un cobro sin descuento; glosas prendidas)', async () => {
+        // (2026-11-27) Las glosas están apagadas por defecto: este control las prende a propósito.
+        process.env.GLOSAS_HABILITADAS = 'true';
+        try {
+            h.db = supabaseFalso(escenario({ early_payment_discount_applied: null }));
+            const r = await evaluatePaymentReceipt('pay1');
+            expect(h.contextos[0].expectedAmount).toBe(145000);
+            expect(r.action).toBe('glosa');
+            expect(h.glosas[0].map((x: any) => x.code)).toContain('MONTO_DIFIERE');
+        } finally { delete process.env.GLOSAS_HABILITADAS; }
+    });
+
+    it('(2026-11-27) glosas apagadas (por defecto): el MONTO_DIFIERE NO abre glosa aunque la escuela tenga auto-glosa; queda en revisión manual', async () => {
+        delete process.env.GLOSAS_HABILITADAS;
+        const base = escenario({ early_payment_discount_applied: null });
+        h.db = supabaseFalso(base);
         const r = await evaluatePaymentReceipt('pay1');
-        expect(h.contextos[0].expectedAmount).toBe(145000);
-        expect(r.action).toBe('glosa');
-        expect(h.glosas[0].map((x: any) => x.code)).toContain('MONTO_DIFIERE');
+        expect(r.action).toBe('none');
+        expect(h.glosas).toHaveLength(0);
+        expect(base.llamadasRpc.map((c) => c.nombre)).not.toContain('auto_approve_payment');
     });
 });

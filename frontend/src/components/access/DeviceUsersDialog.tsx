@@ -55,7 +55,7 @@ interface MemberOption {
 
 const ROLE_LABELS: Record<string, string> = {
   owner: 'Dueño', admin: 'Admin', school_admin: 'Admin', coach: 'Entrenador', staff: 'Staff',
-  athlete: 'Deportista', parent: 'Acudiente',
+  athlete: 'Deportista', parent: 'Acudiente', community_manager: 'Community manager',
 };
 
 function ageFrom(dob: string | null | undefined): number | null {

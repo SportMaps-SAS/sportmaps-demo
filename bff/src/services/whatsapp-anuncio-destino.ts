@@ -17,6 +17,11 @@
  *          «clínica», «vacacional», «campamento», «torneo» → el servicio ACTIVO que calce
  *          palabra de evento sin servicio activo → una persona (nunca el embudo equivocado)
  *          sin palabra de evento → el embudo de siempre
+ *     (Monster 2026-11-26) con CONVOCATORIAS guiadas vigentes (bot-ofertas con preguntas), lo que iba a una
+ *     persona por falta de servicio, al embudo con la clase de prueba cerrada, o un anuncio que habla de
+ *     convocatorias sin mapeo a un servicio vigente → la convocatoria guiada. Mapeo `convocatoria` → siempre ahí
+ *     (sin ofertas vigentes: una línea neutra y la escuela). «Quiero hablar con alguien» → persona y
+ *     «ya pagué» → el camino de comprobantes de siempre, con cualquier anuncio (también el del vacacional).
  *   sin `referral`: «info / precio de la clínica», «quiero inscribirme a la clínica»
  *     → el servicio ACTIVO que calce; si no hay, sigue el bot de siempre.
  *
@@ -38,17 +43,19 @@ import { supabase } from '../config/supabase';
 import { normalizarFrase, type FilaReciente } from './whatsapp-reglas-turno';
 import { esMotivo, type Motivo } from './motivos-de-cobro';
 import { esMigracionPendiente, type TipoServicio } from './ventas-servicios.service';
+import { esServicioSoloDeLaEscuela, sinServiciosSoloDeLaEscuela } from './servicio-solo-escuela';
 import {
     cop, cuandoEs, numeroElegido, pideOQuiereServicio, tokensDistintivos,
 } from './whatsapp-venta-servicios.service';
 import type { CuentaDePagoEmbudo } from './whatsapp-embudo-prospecto';
 import {
-    abonoMinimo, hoyBogota, opcionesDelItem, precioVigente, tramosPorFecha, type ItemDeServicio,
+    abonoMinimo, hoyBogota, opcionesDelItem, opcionesVigentes, precioVigente, tramosPorFecha, type ItemDeServicio,
 } from './wa-cobro-desde-comprobante.service';
 // Ciclo a propósito (venta-servicio usa el precio de acá): solo se usan dentro de funciones.
 import { MARCA_VENTA } from './whatsapp-venta-contexto';
-import { PASO_VENTA, botonesDeVenta, pideDatosDePago, textoDePagoDeServicio, type BotonDeVenta } from './whatsapp-venta-servicio';
+import { PASO_VENTA, botonesDeVenta, deLaDelServicio, pideDatosDePago, textoDePagoDeServicio, type BotonDeVenta } from './whatsapp-venta-servicio';
 import { esConsultaDePatrocinio } from './whatsapp-patrocinio';
+import { marcarCuposLlenos } from './wa-cupos-de-servicio.service';
 
 // ─── El anuncio (referral de Meta) ──────────────────────────────────────────
 
@@ -122,8 +129,8 @@ export function atribucionDe(r: ReferralAnuncio | null): Record<string, unknown>
 
 // ─── El mapeo de la escuela (whatsapp_anuncio_destino) ──────────────────────
 
-export type DestinoAnuncio = 'clase_prueba' | 'servicio' | 'persona';
-const DESTINOS: readonly DestinoAnuncio[] = ['clase_prueba', 'servicio', 'persona'];
+export type DestinoAnuncio = 'clase_prueba' | 'servicio' | 'persona' | 'convocatoria';
+const DESTINOS: readonly DestinoAnuncio[] = ['clase_prueba', 'servicio', 'persona', 'convocatoria'];
 
 export interface MapeoAnuncio { destino: DestinoAnuncio; servicioId: string | null }
 
@@ -170,9 +177,14 @@ export async function mapeoDeAnuncio(schoolId: string, sourceId: string | null):
 export interface ItemConFicha extends ItemDeServicio {
     description?: string | null;
     image_url?: string | null;
+    /** Cupo total del servicio (null = sin límite). */
+    capacity?: number | null;
+    created_at?: string | null;
+    /** (2026-11-22) Lo marca la lectura del catálogo cuando el servicio tiene cupo y ya se completó (`marcarCuposLlenos`). */
+    cupos_llenos?: boolean;
 }
 
-const COLUMNAS = 'id, name, kind, price, active, event_id, starts_at, ends_at, description, image_url';
+const COLUMNAS = 'id, name, kind, price, active, event_id, starts_at, ends_at, description, image_url, capacity, created_at';
 const COLUMNAS_M2 = `${COLUMNAS}, allow_installments, precio_afiliado, precios_por_fecha, abono_minimo_pct, opciones`;
 /** (2026-11-11) + el precio de afiliado por fecha. Migración nueva: sin ella se lee M2, y sin M2 las de siempre. */
 const COLUMNAS_M3 = `${COLUMNAS_M2}, precios_afiliado_por_fecha`;
@@ -185,10 +197,63 @@ export function servicioVigente(it: Pick<ItemDeServicio, 'active' | 'event_id' |
 }
 
 /**
+ * ¿La VENTA de este servicio ya cerró? (Monster 2026-11-20: la venta de la clínica terminó el 20-nov y la
+ * clínica es el 21 y 22; quien YA abonó sigue con su saldo y sus comprobantes, el resto ya no compra.) Pura.
+ *
+ * Cierra si:
+ *  (a) el id del ítem está en `cerradosPorEnv` (por defecto la variable `WA_VENTAS_CERRADAS_ITEMS`, ids separados
+ *      por coma: así se cierra YA, sin esperar la medianoche), o
+ *  (b) REGLA GENERAL NUEVA (decisión de 2026-11-20): un evento (`kind === 'clase_extra'`) con `starts_at` deja de
+ *      venderse cuando EMPIEZA (`ahora >= starts_at`). Un torneo, vacacional o campamento NO entran en la regla.
+ *
+ * Solo para las superficies de VENTA (ficha, cotización, anuncios, campañas, seguimientos). El reconocimiento de
+ * comprobantes y los saldos (`itemsDeServicio`, `preciosDeServicios`, el cobro previo) NO la usan: siguen hasta el fin.
+ */
+export function ventaCerradaDeItem(
+    item: (Pick<ItemDeServicio, 'id' | 'kind' | 'starts_at'> & { cupos_llenos?: boolean }) | null | undefined,
+    ahora: number = Date.now(),
+    cerradosPorEnv: string | string[] | undefined = process.env.WA_VENTAS_CERRADAS_ITEMS,
+): boolean {
+    if (!item) return false;
+    const ids = (Array.isArray(cerradosPorEnv) ? cerradosPorEnv : String(cerradosPorEnv ?? '').split(','))
+        .map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+    if (item.id && ids.includes(String(item.id).toLowerCase())) return true;
+    // (c) (2026-11-22) el servicio tiene cupo y ya se completó (lo marca la lectura del catálogo).
+    if (item.cupos_llenos === true) return true;
+    if (item.kind === 'clase_extra' && item.starts_at) {
+        const inicio = new Date(item.starts_at).getTime();
+        return Number.isFinite(inicio) && ahora >= inicio;
+    }
+    return false;
+}
+
+/**
+ * El mensaje fijo a quien pregunta por un servicio cuya venta cerró y NO tiene cobro de él. Pura.
+ * (2026-11-25) Sin textos de una escuela en el código: antes la clínica de Monster tenía su frase fija con sus
+ * fechas («la clínica es mañana y el domingo (21 y 22 de noviembre)»), que seguía saliendo pasadas esas fechas.
+ * Solo el nombre del ítem: ni fechas, ni precio, ni descripción (no se vende ni se describe lo que ya cerró).
+ */
+export function textoVentaCerrada(item: (Pick<ItemDeServicio, 'name'> & { cupos_llenos?: boolean }) | null | undefined): string {
+    const nombre = String(item?.name ?? '').trim();
+    if (item?.cupos_llenos === true) {
+        return `Los cupos de *${nombre || 'este servicio'}* ya se completaron 🙌 `
+            + 'Si quieres quedar en lista de espera, escríbeme el nombre completo de quien asistiría y la escuela te avisa por aquí si se libera un cupo. '
+            + 'Si ya pagaste, envíanos el comprobante con el nombre completo del deportista y la escuela te lo confirma.';
+    }
+    return `Las inscripciones ${nombre ? deLaDelServicio({ name: nombre }, { negrita: true }) : 'de este servicio'} ya cerraron. `
+        + 'Si ya abonaste y falta tu saldo, envíanos por aquí el comprobante con el nombre completo del deportista y la escuela te lo confirma. '
+        + 'Para cualquier otra pregunta, ya le pasé tu mensaje a la escuela y te responde por aquí 🙌';
+}
+
+/**
  * Los servicios ACTIVOS de la escuela, con descripción y precios (M2; sin esas
  * columnas, los de siempre). UNA lectura, solo cuando hace falta. Nunca lanza.
+ * `ventaAbierta: true` (superficies de VENTA) quita los que ya cerraron su venta (`ventaCerradaDeItem`); sin
+ * eso devuelve todos los vigentes (quien YA abonó, la cola de comprobantes, el seguimiento de la escuela).
  */
-export async function serviciosDeAnuncio(schoolId: string, ahora = Date.now()): Promise<ItemConFicha[]> {
+export async function serviciosDeAnuncio(
+    schoolId: string, ahora = Date.now(), opciones: { ventaAbierta?: boolean } = {},
+): Promise<ItemConFicha[]> {
     const leer = (cols: string) => supabase.from('school_tournament_items')
         .select(cols).eq('school_id', schoolId).eq('active', true).is('event_id', null).limit(50);
     try {
@@ -196,7 +261,29 @@ export async function serviciosDeAnuncio(schoolId: string, ahora = Date.now()): 
         if (error && esMigracionPendiente(error)) ({ data, error } = await leer(COLUMNAS_M2));
         if (error && esMigracionPendiente(error)) ({ data, error } = await leer(COLUMNAS));
         if (error || !Array.isArray(data)) return [];
-        return (data as unknown as ItemConFicha[]).filter((it) => servicioVigente(it, ahora));
+        const vigentes = await marcarCuposLlenos(schoolId,
+            // Los ítems solo de la escuela (convocatorias, servicio-solo-escuela) nunca se ofrecen ni se venden por el bot.
+            sinServiciosSoloDeLaEscuela(data as unknown as ItemConFicha[]).filter((it) => servicioVigente(it, ahora)), ahora);
+        return vigentes.filter((it) => !(opciones.ventaAbierta && ventaCerradaDeItem(it, ahora)));
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * (2026-11-25) Los servicios del catálogo que YA NO están vigentes (inactivos o terminados; sin los de un evento,
+ * que no son servicios de venta). Solo id, nombre, tipo y fechas: sirven para reconocer de qué era una campaña o
+ * un anuncio viejo y NO venderlo ni describirlo (Monster: la clínica, `active=false` desde el 22-nov, seguía
+ * saliendo en la respuesta al «Sí» de sus campañas). Nunca lanza ([] ante un error).
+ */
+export async function serviciosNoVigentes(schoolId: string, ahora = Date.now()): Promise<ItemConFicha[]> {
+    try {
+        const { data, error } = await supabase.from('school_tournament_items')
+            .select('id, name, kind, active, event_id, starts_at, ends_at')
+            .eq('school_id', schoolId).is('event_id', null)
+            .order('created_at', { ascending: false }).limit(100);
+        if (error || !Array.isArray(data)) return [];
+        return (data as unknown as ItemConFicha[]).filter((it) => !servicioVigente(it, ahora));
     } catch {
         return [];
     }
@@ -216,7 +303,8 @@ export async function servicioDeAnuncioPorId(schoolId: string, id: string): Prom
         if (error && esMigracionPendiente(error)) ({ data, error } = await leer(COLUMNAS_M2));
         if (error && esMigracionPendiente(error)) ({ data, error } = await leer(COLUMNAS));
         if (error || !Array.isArray(data) || !data[0]) return null;
-        return data[0] as unknown as ItemConFicha;
+        if (esServicioSoloDeLaEscuela(data[0] as unknown as ItemConFicha)) return null;
+        return (await marcarCuposLlenos(schoolId, [data[0] as unknown as ItemConFicha]))[0];
     } catch {
         return null;
     }
@@ -494,11 +582,33 @@ export type DecisionAnuncio =
     | { destino: 'varios'; items: ItemConFicha[]; origen: 'anuncio' | 'texto' }
     | {
         destino: 'persona';
-        motivo: 'mapeo' | 'servicio_no_disponible' | 'evento_sin_servicio' | 'sin_precio';
+        motivo: 'mapeo' | 'servicio_no_disponible' | 'evento_sin_servicio' | 'sin_precio' | 'pide_persona' | 'ya_pago' | 'sin_convocatoria';
         evento?: ClaveEvento;
         item?: ItemConFicha;
     }
-    | { destino: 'clase_prueba'; origen: 'mapeo' | 'anuncio' };
+    | { destino: 'clase_prueba'; origen: 'mapeo' | 'anuncio' }
+    /** La convocatoria guiada de la escuela (bot-ofertas con preguntas): la arranca quien llama. */
+    | { destino: 'convocatoria'; origen: 'mapeo' | 'anuncio' };
+
+/** Lo que la escuela ofrece HOY en vez de / además de la clase de prueba (bot-ofertas). */
+export interface ConvocatoriasDeHoy {
+    /** Tiene convocatorias vigentes con preguntas (el flujo guiado de la puerta). */
+    guiada: boolean;
+    /** La clase de prueba se ofrece hoy (sin bloqueo por fecha ni apagada). */
+    claseDisponible: boolean;
+}
+
+/**
+ * Lo que el mensaje pide aparte del anuncio y que el anuncio nunca contesta: `persona` («quiero hablar con
+ * alguien»), `pago` («ya pagué» sin archivo: se le pide el comprobante) y `comprobante` («te envío el
+ * comprobante», o ya hay un archivo en la ráfaga / la cola: lo contesta la cola, el anuncio calla).
+ */
+export type IntencionAparte = 'persona' | 'pago' | 'comprobante' | null;
+
+/** ¿El título / texto del anuncio habla de convocatorias (pruebas para entrar a un equipo)? Pura. */
+export function anuncioDeConvocatoria(r: Pick<ReferralAnuncio, 'headline' | 'body'> | null | undefined): boolean {
+    return !!r && /\bconvocatorias?\b/.test(normalizarFrase(`${r.headline ?? ''} \n ${r.body ?? ''}`));
+}
 
 /** ¿Hay que leer el catálogo para decidir? (barato primero: sin evento ni mapeo a servicio, no se lee). Pura. */
 export function necesitaCatalogo(p: {
@@ -506,7 +616,7 @@ export function necesitaCatalogo(p: {
 }): boolean {
     if (p.eleccion?.length) return true;
     if (p.referral) {
-        if (p.mapeo?.destino === 'persona' || p.mapeo?.destino === 'clase_prueba') return false;
+        if (p.mapeo?.destino === 'persona' || p.mapeo?.destino === 'clase_prueba' || p.mapeo?.destino === 'convocatoria') return false;
         if (p.mapeo?.destino === 'servicio') return true;
         return eventosNombrados([p.referral.headline, p.referral.body, p.texto]).length > 0;
     }
@@ -524,40 +634,82 @@ export function decidirDestino(p: {
     texto: string;
     items: ItemConFicha[];
     eleccion?: string[] | null;
+    /** (2026-11-26) Convocatorias guiadas y clase de prueba de hoy. Sin esto, como antes. */
+    convocatorias?: ConvocatoriasDeHoy | null;
+    /** (2026-11-26) Pide una persona o dice que ya pagó: el anuncio no lo contesta. */
+    intencion?: IntencionAparte;
 }): DecisionAnuncio | null {
+    const { referral } = p;
+    if (referral) {
+        // (Monster 2026-11-26) «Quiero hablar con alguien» → una persona; «ya pagué» → que envíe el comprobante (y la
+        // escuela lo ve); el archivo que ya viene lo contesta la cola (null: sigue el bot). Antes contestaban la ficha
+        // del vacacional o «no tengo los datos del torneo».
+        if (p.intencion === 'comprobante') return null;
+        if (p.intencion === 'pago') return { destino: 'persona', motivo: 'ya_pago' };
+        if (p.intencion === 'persona') return { destino: 'persona', motivo: 'pide_persona' };
+        const d = decidirPorAnuncio({ ...p, referral });
+        const conv = p.convocatorias;
+        if (d.destino === 'convocatoria') return conv?.guiada ? d : { destino: 'persona', motivo: 'sin_convocatoria' };
+        if (!conv?.guiada) return d;
+        // El anuncio está mapeado a un servicio VIGENTE (el vacacional): su ficha, como siempre.
+        if (d.destino === 'servicio' && d.origen === 'mapeo') return d;
+        // Lo que iba a una persona por falta de servicio («no tengo los datos del torneo»): la convocatoria.
+        if (d.destino === 'persona' && (d.motivo === 'evento_sin_servicio' || d.motivo === 'servicio_no_disponible')) {
+            return { destino: 'convocatoria', origen: 'anuncio' };
+        }
+        // El embudo de la clase de prueba con la clase cerrada hoy: la convocatoria.
+        if (d.destino === 'clase_prueba' && !conv.claseDisponible) return { destino: 'convocatoria', origen: d.origen };
+        // Un anuncio de convocatorias sin mapeo: la convocatoria, aunque una palabra suelta calce con otro servicio.
+        if ((d.destino === 'servicio' || d.destino === 'varios' || d.destino === 'clase_prueba') && anuncioDeConvocatoria(referral)) {
+            return { destino: 'convocatoria', origen: 'anuncio' };
+        }
+        return d;
+    }
+    return decidirSinAnuncio(p);
+}
+
+/** El destino de un mensaje que vino de un anuncio, sin las convocatorias ni lo que pide aparte. Pura. */
+function decidirPorAnuncio(p: {
+    referral: ReferralAnuncio; mapeo: MapeoAnuncio | null; texto: string; items: ItemConFicha[];
+}): DecisionAnuncio {
     const { referral, mapeo, texto: msg, items } = p;
+    if (mapeo?.destino === 'persona') return { destino: 'persona', motivo: 'mapeo' };
+    if (mapeo?.destino === 'convocatoria') return { destino: 'convocatoria', origen: 'mapeo' };
+    if (mapeo?.destino === 'clase_prueba') return { destino: 'clase_prueba', origen: 'mapeo' };
+    if (mapeo?.destino === 'servicio' && mapeo.servicioId) {
+        const it = items.find((x) => x.id === mapeo.servicioId);
+        return it ? { destino: 'servicio', item: it, origen: 'mapeo' } : { destino: 'persona', motivo: 'servicio_no_disponible' };
+    }
+    const inf = inferirServicio([referral.headline, referral.body, msg], items);
+    if (inf.tipo === 'uno') return { destino: 'servicio', item: inf.item, origen: 'anuncio' };
+    if (inf.tipo === 'varios') return { destino: 'varios', items: inf.items, origen: 'anuncio' };
+    // El anuncio habla de una clínica / un vacacional que ya no está activo: nunca el embudo de la clase.
+    if (inf.tipo === 'evento_sin_servicio') return { destino: 'persona', motivo: 'evento_sin_servicio', evento: inf.evento };
+    // Mapeado a «servicio» sin decir cuál y el anuncio no lo nombra: si la escuela tiene uno solo, ese.
+    if (mapeo?.destino === 'servicio') {
+        return items.length === 1
+            ? { destino: 'servicio', item: items[0], origen: 'mapeo' }
+            : { destino: 'persona', motivo: 'servicio_no_disponible' };
+    }
+    return { destino: 'clase_prueba', origen: 'anuncio' };
+}
+
+/** Sin anuncio: la lista de la vez pasada o un servicio nombrado. Pura. */
+function decidirSinAnuncio(p: {
+    texto: string; items: ItemConFicha[]; eleccion?: string[] | null;
+}): DecisionAnuncio | null {
+    const { texto: msg, items } = p;
     // Una empresa que quiere patrocinar («quiero patrocinar la clínica», «mi marca») no es un participante: sin ficha ni precio.
-    if (!referral && esConsultaDePatrocinio(msg)) return null;
+    if (esConsultaDePatrocinio(msg)) return null;
 
     // Contesta la lista de la vez pasada («2», «la de armadores»).
-    if (!referral && p.eleccion?.length) {
+    if (p.eleccion?.length) {
         const ofrecidos = p.eleccion.map((id) => items.find((it) => it.id === id)).filter((x): x is ItemConFicha => !!x);
         const n = numeroElegido(msg, ofrecidos.length);
         if (n) return { destino: 'servicio', item: ofrecidos[n - 1], origen: 'eleccion' };
         const palabras = new Set(normalizarFrase(msg).split(' '));
         const porNombre = ofrecidos.filter((it) => tokensDistintivos(it.name).some((k) => palabras.has(k)));
         if (porNombre.length === 1) return { destino: 'servicio', item: porNombre[0], origen: 'eleccion' };
-    }
-
-    if (referral) {
-        if (mapeo?.destino === 'persona') return { destino: 'persona', motivo: 'mapeo' };
-        if (mapeo?.destino === 'clase_prueba') return { destino: 'clase_prueba', origen: 'mapeo' };
-        if (mapeo?.destino === 'servicio' && mapeo.servicioId) {
-            const it = items.find((x) => x.id === mapeo.servicioId);
-            return it ? { destino: 'servicio', item: it, origen: 'mapeo' } : { destino: 'persona', motivo: 'servicio_no_disponible' };
-        }
-        const inf = inferirServicio([referral.headline, referral.body, msg], items);
-        if (inf.tipo === 'uno') return { destino: 'servicio', item: inf.item, origen: 'anuncio' };
-        if (inf.tipo === 'varios') return { destino: 'varios', items: inf.items, origen: 'anuncio' };
-        // El anuncio habla de una clínica / un vacacional que ya no está activo: nunca el embudo de la clase.
-        if (inf.tipo === 'evento_sin_servicio') return { destino: 'persona', motivo: 'evento_sin_servicio', evento: inf.evento };
-        // Mapeado a «servicio» sin decir cuál y el anuncio no lo nombra: si la escuela tiene uno solo, ese.
-        if (mapeo?.destino === 'servicio') {
-            return items.length === 1
-                ? { destino: 'servicio', item: items[0], origen: 'mapeo' }
-                : { destino: 'persona', motivo: 'servicio_no_disponible' };
-        }
-        return { destino: 'clase_prueba', origen: 'anuncio' };
     }
 
     if (!consultaDeServicio(msg)) return null;
@@ -584,7 +736,7 @@ export interface PrecioDeServicio {
     abono: number | null;
     abonoPct: number | null;
     /** Con opciones (1, 2, 3 o 4 semanas): una línea por opción. */
-    opciones: { etiqueta: string; precio: number }[];
+    opciones: { etiqueta: string; precio: number; precioAfiliado?: number }[];
 }
 
 /**
@@ -617,9 +769,16 @@ export function precioAntesDelTramo(item: ItemDeServicio, o: { afiliado: boolean
 
 /** El precio de hoy, el tramo que sigue, el abono y las opciones. `hoy` = 'YYYY-MM-DD' (Bogotá). Pura. */
 export function precioDelServicio(item: ItemDeServicio, o: { afiliado: boolean; hoy: string }): PrecioDeServicio {
-    const opciones = opcionesDelItem(item)
-        .map((op) => ({ etiqueta: op.etiqueta, precio: precioVigente(item, { afiliado: o.afiliado, hoy: o.hoy, opcion: op }) }))
-        .filter((x): x is { etiqueta: string; precio: number } => x.precio !== null);
+    // F1-01/F10-03: solo las opciones que hoy todavía caben (la 4.ª semana no se ofrece el 3-dic).
+    const opciones = opcionesVigentes(item, o.hoy)
+        .map((op) => {
+            const precio = precioVigente(item, { afiliado: o.afiliado, hoy: o.hoy, opcion: op });
+            // (2026-11-18, Monster: vacacional) A quien no es afiliado también se le dice el valor de afiliado de la opción
+            // (sale de la ficha): así quien ya entrena en el club paga lo suyo y el comprobante cuadra.
+            const pa = !o.afiliado ? precioVigente(item, { afiliado: true, hoy: o.hoy, opcion: op }) : null;
+            return { etiqueta: op.etiqueta, precio, ...(pa !== null && precio !== null && pa < precio && Number(op.precio_afiliado) > 0 ? { precioAfiliado: pa } : {}) };
+        })
+        .filter((x): x is { etiqueta: string; precio: number; precioAfiliado?: number } => x.precio !== null);
     const hoy = precioVigente(item, { afiliado: o.afiliado, hoy: o.hoy });
     // Con precio de afiliado (del ítem o de sus opciones) el afiliado paga ese, sin importar la fecha.
     const deAfiliado = o.afiliado && (Number(item.precio_afiliado) > 0
@@ -663,7 +822,7 @@ function descripcion(t: string | null | undefined): string | null {
 export function lineasDeValor(p: PrecioDeServicio): string[] {
     const lineas: string[] = [];
     if (p.opciones.length) {
-        lineas.push(`Valores${p.deAfiliado ? ' de afiliado' : ''}:`, ...p.opciones.map((o) => `• ${o.etiqueta}: *${cop(o.precio)}*`));
+        lineas.push(`Valores${p.deAfiliado ? ' de afiliado' : ''}:`, ...p.opciones.map((o) => `• ${o.etiqueta}: *${cop(o.precio)}*${o.precioAfiliado ? ` (afiliados *${cop(o.precioAfiliado)}*)` : ''}`));
     } else if (p.hoy !== null) {
         if (p.deAfiliado) lineas.push(`Tu valor como afiliado: *${cop(p.hoy)}*${p.antes ? ` (antes ${cop(p.antes)})` : ''}`);
         else {
@@ -712,7 +871,9 @@ export function textoFichaDeServicio(
             : completo;
         // El precio de afiliado no está en el texto público: solo lo ve quien es de una
         // familia del club (el bot lo sabe por el número).
-        const lineaAfiliado = precio.deAfiliado && precio.hoy !== null
+        // (2026-11-22) Con opciones (semanas del vacacional) `precio.hoy` es el precio BASE del ítem, no el de
+        // afiliado: decía «Como afiliado, tu valor es $100.000» cuando el suyo era $80.000, $120.000 o $150.000.
+        const lineaAfiliado = precio.deAfiliado && precio.hoy !== null && !precio.opciones.length
             ? `Como afiliado del club, tu valor es *${cop(precio.hoy)}*.` : null;
         return [cuerpo, lineaAfiliado, cierre].filter(Boolean).join('\n\n');
     }
@@ -736,6 +897,11 @@ export function textoVariosServicios(items: { item: ItemConFicha; precio: Precio
 /** A una persona, con la razón dicha con claridad (nunca silencio). Pura. */
 export function textoAPersona(d: Extract<DecisionAnuncio, { destino: 'persona' }>): string {
     const cierre = 'Ya le pasé tu mensaje a la escuela y alguien te responde por aquí 🙌';
+    if (d.motivo === 'pide_persona') return 'Claro 🙌 Ya le pasé tu mensaje a la escuela para que te llamen o te escriban por aquí.';
+    if (d.motivo === 'ya_pago') {
+        return '¡Gracias por avisar! Envíame por aquí la foto del comprobante con el nombre completo del deportista y la escuela te lo confirma 🙌';
+    }
+    if (d.motivo === 'sin_convocatoria') return '¡Gracias por escribirnos! La escuela te responde por aquí 🙌';
     if (d.motivo === 'evento_sin_servicio' && d.evento) {
         const nombre = EVENTOS.find((e) => e.clave === d.evento)?.nombre ?? 'eso';
         const deEso = nombre.startsWith('el ') ? `del ${nombre.slice(3)}` : `de ${nombre}`;
@@ -787,6 +953,13 @@ export interface CtxAnuncio {
     /** El embudo de la clase de prueba (false = la escuela no lo tiene). */
     iniciarEmbudo: () => Promise<boolean>;
     /**
+     * (2026-11-26) Las convocatorias guiadas de la escuela: `hoy` dice si las hay y si la clase de prueba se ofrece
+     * hoy (solo se pregunta con anuncio); `iniciar` arranca el flujo guiado (false = no salió). Sin esto, como antes.
+     */
+    convocatorias?: { hoy: () => Promise<ConvocatoriasDeHoy>; iniciar: () => Promise<boolean> };
+    /** (2026-11-26) Lo que el mensaje pide aparte del anuncio («hablar con alguien», «ya pagué»). */
+    intencion?: IntencionAparte;
+    /**
      * Fase F-a (whatsapp-formulario-servicio): después de la ficha, el formulario de
      * inscripción si la escuela lo tiene PUBLICADO, prendido y sano. true = salió (o
      * se intentó: si no abre, el respaldo sigue por chat). Sin esto, el chat de hoy.
@@ -799,7 +972,7 @@ export interface CtxAnuncio {
     ahora?: () => Date;
 }
 
-export type ResultadoAnuncio = 'anuncio_servicio' | 'anuncio_varios' | 'anuncio_persona' | 'anuncio_embudo';
+export type ResultadoAnuncio = 'anuncio_servicio' | 'anuncio_varios' | 'anuncio_persona' | 'anuncio_embudo' | 'anuncio_convocatoria';
 
 /** Marca del saliente: con esto el seguimiento y los frenos lo reconocen. */
 export const MARCA_DESTINO = 'destino_anuncio';
@@ -839,7 +1012,9 @@ export async function atenderDestinoDeAnuncio(
 
     const mapeo = referral?.sourceId ? await ctx.mapeo(referral.sourceId) : null;
     const items = necesitaCatalogo({ referral, mapeo, texto: msg, eleccion }) ? await ctx.servicios() : [];
-    const decision = decidirDestino({ referral, mapeo, texto: msg, items, eleccion });
+    const convocatorias = referral && ctx.convocatorias && !ctx.intencion
+        ? await ctx.convocatorias.hoy().catch(() => null) : null;
+    const decision = decidirDestino({ referral, mapeo, texto: msg, items, eleccion, convocatorias, intencion: ctx.intencion ?? null });
     if (!decision) return null;
     const anuncio = atribucionDe(referral);
     const base = {
@@ -857,18 +1032,32 @@ export async function atenderDestinoDeAnuncio(
         return 'anuncio_embudo';
     }
 
+    // La convocatoria guiada (una pregunta a la vez con botones; la escuela confirma el cupo). Si no sale, una
+    // persona con una línea neutra: nunca el embudo de la clase ni «no tengo los datos».
+    let aPersona: Extract<DecisionAnuncio, { destino: 'persona' }> | null = decision.destino === 'persona' ? decision : null;
+    if (decision.destino === 'convocatoria') {
+        if (ctx.convocatorias && await ctx.convocatorias.iniciar().catch(() => false)) return 'anuncio_convocatoria';
+        aPersona = { destino: 'persona', motivo: 'sin_convocatoria' };
+    }
+
     const hoy = hoyBogota((ctx.ahora ?? (() => new Date()))().getTime());
 
-    if (decision.destino === 'persona') {
+    if (aPersona) {
         await ctx.guardarLead({ estado: 'nuevo', servicio: null, anuncio });
         const saludo = await ctx.saludo();
-        await ctx.enviar(`${saludo ? `${saludo}\n\n` : ''}${textoAPersona(decision)}`, { ...base, motivo_destino: decision.motivo });
+        await ctx.enviar(`${saludo ? `${saludo}\n\n` : ''}${textoAPersona(aPersona)}`,
+            { ...base, [MARCA_DESTINO]: 'persona', motivo_destino: aPersona.motivo });
         await ctx.avisarEscuela(detalleParaLaEscuela(referral, msg,
-            decision.motivo === 'evento_sin_servicio' ? 'nombra un servicio que no está activo en el catálogo'
-                : decision.motivo === 'servicio_no_disponible' ? 'el servicio del anuncio ya no está activo'
-                    : 'la escuela pidió atender este anuncio en persona'));
+            aPersona.motivo === 'evento_sin_servicio' ? 'nombra un servicio que no está activo en el catálogo'
+                : aPersona.motivo === 'servicio_no_disponible' ? 'el servicio del anuncio ya no está activo'
+                    : aPersona.motivo === 'pide_persona' ? 'pide hablar con una persona'
+                        : aPersona.motivo === 'ya_pago' ? 'dice que ya pagó: se le pidió el comprobante'
+                        : aPersona.motivo === 'sin_convocatoria' ? 'el anuncio es de convocatorias y hoy no hay convocatorias vigentes en el bot'
+                            : 'la escuela pidió atender este anuncio en persona'));
         return 'anuncio_persona';
     }
+    // (Ya atendidos arriba: persona siempre, convocatoria siempre deja `aPersona` o sale.)
+    if (decision.destino === 'persona' || decision.destino === 'convocatoria') return null;
 
     // La misma ficha no se repite en 24 h: lo que pregunte después lo atiende el seguimiento.
     // Si pregunta un detalle (edad, nivel, fecha, lugar) se le contesta con el pedazo del texto

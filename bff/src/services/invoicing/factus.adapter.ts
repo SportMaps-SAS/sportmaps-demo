@@ -43,6 +43,7 @@ import {
     ProviderConfig,
     PacTransportError,
     pacJsonFetch,
+    validarBaseUrlFactus,
     defaultMunicipalityLegacyId,
     resolvePaymentMethodCode,
 } from './types';
@@ -67,7 +68,7 @@ interface CachedToken { token: string; expiresAt: number; }
 const tokenCache = new Map<string, CachedToken>();
 
 function baseUrl(cfg: ProviderConfig): string {
-    return cfg.credentials.base_url || (cfg.sandbox ? SANDBOX_URL : PROD_URL);
+    return cfg.credentials.base_url ? validarBaseUrlFactus(cfg.credentials.base_url) : (cfg.sandbox ? SANDBOX_URL : PROD_URL);
 }
 
 async function getToken(cfg: ProviderConfig): Promise<string> {

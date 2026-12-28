@@ -831,7 +831,12 @@ router.put(
           if (!req.body.allow_duplicate) {
             const [kids, unreg] = await Promise.all([
               supabase.from('children').select('id, full_name').eq('school_id', schoolId).eq('doc_number', rawNumber).neq('id', id).limit(1),
-              supabase.from('unregistered_athletes').select('id, full_name').eq('school_id', schoolId).eq('doc_number', rawNumber).neq('id', id).limit(1),
+              // Se ignora la ficha vieja que el atleta dejó al pasarse a la cuenta del
+              // acudiente (inactiva y con linked_profile_id): es la MISMA persona. Sin
+              // esto, editar a cualquier atleta que vino de Excel daba «ya existe otro»
+              // con su propio nombre (Besser, Martina Rojas, 2026-12-02; 79 casos).
+              supabase.from('unregistered_athletes').select('id, full_name').eq('school_id', schoolId).eq('doc_number', rawNumber).neq('id', id)
+                .or('is_active.eq.true,linked_profile_id.is.null').limit(1),
             ]);
             const dup = (kids.data?.[0] ?? unreg.data?.[0]) as { id: string; full_name: string } | undefined;
             if (dup) {
@@ -1198,12 +1203,14 @@ router.put(
               await applyAthleteFilter(
                 supabase.from('payments').update({ status: 'cancelled', updated_at: new Date().toISOString() })
                   .eq('school_id', schoolId).not('team_id', 'is', null).is('offering_plan_id', null).eq('status', 'pending')
+                  .or(PLAN_PERIOD_CHARGE_FILTER) // solo mensualidad: torneo, inscripción, etc. no se tocan
               );
             } else if (oldTeamId && oldTeamId !== enrollment.team_id) {
               // Equipo cambió: cancelar pagos pending del equipo anterior
               await applyAthleteFilter(
                 supabase.from('payments').update({ status: 'cancelled', updated_at: new Date().toISOString() })
                   .eq('school_id', schoolId).eq('team_id', oldTeamId).eq('status', 'pending')
+                  .or(PLAN_PERIOD_CHARGE_FILTER) // solo mensualidad: torneo, inscripción, etc. no se tocan
               );
               // Crear pago nuevo para el equipo nuevo (solo si tiene cuota > 0).
               // Igual que en el cambio de plan: el cobro va al mes en que se
@@ -1223,6 +1230,7 @@ router.put(
               await applyAthleteFilter(
                 supabase.from('payments').update({ status: 'cancelled', updated_at: new Date().toISOString() })
                   .eq('school_id', schoolId).eq('team_id', oldTeamId || enrollment.team_id).eq('status', 'pending')
+                  .or(PLAN_PERIOD_CHARGE_FILTER) // solo mensualidad: torneo, inscripción, etc. no se tocan
               );
             } else {
               // Mismo equipo: actualizar SOLO el monto de los cobros pendientes.
@@ -1238,6 +1246,7 @@ router.put(
                   applyAthleteFilter(
                     supabase.from('payments').select('id, discount_pct, sibling_discount_applied, amount')
                       .eq('school_id', schoolId).eq('team_id', oldTeamId || enrollment.team_id).eq('status', 'pending')
+                      .or(PLAN_PERIOD_CHARGE_FILTER) // solo mensualidad: torneo, inscripción, etc. no se tocan
                   ),
                   teamFee,
                 );

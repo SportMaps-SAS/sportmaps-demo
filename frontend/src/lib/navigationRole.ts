@@ -20,8 +20,9 @@ export function roleForNavigation(
   const esPlataforma = profileRole === 'admin' || profileRole === 'super_admin';
   // facility_manager (dueño de espacios, school_type 'venue'): su membresía es
   // 'owner' de la escuela-venue, que daría el menú de academia. El rol del
-  // PERFIL manda para que vea el menú corto de canchas.
-  if (esPlataforma || profileRole === 'personal_trainer' || profileRole === 'facility_manager') {
+  // PERFIL manda para que vea el menú corto de canchas. Igual el organizador
+  // (escuela 'event_organizer', membresía 'owner'): sin esto veía el menú de academia.
+  if (esPlataforma || profileRole === 'personal_trainer' || profileRole === 'facility_manager' || profileRole === 'organizer') {
     return profileRole ?? undefined;
   }
   if (membershipRole === 'admin') return 'school_admin';

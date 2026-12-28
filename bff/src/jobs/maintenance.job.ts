@@ -6,7 +6,9 @@ import {
     copToCents,
 } from '../services/wompi.service';
 import { reprocessOrphanWebhooks } from '../services/webhook-reprocess.service';
-import { autoEmitPendingInvoices, autoEmitPendingMarketplaceInvoices, autoEmitPendingOrders, reconcilePendingInvoices, FACTURA_ATASCADA_HORAS } from '../services/invoicing.service';
+import { tocaAvisarBloqueoPac, mensajeBloqueoPac } from '../services/invoicing/bloqueo-pac-aviso';
+import { enviarAvisosConfirmarFactura } from './factura-confirmar-avisos.job';
+import { autoEmitPendingInvoices, autoEmitRezagoPorEscuela, autoEmitPendingMarketplaceInvoices, autoEmitPendingOrders, reconcilePendingInvoices, FACTURA_ATASCADA_HORAS } from '../services/invoicing.service';
 
 import { runGlosaNotifications } from './glosa-notifications.job';
 import { isStoreEnabled } from '../services/store-flag.service';
@@ -29,6 +31,11 @@ import { runWhatsAppQueue } from './whatsapp-queue.job';
 import { runWhatsAppPaymentOutcome } from './whatsapp-payment-outcome.job';
 import { runReceiptReviewAlerts } from './receipt-review-alerts.job';
 import { runPagosPorValidar, pagosPorValidarActivo, type Tramo as TramoPagosPorValidar } from './pagos-por-validar.job';
+import { runResumenCuentas, resumenCuentasActivo } from './resumen-cuentas.job';
+import { runReleerLecturas, releerLecturasActivo } from './releer-lecturas-fallidas.job';
+import { runCentinelaNegocio, centinelaNegocioActivo } from './centinela-negocio.job';
+import { runSilencioMarcaciones, silencioMarcacionesActivo } from './silencio-marcaciones.job';
+import { runSolicitudesUnionAvisos, solicitudesUnionAvisosActivo } from './solicitudes-union-avisos.job';
 import { runAcuerdosRecordatorios, correrMantenimientoAcuerdos } from './acuerdos-de-pago-recordatorios.job';
 import { runBienvenidaEscuelas } from './bienvenida-escuelas.job';
 import { runWhatsAppMantenimiento } from './whatsapp-mantenimiento.job';
@@ -45,9 +52,11 @@ import { runRecordatorioCortesia } from '../services/recordatorio-cortesia.servi
 import { runCortesiaVencida } from '../services/cortesia-vencida.service';
 import { runSeguimientoNocheCortesia, detectarInscripcionesDeLeads } from '../services/prospecto-ciclo-clase.service';
 import { runPlanChangeDetector } from './plan-change-detector.job';
+import { runAddonCharges } from './addon-charges.job';
 
 /** Último aviso de factura atascada por dueño (memoria del proceso; se reinicia con el deploy). */
 const ultimoAvisoFacturaAtascada = new Map<string, number>();
+const ultimoAvisoBloqueoPac = new Map<string, number>();
 
 /**
  * Inicia los trabajos de mantenimiento programados para el BFF.
@@ -287,6 +296,28 @@ export function initMaintenanceJobs() {
     console.log('[CRON] Conciliacion de pagos registrada para las 03:30 COT.');
 
     // ────────────────────────────────────────────────────────────────────────
+    // Limpieza del conector MCP (migración 20261218120552): borra tokens vencidos
+    // hace más de 24 h y clientes registrados hace más de 7 días que nunca
+    // tuvieron una conexión (el registro de clientes es abierto). Una sola
+    // llamada, idempotente: que la corran varios BFF sobre la misma base no daña
+    // nada. 04:10 COT.
+    // ────────────────────────────────────────────────────────────────────────
+    cron.schedule('10 4 * * *', async () => {
+        try {
+            const { data, error } = await supabase.rpc('mcp_limpieza');
+            if (error) {
+                console.error('[CRON] mcp_limpieza error:', error.message);
+                return;
+            }
+            const r = (Array.isArray(data) ? data[0] : data) as { tokens_borrados?: number; clientes_borrados?: number } | null;
+            console.log(`[CRON] mcp_limpieza: tokens=${r?.tokens_borrados ?? 0} clientes=${r?.clientes_borrados ?? 0}`);
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en mcp_limpieza:', err?.message || err);
+        }
+    }, { timezone: 'America/Bogota' });
+
+    // ────────────────────────────────────────────────────────────────────────
     // Auto-facturación electrónica (trigger automático). Cada 15 min emite la
     // factura de los pagos 'paid' recientes de escuelas con facturador activo
     // que aún no tienen documento. Idempotente; cubre todos los caminos a
@@ -300,9 +331,37 @@ export function initMaintenanceJobs() {
             if (r.scanned > 0) {
                 console.log(`[CRON] Auto-facturación (escuela): scanned=${r.scanned} emitted=${r.emitted} skipped=${r.skipped} failed=${r.failed}`);
             }
+            // El PAC frenó a una escuela por una factura sin enviar a la DIAN: avisar (máx. una vez cada 6 h por escuela).
+            for (const escuela of r.bloqueadas ?? []) {
+                if (!tocaAvisarBloqueoPac(ultimoAvisoBloqueoPac.get(escuela))) continue;
+                ultimoAvisoBloqueoPac.set(escuela, Date.now());
+                const msg = mensajeBloqueoPac(escuela);
+                console.error(msg);
+                Sentry.captureMessage(msg, 'error');
+            }
         } catch (err: any) {
             Sentry.captureException(err);
             console.error('[CRON] Error en auto-facturación (escuela):', err?.message || err);
+        }
+        // Rezago opt-in por escuela (config.facturar_desde): una vez por hora por escuela.
+        try {
+            const rz = await autoEmitRezagoPorEscuela();
+            if (rz.escuelas > 0) {
+                console.log(`[CRON] Rezago de facturas: escuelas=${rz.escuelas} emitted=${rz.emitted} skipped=${rz.skipped} failed=${rz.failed}`);
+            }
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en rezago de facturas:', err?.message || err);
+        }
+        // Aviso único «confirma tus datos de factura» (plantilla factura_confirmar_datos).
+        try {
+            const av = await enviarAvisosConfirmarFactura();
+            if (av.leidas > 0) {
+                console.log(`[CRON] Avisos de factura: leidas=${av.leidas} enviados=${av.enviados} descartados=${av.descartados} pendientes=${av.pendientes}`);
+            }
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en avisos de factura:', err?.message || err);
         }
         try {
             const rm = await autoEmitPendingMarketplaceInvoices();
@@ -567,6 +626,21 @@ export function initMaintenanceJobs() {
         }
     });
 
+    // Retoma tras el silencio por la escuela (Monster 2026-12-01): la familia preguntó, el bot calló porque el club
+    // había escrito, y nadie del club contestó en 15 min. Cada 2 min (sale entre los 15 y los 17 min). Solo las
+    // integraciones de WHATSAPP_RETOMA_INTEGRACIONES; sin la env no lee nada. Mismo interruptor: solo prod.
+    cron.schedule('*/2 * * * *', async () => {
+        if (process.env.DISABLE_WHATSAPP_QUEUE_CRON === 'true') return;
+        try {
+            const { revisarRetomasTrasSilencio } = await import('../services/whatsapp-retoma-silencio');
+            const r = await revisarRetomasTrasSilencio();
+            if (r.retomadas) console.log(`[CRON] WhatsApp: ${r.retomadas} conversación(es) retomada(s) tras el silencio.`);
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en la retoma tras el silencio de WhatsApp:', err?.message || err);
+        }
+    });
+
     // Seguimiento de ~20 h al interesado que dejó de escribir (ventana abierta,
     // sin plantilla). Mismo interruptor: solo prod. De 8 a 20 h lo filtra el job.
     cron.schedule('7,22,37,52 * * * *', async () => {
@@ -577,9 +651,28 @@ export function initMaintenanceJobs() {
             if (r.enviados || r.fallidos) {
                 console.log(`[CRON] WhatsApp: seguimiento 20 h — ${r.enviados} enviado(s), ${r.fallidos} con error.`);
             }
+            // (2026-12-01) Y a quien recibió la convocatoria y no contestó (2 h y 20 h, horario de la Ley 2300).
+            const { runSeguimientoConvocatorias } = await import('../services/whatsapp-convocatoria-seguimiento.service');
+            const c = await runSeguimientoConvocatorias();
+            if (c.enviados || c.fallidos) {
+                console.log(`[CRON] WhatsApp: seguimiento de convocatorias — ${c.enviados} enviado(s), ${c.fallidos} con error.`);
+            }
         } catch (err: any) {
             Sentry.captureException(err);
             console.error('[CRON] Error en el seguimiento de 20 h de prospectos:', err?.message || err);
+        }
+    });
+
+    // Barrido de respaldo de «Por clasificar»: ningún comprobante con monto se queda sin dueño (Monster, 2026-12-03).
+    cron.schedule('*/10 * * * *', async () => {
+        if (process.env.DISABLE_WHATSAPP_QUEUE_CRON === 'true') return;
+        try {
+            const { runPorClasificarBarrido } = await import('./whatsapp-por-clasificar-barrido.job');
+            const n = await runPorClasificarBarrido();
+            if (n) console.log(`[CRON] Por clasificar: el barrido recogió ${n} comprobante(s).`);
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en el barrido de Por clasificar:', err?.message || err);
         }
     });
 
@@ -666,7 +759,7 @@ export function initMaintenanceJobs() {
     // comprobantes, ~20 en verde, el dueño entró y no aprobó ninguno). Este
     // manda UN resumen por escuela: correo branded + in-app (+ WhatsApp de
     // plataforma, apagado). 07:30 si hay pendientes; 17:00 solo si alguno lleva
-    // más de 48 h. Idempotente por escuela + día + tramo con la reserva en
+    // más de 24 h. Idempotente por escuela + día + tramo con la reserva en
     // email_sends (los 3 BFF y los reinicios no duplican).
     //
     // Solo producción (`pagosPorValidarActivo`: NODE_ENV=production, porque dev
@@ -691,6 +784,101 @@ export function initMaintenanceJobs() {
     console.log(pagosPorValidarActivo()
         ? '[CRON] Resumen de pagos por validar registrado (07:30 y 17:00 COT).'
         : '[CRON] Resumen de pagos por validar APAGADO en este servidor (solo NODE_ENV=production; o DISABLE_PAGOS_POR_VALIDAR=true).');
+
+    // ────────────────────────────────────────────────────────────────────────
+    // Solicitudes de unión por código sin atender → WhatsApp de plataforma a la
+    // administración de la escuela, y recordatorio a las 24 h — cada 10 min.
+    // UN mensaje por escuela (no por solicitud). Solo marca lo que salió de verdad:
+    // sin suscriptores o en silencio nocturno se reintenta. Solo producción;
+    // kill-switch DISABLE_SOLICITUDES_UNION_AVISOS=true.
+    // ────────────────────────────────────────────────────────────────────────
+    cron.schedule('*/10 * * * *', async () => {
+        if (!solicitudesUnionAvisosActivo()) return;
+        try {
+            const r = await runSolicitudesUnionAvisos();
+            if (r.avisadas > 0) console.log(`[CRON] Solicitudes de unión: ${r.avisadas} escuela(s) avisada(s), ${r.omitidas} omitida(s).`);
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error avisando solicitudes de unión:', err?.message || err);
+        }
+    });
+    console.log(solicitudesUnionAvisosActivo()
+        ? '[CRON] Avisos de solicitudes de unión registrados (cada 10 min).'
+        : '[CRON] Avisos de solicitudes de unión APAGADOS en este servidor (solo NODE_ENV=production; o DISABLE_SOLICITUDES_UNION_AVISOS=true).');
+
+    // ────────────────────────────────────────────────────────────────────────
+    // Relectura de comprobantes sin lectura automática (proveedores de IA caídos o sin saldo):
+    // cada 10 min toma los más viejos y los vuelve a sellar; si el lector sigue caído, se detiene
+    // tras el primer intento. Solo producción; kill-switch DISABLE_RELEER_LECTURAS=true.
+    // ────────────────────────────────────────────────────────────────────────
+    cron.schedule('*/10 * * * *', async () => {
+        if (!releerLecturasActivo()) return;
+        try {
+            const r = await runReleerLecturas();
+            if (r.leidas > 0) console.log(`[CRON] Relectura de comprobantes: ${r.leidas}/${r.intentadas} leído(s).`);
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en la relectura de comprobantes:', err?.message || err);
+        }
+    });
+
+    // ────────────────────────────────────────────────────────────────────────
+    // Centinela de negocio: un correo al día (08:00 COT) a contacto@sportmaps.co con lo atascado
+    // (fallos de proveedores, solicitudes/comprobantes/pagos sin atender). Solo producción;
+    // kill-switch DISABLE_CENTINELA_NEGOCIO=true. Idempotente por día entre los 3 BFF.
+    // ────────────────────────────────────────────────────────────────────────
+    cron.schedule('0 8 * * *', async () => {
+        if (!centinelaNegocioActivo()) return;
+        try {
+            const r = await runCentinelaNegocio();
+            if (r.hallazgos) console.log(`[CRON] Centinela de negocio: ${r.hallazgos} hallazgo(s), correo ${r.resultado}.`);
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en el centinela de negocio:', err?.message || err);
+        }
+    }, { timezone: 'America/Bogota' });
+
+    // ────────────────────────────────────────────────────────────────────────
+    // Silencio de marcaciones: cada 30 min (06:00–21:30 COT) revisa si los lectores de una escuela siguen
+    // dando latido pero ya no llegan marcaciones en una franja en la que suele haberlas (mismo día de la
+    // semana, 4 semanas atrás). Avisa al equipo SportMaps por correo. Nació del apagón de Dreamers del
+    // 2-11 dic 2026 (403 por cambio de IP; el latido iba por otro canal). Solo lectura. Solo producción;
+    // kill-switch DISABLE_SILENCIO_MARCACIONES=true. Idempotente entre los 3 BFF (reserva en email_sends).
+    // ────────────────────────────────────────────────────────────────────────
+    cron.schedule('*/30 6-21 * * *', async () => {
+        if (!silencioMarcacionesActivo()) return;
+        try {
+            await runSilencioMarcaciones();
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en el silencio de marcaciones:', err?.message || err);
+        }
+    }, { timezone: 'America/Bogota' });
+
+    // ────────────────────────────────────────────────────────────────────────
+    // Resumen de cuentas cada 4 horas (07:00, 11:00, 15:00 y 19:00 COT) para las escuelas de
+    // RESUMEN_CUENTAS_ESCUELAS (hoy Monster y Dynasty): por validar + por clasificar, con el valor por cuenta
+    // (Nequi, Daviplata…). Lunes, miércoles y viernes a las 07:00 es el informe completo de la revisión.
+    // Esas escuelas NO reciben además el resumen de arriba. Solo producción; kill-switch
+    // DISABLE_RESUMEN_CUENTAS=true. Idempotente por escuela + día + hora (reserva en email_sends).
+    // ────────────────────────────────────────────────────────────────────────
+    const correrResumenCuentas = async () => {
+        if (!resumenCuentasActivo()) return;
+        try {
+            const r = await runResumenCuentas({});
+            if (r.enviadas || r.fallosCorreo) {
+                console.log(`[CRON] Resumen de cuentas (${r.hora}:00${r.esInforme ? ', informe' : ''}): ${r.enviadas} enviada(s), `
+                    + `${r.fallosCorreo} fallida(s), ${r.sinCorreo} sin correo, ${r.duplicadas} ya enviada(s).`);
+            }
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error en el resumen de cuentas:', err?.message || err);
+        }
+    };
+    cron.schedule('0 7,11,15,19 * * *', () => correrResumenCuentas(), { timezone: 'America/Bogota' });
+    console.log(resumenCuentasActivo()
+        ? '[CRON] Resumen de cuentas registrado (07:00, 11:00, 15:00 y 19:00 COT).'
+        : '[CRON] Resumen de cuentas APAGADO en este servidor (sin RESUMEN_CUENTAS_ESCUELAS, o fuera de producción).');
 
     // ────────────────────────────────────────────────────────────────────────
     // Acuerdos de pago por plazos (docs/specs/campanas-descuento-referidos-y-plazos-por-whatsapp.md §5).
@@ -1317,4 +1505,19 @@ export function initMaintenanceJobs() {
     }, { timezone: 'America/Bogota' });
 
     console.log('[CRON] Detector de cambio de plan registrado (09:20 COT, solo escuelas de PLAN_CHANGE_AUTO_SCHOOL_IDS).');
+
+    // Servicios adicionales mensuales (p. ej. coreografía): emite el cobro del mes en curso.
+    cron.schedule('35 9 * * *', async () => {
+        try {
+            const r = await runAddonCharges();
+            if (r.emitidos > 0 || r.errores > 0) {
+                console.log(`[CRON] Servicios adicionales: escuelas=${r.escuelas} emitidos=${r.emitidos} errores=${r.errores}`);
+            }
+        } catch (err: any) {
+            Sentry.captureException(err);
+            console.error('[CRON] Error emitiendo servicios adicionales:', err?.message || err);
+        }
+    }, { timezone: 'America/Bogota' });
+    console.log('[CRON] Servicios adicionales mensuales registrado (09:35 COT).');
+
 }

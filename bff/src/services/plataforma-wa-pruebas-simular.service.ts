@@ -316,7 +316,7 @@ export async function comprobanteSimulado(
             const { buildVerdictContext } = await import('./receipt-context.service');
             const { evaluateVerdict, normalizeReference } = await import('./receipt-verdict');
             const vctx = await buildVerdictContext(schoolId, {
-                referenceNorm: normalizeReference(ocr.reference), imageSha256: sha,
+                referenceNorm: normalizeReference(ocr.reference), reference: ocr.reference ?? null, imageSha256: sha,
                 expectedAmount: r.esperado ?? r.pago.amount, paymentId: r.pago.id,
             });
             veredicto = evaluateVerdict(ocr, vctx);
@@ -490,6 +490,10 @@ const CUANDO_SALE: Record<ConceptoCobro, string> = {
     recordatorio_clase_prueba: 'víspera de la clase de prueba del embudo (escuela con nombre «clase de prueba»), con la ventana cerrada',
     clase_prueba_cupo_por_vencer: 'el cupo separado de la clase de prueba vence en ~2 h y la ventana ya cerró',
     clase_prueba_reprogramada: 'la sesión de la clase de prueba se canceló (lluvia o el profe): elegir otro horario',
+    cobro_unico_nuevo: 'estado de cuenta: familia con solo cobros únicos (torneo, uniforme…) recién generados',
+    cobro_unico_vence_manana: 'cobranza de un cobro único, el día anterior al vencimiento',
+    cobro_unico_pendiente: 'cobranza de un cobro único que quedó pendiente',
+    factura_confirmar_datos: 'una vez por pagador: la escuela precargó sus datos de factura electrónica y debe confirmarlos',
 };
 
 const normalizarNombre = (s: string) => s.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')

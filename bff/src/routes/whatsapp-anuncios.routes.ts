@@ -7,8 +7,9 @@
  *   PUT    /api/v1/whatsapp/:schoolId/anuncios/:sourceId/destino     { destino, servicio_id?, nota? }
  *   DELETE /api/v1/whatsapp/:schoolId/anuncios/:sourceId/destino     el bot vuelve a inferir por el texto
  *
- * Autorización: administración REAL de esa escuela (`administraEstaEscuela`,
- * como Campañas). El embudo además pasa por el candado de la RPC
+ * Autorización: administración o Community Manager de esa escuela
+ * (`rolDeComunicacion`, como Campañas). A la CM el embudo le llega SIN plata
+ * (D-CM4): `monto` y `pagos_por_motivo[].monto` en null; los conteos sí. El embudo además pasa por el candado de la RPC
  * `wa_embudo_anuncios`, que se llama con el JWT del usuario (ver el servicio).
  * Sin la migración 20261104115612 el GET responde `disponible:false`.
  *
@@ -20,15 +21,28 @@
 
 import { Router, Response } from 'express';
 import { requireAuth, type AuthenticatedRequest } from '../middlewares/authMiddleware';
-import { administraEstaEscuela } from './whatsapp-admin.routes';
+import { rolDeComunicacion, type RolDeComunicacion } from './whatsapp-admin.routes';
 import {
     SOURCE_ID, borrarMapeo, embudoDeAnuncios, guardarMapeo, leerRangoAnuncios, mapeosDeEscuela, sedesDeEscuela,
-    serviciosDeEscuela, validarMapeo,
+    serviciosDeEscuela, validarMapeo, type FilaEmbudo, type MotivoDePago,
 } from '../services/whatsapp-anuncios.service';
 
 const router = Router();
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** D-CM4: la fila del embudo sin montos recaudados (conteos intactos). Pura. */
+export type FilaEmbudoSinMontos = Omit<FilaEmbudo, 'monto' | 'pagos_por_motivo'> & {
+    monto: null;
+    pagos_por_motivo: (Omit<MotivoDePago, 'monto'> & { monto: null })[];
+};
+export function embudoSinMontos(f: FilaEmbudo): FilaEmbudoSinMontos {
+    return {
+        ...f,
+        monto: null,
+        pagos_por_motivo: (Array.isArray(f.pagos_por_motivo) ? f.pagos_por_motivo : []).map((p) => ({ ...p, monto: null })),
+    };
+}
 
 async function autorizar(req: AuthenticatedRequest, res: Response): Promise<string | null> {
     const { schoolId, sourceId } = req.params as { schoolId: string; sourceId?: string };
@@ -36,10 +50,12 @@ async function autorizar(req: AuthenticatedRequest, res: Response): Promise<stri
         res.status(400).json({ error: 'id inválido' });
         return null;
     }
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    const rol = await rolDeComunicacion(req.user.id, schoolId);
+    if (!rol) {
         res.status(403).json({ error: 'forbidden' });
         return null;
     }
+    res.locals.rolComunicacion = rol satisfies RolDeComunicacion;
     return schoolId;
 }
 
@@ -71,8 +87,8 @@ router.get('/:schoolId/anuncios', requireAuth, async (req: AuthenticatedRequest,
             sedes,
             servicios,
             mapeos: mapeos ?? [],
-            anuncios: embudo.anuncios,
-            total: embudo.total,
+            anuncios: res.locals.rolComunicacion === 'cm' ? embudo.anuncios.map(embudoSinMontos) : embudo.anuncios,
+            total: res.locals.rolComunicacion === 'cm' ? embudoSinMontos(embudo.total) : embudo.total,
         });
     } catch (e: any) {
         console.error('[anuncios] embudo falló', { schoolId, err: e?.message });

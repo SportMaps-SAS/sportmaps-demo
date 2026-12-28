@@ -286,7 +286,7 @@
     "util-deprecate": "^1.0.2",
     "vaul": "^0.9.9",
     "victory-vendor": "^36.9.2",
-    "vite": "^5.4.19",
+    "vite": "^6.4.6",
     "vitest": "^4.0.17",
     "w3c-xmlserializer": "^5.0.0",
     "webidl-conversions": "^3.0.1",

@@ -32,10 +32,10 @@ import {
     type ParsedInboundMessage,
 } from '../services/whatsapp.service';
 import {
-    runBotTurn, deliver, atenderDesconocido, mensajesRecientes, SILENCIO_HUMANO_MIN,
+    runBotTurn, deliver, atenderDesconocido, rafagaDelDesconocido, mensajesRecientes, SILENCIO_HUMANO_MIN,
     TEXTO_MIME_RECHAZADO, vocativosDeEscuela, revisarEscalacionesVencidas, revisarRetomas,
     reservarPasoUnaVez, enviarRespuestaStaff, abrirEnBuzon, mensajeConContenido, hablaDeLaEscuela,
-    atenderRespuestaDeFormularioEnBot, seguirPorChatTrasFormularioFallido,
+    atenderRespuestaDeFormularioEnBot, seguirPorChatTrasFormularioFallido, iniciarConvocatoriaDeCampana,
 } from '../services/whatsapp-bot.service';
 import { esRespuestaDeFormulario, sincronizarEstadoDeFlow } from '../services/whatsapp-flows.service';
 import { intencionDeProspecto } from '../services/whatsapp-atencion.service';
@@ -56,7 +56,9 @@ import {
     identificarStaffPorTelefono, procesarMensajeStaff, esDisparadorDeLista, type StaffIdentificado,
 } from '../services/whatsapp-asistencia-staff.service';
 import { atenderRespuestaDeCampana, esPosibleRespuestaDeCampana } from '../services/whatsapp-campana-respuesta.service';
+import { alertarEnvioFallidoDeCuenta, esFalloDeCuenta } from '../services/whatsapp-alerta-envios.service';
 import { atribuirPorTexto } from '../services/whatsapp-atribucion-texto';
+import { pideBajaTotal } from '../services/whatsapp-baja-texto';
 import { motivoConCodigo } from '../services/whatsapp-errores-meta';
 import { atenderAdjuntoEntrante } from '../services/whatsapp-bot-oleada1';
 import { esAliasDeUsuario, nombreConUsuario } from '../services/whatsapp-usuario-meta';
@@ -248,6 +250,12 @@ async function procesarEstados(req: Request, body: any): Promise<void> {
             const siguio = await seguirPorChatTrasFormularioFallido(e.phoneNumberId, e.waMessageId, e.errorCode)
                 .catch(() => false);
             if (siguio) req.log?.warn({ waMessageId: e.waMessageId, codigo: e.errorCode }, 'WhatsApp: el formulario no llegó; sigue por chat');
+            // (2026-11-27) Un rechazo por la CUENTA (#131042 medio de pago, bloqueo, permiso…) afecta todo lo que sale:
+            // alerta a soporte, una vez por integración, código y día.
+            if (esFalloDeCuenta(e.errorCode)) {
+                const alerta = await alertarEnvioFallidoDeCuenta({ phoneNumberId: e.phoneNumberId, codigo: e.errorCode, detalle: e.errorDetail });
+                req.log?.error({ waMessageId: e.waMessageId, codigo: e.errorCode, alerta }, 'WhatsApp: Meta rechaza los envíos de la cuenta');
+            }
         }
     }
 
@@ -501,7 +509,23 @@ async function processInboundMessage(req: Request, msg: ParsedInboundMessage): P
     // La ingesta detecta las palabras de baja (STOP, baja, no molestar…) y ya
     // registró el opt-out. El bot tiene que confirmarlo y NO seguir su flujo
     // normal: a quien pide que no le escriban no se le pregunta el email.
-    const optedOut = (ingest as any)?.opted_out === true;
+    let optedOut = (ingest as any)?.opted_out === true;
+    // Auditoría F3-01/F3-02: la ingesta solo entiende 6 frases exactas. «Ya no quiero mensajes», «no me
+    // escriban más», «parar», «quítenme de la lista»… las reconoce `pideBajaTotal` y registra la baja con
+    // la misma RPC (sin migración). Si el registro falla, NO se finge: sigue el flujo normal.
+    if (!optedOut && msg.type === 'text' && pideBajaTotal(msg.textBody)) {
+        const { error: bajaErr } = await supabase.rpc('wa_register_optin', {
+            p_integration_id: integration.id,
+            p_school_id: integration.school_id,
+            p_contact_wa_id: msg.contactWaId,
+            p_source: 'baja_directa',
+            p_source_ref: msg.waMessageId,
+            p_parent_id: null,
+            p_opt_out: true,
+        });
+        if (bajaErr) req.log?.error({ err: bajaErr, conversationId }, 'WhatsApp: no se pudo registrar la baja por frase');
+        else optedOut = true;
+    }
     if (optedOut) {
         req.log?.info({ conversationId, contactWaId: msg.contactWaId }, 'WhatsApp: opt-out registrado');
     }
@@ -664,7 +688,10 @@ async function handleBotTurn(
     // campaña detrás, el mensaje sigue el camino de siempre. Un STOP que la
     // ingesta ya registró (optedOut) lo confirma el bot como siempre.
     if (esPosibleRespuestaDeCampana(msg) && !(optedOut && !msg.botonId)) {
-        const r = await atenderRespuestaDeCampana({ integration, conversationId, msg })
+        const r = await atenderRespuestaDeCampana({
+            integration, conversationId, msg,
+            iniciarConvocatoria: () => iniciarConvocatoriaDeCampana(integration, conversationId, msg.contactWaId),
+        })
             .catch(() => 'no_aplica' as const);
         if (r !== 'no_aplica') {
             req.log?.info({ conversationId, campana: r }, 'WhatsApp: respuesta a una campaña');
@@ -739,29 +766,58 @@ async function handleBotTurn(
             return;
         }
         if (puertaDelDesconocido) {
-            // `botonId`: los botones de la clase de cortesía (sm_cc_*) se deciden por id.
-            const resultado = await atenderDesconocido(integration, conversationId, msg.contactWaId, msg.textBody,
-                msg.botonId ?? null)
-                .catch((err) => {
-                    req.log?.error({ err: err?.message || err, conversationId }, 'WhatsApp: atenderDesconocido falló');
-                    return 'error' as const;
+            // (2026-12-01, Monster «-h-c») UN turno por RÁFAGA también para el desconocido: «Hola» + «Me interesa ser
+            // parte del equipo de competencia» + «Me podrías dar más información» en 8 s recibían 5 respuestas (la
+            // bienvenida, la convocatoria dos veces y el menú de sedes dos veces): este camino no pasaba por
+            // `correrTurnoAgrupado`. Ahora espera la ráfaga como `lanzarTurno`, se retira si llegó un mensaje más nuevo
+            // y el último contesta con TODO lo que se dijo. Un botón no espera (es una elección explícita).
+            const atender = async (): Promise<void> => {
+                let resultado: string = 'absorbido';
+                // (2026-12-01, auditoría del caso 16) Anotado en la base mientras espera la ráfaga y corre: si el BFF se
+                // reinicia en esa espera, el barrido (`whatsapp-turnos-pendientes`) relanza el turno del desconocido
+                // por su puerta. Antes solo las familias se anotaban y el mensaje del desconocido quedaba sin contestar.
+                await anotarTurno({
+                    waMessageId: msg.waMessageId, conversationId, integrationId: integration.id,
+                    contactWaId: msg.contactWaId, texto: msg.textBody ?? null, optedOut: false,
+                    botonId: msg.botonId ?? null, origen: 'texto',
                 });
-            req.log?.info({ conversationId, resultado }, 'WhatsApp: desconocido');
-            // Salvaguarda (apagada por defecto, por escuela): un turno mudo ante un mensaje con intención avisa a la escuela.
-            // No le escribe al cliente ni guarda su texto (Monster 2026-11-11, @Andrey_0630: 17 h sin respuesta).
-            if (salvaguardaHabilitada(integration.school_id)) {
-                const d = decidirSalvaguarda({
-                    resultado: String(resultado), texto: msg.textBody, botonId: msg.botonId ?? null,
-                    conContenido: (t) => mensajeConContenido(t),
-                    conSenal: (t) => hablaDeLaEscuela(t) || intencionDeProspecto(t),
-                });
-                if (d === 'avisar') {
-                    req.log?.warn?.({ conversationId, resultado }, 'WhatsApp: desconocido sin respuesta; se avisa a la escuela');
-                    await avisarSilencio({ schoolId: integration.school_id, conversationId,
-                        contactWaId: msg.contactWaId, contactName: msg.contactName ?? null })
-                        .catch((err: any) => req.log?.error({ err: err?.message || err, conversationId }, 'WhatsApp: salvaguarda falló'));
+                let turno: Awaited<ReturnType<typeof correrTurnoAgrupado>>;
+                try {
+                    turno = await correrTurnoAgrupado({
+                        conversationId, waMessageId: msg.waMessageId, inmediato: Boolean(msg.botonId), log: req.log as any,
+                        correr: async () => {
+                            // `botonId`: los botones de la clase de cortesía (sm_cc_*) se deciden por id.
+                            const rafaga = msg.botonId ? null : await rafagaDelDesconocido(conversationId, msg.textBody, msg.waMessageId);
+                            resultado = await atenderDesconocido(integration, conversationId, msg.contactWaId, msg.textBody,
+                                msg.botonId ?? null, rafaga)
+                                .catch((err) => {
+                                    req.log?.error({ err: err?.message || err, conversationId }, 'WhatsApp: atenderDesconocido falló');
+                                    return 'error' as const;
+                                });
+                        },
+                    });
+                } finally {
+                    await soltarTurno(msg.waMessageId);
                 }
-            }
+                req.log?.info({ conversationId, resultado, turno }, 'WhatsApp: desconocido');
+                if (turno !== 'corrido') return;
+                // Salvaguarda (apagada por defecto, por escuela): un turno mudo ante un mensaje con intención avisa a la escuela.
+                // No le escribe al cliente ni guarda su texto (Monster 2026-11-11, @Andrey_0630: 17 h sin respuesta).
+                if (salvaguardaHabilitada(integration.school_id)) {
+                    const d = decidirSalvaguarda({
+                        resultado: String(resultado), texto: msg.textBody, botonId: msg.botonId ?? null,
+                        conContenido: (t) => mensajeConContenido(t),
+                        conSenal: (t) => hablaDeLaEscuela(t) || intencionDeProspecto(t),
+                    });
+                    if (d === 'avisar') {
+                        req.log?.warn?.({ conversationId, resultado }, 'WhatsApp: desconocido sin respuesta; se avisa a la escuela');
+                        await avisarSilencio({ schoolId: integration.school_id, conversationId,
+                            contactWaId: msg.contactWaId, contactName: msg.contactName ?? null })
+                            .catch((err: any) => req.log?.error({ err: err?.message || err, conversationId }, 'WhatsApp: salvaguarda falló'));
+                    }
+                }
+            };
+            await enSegundoPlano(msg.botonId ? 0 : ESPERA_RAFAGA_MS, atender, req.log, 'atenderDesconocido');
             return;
         }
         req.log?.info(

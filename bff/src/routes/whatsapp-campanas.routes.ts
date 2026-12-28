@@ -12,7 +12,14 @@
  *   POST /api/v1/whatsapp/:schoolId/campanas/:campanaId/pausar
  *   POST /api/v1/whatsapp/:schoolId/campanas/:campanaId/reanudar
  *
- * Autorización: administración REAL de esa escuela (`administraEstaEscuela`).
+ * Autorización (rol Community Manager, docs/specs/community-manager-y-metricas-meta.md):
+ *   · admin o CM de ESA escuela (`rolDeComunicacion`): ver, crear, simular, reporte,
+ *     aprobar/enviar, pausar y reanudar UNA campaña.
+ *   · solo admin (`administraEstaEscuela`): activar las campañas de la escuela
+ *     (declaración de responsabilidad), pausarlas todas y levantar esa pausa.
+ *   · D-CM3: si `whatsapp_settings.campanas_cm_requiere_aprobacion` es true, la CM
+ *     arma y edita pero aprobar/enviar y reanudar le responden 403
+ *     `{ code: 'requiere_aprobacion_admin' }`. Sin la columna, false (envía sola).
  * Activar y aprobar los hace SOLO la escuela: las RPC validan a quien actúa y al
  * administrador de plataforma le responden 403 (`solo_la_escuela`). Cada una
  * registra la declaración de responsabilidad con usuario y fecha.
@@ -24,7 +31,7 @@
 import { Router, Response } from 'express';
 import { supabase } from '../config/supabase';
 import { requireAuth, type AuthenticatedRequest } from '../middlewares/authMiddleware';
-import { administraEstaEscuela } from './whatsapp-admin.routes';
+import { campanasCmRequiereAprobacion, rolDeComunicacion, type RolDeComunicacion } from './whatsapp-admin.routes';
 import { nombreDeEscuela } from '../services/plataforma-wa.service';
 import {
     RESPONSABILIDAD, activacionAceptada, activarCampanas, aprobarCampana, audienciaVigente, avanceDeCampanas,
@@ -40,15 +47,38 @@ const router = Router();
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-async function autorizar(req: AuthenticatedRequest, res: Response): Promise<string | null> {
+/** El 403 de D-CM3: la escuela pide que un admin apruebe lo que arma la CM. */
+export const REQUIERE_APROBACION_ADMIN = {
+    code: 'requiere_aprobacion_admin',
+    error: 'Esta escuela pide que un administrador apruebe las campañas antes de enviarlas.',
+} as const;
+
+/**
+ * Valida ids y permisos. `soloAdmin`: la CM recibe 403. `envia`: si quien llama
+ * es la CM y la escuela exige aprobación de admin, 403 `requiere_aprobacion_admin`.
+ */
+async function autorizar(req: AuthenticatedRequest, res: Response,
+    opciones: { soloAdmin?: boolean; envia?: boolean } = {}): Promise<string | null> {
     const { schoolId, campanaId } = req.params as { schoolId: string; campanaId?: string };
     if (!UUID.test(schoolId) || (campanaId !== undefined && !UUID.test(campanaId))) {
         res.status(400).json({ error: 'id inválido' });
         return null;
     }
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    const rol: RolDeComunicacion | null = await rolDeComunicacion(req.user.id, schoolId);
+    if (!rol || (opciones.soloAdmin && rol !== 'admin')) {
         res.status(403).json({ error: 'forbidden' });
         return null;
+    }
+    if (opciones.envia && rol === 'cm') {
+        const requiere = await campanasCmRequiereAprobacion(schoolId);
+        if (requiere === null) {
+            res.status(500).json({ error: 'No se pudo verificar si la escuela exige aprobación de un administrador' });
+            return null;
+        }
+        if (requiere) {
+            res.status(403).json({ ...REQUIERE_APROBACION_ADMIN });
+            return null;
+        }
     }
     return schoolId;
 }
@@ -172,7 +202,7 @@ router.post('/:schoolId/campanas', requireAuth, async (req: AuthenticatedRequest
 });
 
 router.post('/:schoolId/campanas/activar', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const schoolId = await autorizar(req, res);
+    const schoolId = await autorizar(req, res, { soloAdmin: true });
     if (!schoolId) return;
     try {
         const r = await activarCampanas({
@@ -187,7 +217,7 @@ router.post('/:schoolId/campanas/activar', requireAuth, async (req: Authenticate
 });
 
 router.post('/:schoolId/campanas/reanudar-escuela', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const schoolId = await autorizar(req, res);
+    const schoolId = await autorizar(req, res, { soloAdmin: true });
     if (!schoolId) return;
     try {
         // Quien actúa sale SIEMPRE de la sesión (req.user.id), nunca del cuerpo de la petición.
@@ -201,7 +231,7 @@ router.post('/:schoolId/campanas/reanudar-escuela', requireAuth, async (req: Aut
 });
 
 router.post('/:schoolId/campanas/pausar-escuela', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const schoolId = await autorizar(req, res);
+    const schoolId = await autorizar(req, res, { soloAdmin: true });
     if (!schoolId) return;
     try {
         return responder(res, await pausarEscuela({ schoolId, por: req.user.id }));
@@ -238,7 +268,7 @@ router.get('/:schoolId/campanas/:campanaId/reporte', requireAuth, async (req: Au
 });
 
 router.post('/:schoolId/campanas/:campanaId/aprobar', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const schoolId = await autorizar(req, res);
+    const schoolId = await autorizar(req, res, { envia: true });
     if (!schoolId) return;
     try {
         const r = await aprobarCampana({
@@ -265,7 +295,8 @@ router.post('/:schoolId/campanas/:campanaId/pausar', requireAuth, async (req: Au
 });
 
 router.post('/:schoolId/campanas/:campanaId/reanudar', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const schoolId = await autorizar(req, res);
+    // Reanudar vuelve a mandar: con aprobación exigida, la CM no lo hace.
+    const schoolId = await autorizar(req, res, { envia: true });
     if (!schoolId) return;
     try {
         return responder(res, await reanudarCampana(schoolId, (req.params as any).campanaId));

@@ -14,9 +14,13 @@
  * comprobante queda sin `receipt_verdict` y alguien de la escuela lo aprueba a
  * mano sin saber que el automático estaba muerto.
  *
- * El sondeo NO gasta tokens. Pregunta por el metadato del modelo
- * (`GET .../models/<id>`), que valida la llave Y la existencia del modelo en una
- * sola llamada gratis. Es exactamente lo que habría atrapado las dos fallas.
+ * Hay dos modos de sondeo:
+ *  - METADATO (arranque del BFF): `GET .../models/<id>`, gratis. Valida la llave
+ *    Y que el modelo exista. Habría atrapado las dos primeras fallas.
+ *  - INFERENCIA (`GET /health/ai`): una generación real de 1 token. Es la única
+ *    que detecta una cuenta sin saldo (402/429): el metadato responde 200 igual
+ *    (Gemini el 2026-11-20 y OpenAI el 2026-09-11). Cuesta una fracción de
+ *    centavo por proveedor y solo la dispara un admin de plataforma.
  *
  *  3. (2026-11-09) La doble lectura de la aprobación automática tenía UN solo
  *     proveedor: nunca había lectura B y no se aprobaba ningún comprobante, sin
@@ -39,17 +43,20 @@ export interface ProviderCheck {
     /** Posición en la cadena de intentos del rol: 1 = el que se usa primero. */
     order: number;
     /**
-     * La llave es válida y el modelo existe. **No** significa que pueda inferir:
-     * el endpoint de metadatos responde 200 aunque la cuenta esté sin saldo
-     * (verificado con OpenAI el 2026-09-11, que devolvía 200 acá y 429 "no
-     * credits remaining" al pedirle una extracción de verdad). Un verde acá
-     * descarta llave equivocada y modelo inexistente, nada más.
+     * Con `modo: 'inferencia'`, el proveedor generó de verdad: llave, modelo y
+     * saldo están bien. Con `modo: 'metadato'` solo se sabe que la llave es
+     * válida y el modelo existe: el endpoint de metadatos responde 200 aunque la
+     * cuenta esté sin saldo (OpenAI 2026-09-11, Gemini 2026-11-20).
      *
      * null = no se sondeó (sin llave).
      */
     reachable: boolean | null;
+    /** Cómo se sondeó. Ausente si no se sondeó (sin llave o solo lectura estática). */
+    modo?: ProbeMode;
     detail?: string;
 }
+
+export type ProbeMode = 'metadato' | 'inferencia';
 
 export interface AiHealthReport {
     /** Valor crudo de las variables que eligen proveedor. Nunca una llave. */
@@ -196,19 +203,57 @@ function probeUrl(provider: Exclude<ProviderName, 'claude'>, model: string): { u
     }
 }
 
+/** URL y cuerpo de una generación mínima (1 token) por proveedor. */
+function inferenciaReq(provider: Exclude<ProviderName, 'claude'>, model: string): { url: string; headers: Record<string, string>; body: unknown } | null {
+    const key = process.env[KEY_ENV[provider]];
+    if (!key) return null;
+    const chat = { model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 };
+    switch (provider) {
+        case 'gemini':
+            // La llave va en cabecera, no en la URL, para que no caiga en logs.
+            return {
+                url: `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+                headers: { 'x-goog-api-key': key },
+                body: { contents: [{ parts: [{ text: 'ping' }] }], generationConfig: { maxOutputTokens: 1 } },
+            };
+        case 'openai':
+            return { url: 'https://api.openai.com/v1/chat/completions', headers: { Authorization: `Bearer ${key}` }, body: chat };
+        case 'groq':
+            return { url: 'https://api.groq.com/openai/v1/chat/completions', headers: { Authorization: `Bearer ${key}` }, body: chat };
+        case 'deepseek':
+            return { url: 'https://api.deepseek.com/v1/chat/completions', headers: { Authorization: `Bearer ${key}` }, body: chat };
+    }
+}
+
 /**
- * Estado HTTP del metadato del modelo. Claude va por el SDK oficial
- * (`models.retrieve`, también gratis); los demás, por `fetch` a `probeUrl`.
+ * Estado HTTP del sondeo. Claude va por el SDK oficial (`models.retrieve` o
+ * `messages.create` de 1 token); los demás, por `fetch`.
  */
-async function sondear(provider: ProviderName, model: string, timeoutMs: number): Promise<number> {
+async function sondear(provider: ProviderName, model: string, timeoutMs: number, modo: ProbeMode): Promise<number> {
     if (provider === 'claude') {
         try {
-            await new Anthropic({ maxRetries: 0, timeout: timeoutMs }).models.retrieve(model);
+            const cliente = new Anthropic({ maxRetries: 0, timeout: timeoutMs });
+            if (modo === 'inferencia') {
+                await cliente.messages.create({ model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] });
+            } else {
+                await cliente.models.retrieve(model);
+            }
             return 200;
         } catch (err) {
             if (err instanceof Anthropic.APIError && typeof err.status === 'number') return err.status;
             throw err;
         }
+    }
+    if (modo === 'inferencia') {
+        const req = inferenciaReq(provider, model);
+        if (!req) throw new Error('sin llave');
+        const res = await fetch(req.url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...req.headers },
+            body: JSON.stringify(req.body),
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+        return res.status;
     }
     const probe = probeUrl(provider, model);
     if (!probe) throw new Error('sin llave');
@@ -219,15 +264,24 @@ async function sondear(provider: ProviderName, model: string, timeoutMs: number)
 /**
  * Sondea cada proveedor con llave. Resuelve siempre: un proveedor caído no puede
  * tumbar el arranque del BFF ni la respuesta del endpoint.
+ *
+ * `modo` por defecto es 'metadato' (gratis, para el arranque). `/health/ai` pide
+ * 'inferencia'. El mismo par proveedor+modelo (p. ej. gemini en OCR y en bot) se
+ * sondea una sola vez.
  */
-export async function probeAiProviders(timeoutMs = 8000): Promise<AiHealthReport> {
+export async function probeAiProviders(timeoutMs = 8000, modo: ProbeMode = 'metadato'): Promise<AiHealthReport> {
     const report = describeAiProviders();
+    const enCurso = new Map<string, Promise<number>>();
 
     await Promise.all(
         report.checks.map(async (c) => {
             if (!process.env[c.keyEnv]) { c.detail = 'sin llave, no se sondeo'; return; }
+            c.modo = modo;
             try {
-                const status = await sondear(c.provider, c.model, timeoutMs);
+                const clave = `${c.provider}|${c.model}`;
+                let pendiente = enCurso.get(clave);
+                if (!pendiente) { pendiente = sondear(c.provider, c.model, timeoutMs, modo); enCurso.set(clave, pendiente); }
+                const status = await pendiente;
                 c.reachable = status >= 200 && status < 300;
                 if (!c.reachable) {
                     // 404 = el modelo no existe para esa cuenta (el caso Groq).
@@ -236,7 +290,8 @@ export async function probeAiProviders(timeoutMs = 8000): Promise<AiHealthReport
                     report.warnings.push(
                         `${c.role.toUpperCase()} ${c.provider} (${c.model}): HTTP ${status}.` +
                         (status === 404 ? ' El modelo no existe para esa llave.' : '') +
-                        ([400, 401, 403].includes(status) ? ' Llave invalida o de otro proyecto.' : ''),
+                        ([400, 401, 403].includes(status) ? ' Llave invalida o de otro proyecto.' : '') +
+                        ([402, 429].includes(status) ? ' Sin saldo o sin cuota: recargar el prepago o revisar el plan.' : ''),
                     );
                 }
             } catch (err: unknown) {

@@ -26,10 +26,11 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { StatFilterBar, type StatFilterTone } from '@/components/common/StatFilterBar';
 import { TableRefreshBar } from '@/components/common/TableRefreshBar';
-import { UserPlus, FileUp, Search, Send, UserMinus, UserCheck, Edit, Loader2, CheckSquare, MoreVertical, Trophy, Zap, CalendarIcon, User, Phone, Mail, FileText, Download, Heart, MapPin, X, RefreshCw, Clock, Upload, AlertTriangle, CalendarX } from 'lucide-react';
+import { UserPlus, FileUp, Search, Send, UserMinus, UserCheck, Edit, Loader2, CheckSquare, MoreVertical, Trophy, Zap, CalendarIcon, User, Phone, Mail, FileText, Download, Heart, MapPin, X, RefreshCw, Clock, Upload, AlertTriangle, CalendarX, Plus } from 'lucide-react';
 import { HourBankBalanceCard } from '@/components/access/HourBankBalanceCard';
 import { formatHourBankMinutes } from '@/lib/hourBank';
 import { StudentReportPanel } from '@/components/access/StudentReportPanel';
+import { ServiciosAdicionalesCard } from '@/components/students/ServiciosAdicionalesCard';
 import { useToast } from '@/hooks/use-toast';
 import { useMemberships } from '@/hooks/useMemberships';
 import { MembershipBadge } from '@/components/memberships/MembershipBadge';
@@ -47,8 +48,10 @@ import { EpsCombobox } from '@/components/common/EpsCombobox';
 import { TSHIRT_SIZES, BLOOD_TYPES } from '@/lib/athlete-options';
 import { CreateChildModal } from '@/components/students/CreateChildModal';
 import { ClasePruebaPanel } from '@/components/students/ClasePruebaPanel';
+import { ConvocatoriasPanel } from '@/components/students/ConvocatoriasPanel';
 import { TrialClassSettingsModal } from '@/components/school/TrialClassSettingsModal';
 import { useProspectosClasePrueba, type ProspectoClasePrueba } from '@/hooks/useClasePrueba';
+import { useInscripcionesConvocatoria } from '@/hooks/useInscripcionesConvocatoria';
 import { SiblingFamilySection } from '@/components/students/siblings';
 import { EnrollmentFeesSection, NO_FEES_MARKED, cobrarInscripcionSeguro, type FeesMarked } from '@/components/students/EnrollmentFeesSection';
 import { ZkPinField } from '@/components/students/ZkPinField';
@@ -59,6 +62,7 @@ import { SoportesInsignia, SoportesFiltroToggle } from '@/components/soportes/So
 import { SoportesPendientesInforme } from '@/components/soportes/SoportesPendientesInforme';
 import { BandejaSolicitudesPlan } from '@/components/solicitudes-de-plan';
 import { FichaDeportistaExtras } from '@/components/students/FichaDeportistaExtras';
+import { useEntidadParaMapi } from '@/lib/mapiPantalla';
 import { llaveSujeto, tipoSujetoDeAtleta } from '@/lib/api/soportes';
 import { CobrosYPagosModal } from '@/components/payment/CobrosYPagosModal';
 import { isCobrosYPagosEnabled } from '@/lib/cobrosYPagosFlag';
@@ -215,6 +219,9 @@ const DOCUMENT_TYPE_LABELS: Record<string, string> = {
   guardian_signature:        'Firma del acudiente',
   athlete_signature:         'Firma del deportista',
   good_standing_certificate: 'Paz y salvo',
+  sports_insurance:          'Seguro deportivo',
+  medical_certificate:       'Certificado médico',
+  event_authorization:       'Autorización para un evento',
   other:                     'Otro documento',
 };
 
@@ -247,6 +254,8 @@ const getTeamKey = (student: any): string | null =>
 
 const getPlanKey = (student: any): string | null =>
   student.plan_name ? (student.offering_plan_id || student.plan_name) : null;
+
+const NOMBRE_COLLATOR = new Intl.Collator('es', { sensitivity: 'base', numeric: true });
 
 export default function SchoolStudentsManagementPage() {
   const { user, profile } = useAuth();
@@ -311,7 +320,11 @@ export default function SchoolStudentsManagementPage() {
   const [showCreateAdultModal, setShowCreateAdultModal] = useState(false);
   // ?q= precarga la búsqueda (p. ej. "Cambiar plan" desde Ascensos, F-F).
   const [searchQuery, setSearchQuery] = useState(() => new URLSearchParams(window.location.search).get('q') ?? '');
-  const [activeTab, setActiveTab] = useState('active');
+  // ?tab=prueba abre directo la pestaña «Clase de prueba» (desde el modal de Pagos → «Completar datos»).
+  const [activeTab, setActiveTab] = useState(() => {
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    return tab === 'prueba' || tab === 'convocatorias' ? tab : 'active';
+  });
   // Pestaña «Clase de prueba»: prospecto que se está pasando a deportista por el alta normal.
   const [prospectoEnAlta, setProspectoEnAlta] = useState<ProspectoClasePrueba | null>(null);
   const [configPruebaOpen, setConfigPruebaOpen] = useState(false);
@@ -356,6 +369,10 @@ export default function SchoolStudentsManagementPage() {
 
   const { schoolId, schoolName, teams, branches, activeBranchId, activeBranchName, totalBranches, defaultMonthlyFee, schoolSettings, loading: schoolLoading } = useSchoolContext();
   const { prospectos: prospectosPrueba, cerrar: cerrarProspecto } = useProspectosClasePrueba(schoolId);
+  // Convocatorias (Monster's): pestaña aparte de «Clase de prueba». Sin
+  // inscripciones (o sin la RPC en la base) la pestaña no se muestra.
+  const { inscripciones: inscripcionesConvocatoria } = useInscripcionesConvocatoria(schoolId);
+  const convocatoriasActivas = inscripcionesConvocatoria.filter((i) => i.estado_inscripcion !== 'descartada').length;
   // Soportes (solo se ven si la escuela los tiene activos): insignia X/7 y filtro «Faltan soportes».
   const soportes = useSoportesEstado(schoolId, canManageCharges(schoolRole));
   const [soloFaltanSoportes, setSoloFaltanSoportes] = useState(false);
@@ -1035,6 +1052,7 @@ export default function SchoolStudentsManagementPage() {
     if (student.user_id) return 'adult';
     return 'unregistered';
   };
+  useEntidadParaMapi(viewingStudent ? { tipo: 'deportista', id: `${getAthleteType(viewingStudent)}:${viewingStudent.id}` } : null);
 
   const handleEditStudent = async (student: any) => {
     const athleteType = getAthleteType(student);
@@ -1428,7 +1446,10 @@ export default function SchoolStudentsManagementPage() {
     }
 
     return true;
-  });
+  })
+    // Orden alfabético por nombre (es, sin distinguir tildes ni mayúsculas).  El filter ya devolvió
+    // un arreglo nuevo: ordenar acá no muta tabStudents.
+    .sort((a, b) => NOMBRE_COLLATOR.compare(a.full_name ?? '', b.full_name ?? ''));
 
   const activeFilterCount =
     (teamFilter !== 'all' ? 1 : 0) + (planFilter !== 'all' ? 1 : 0) + (paymentFilter !== 'all' ? 1 : 0) +
@@ -1708,13 +1729,16 @@ export default function SchoolStudentsManagementPage() {
       {schoolId && canManageCharges(schoolRole) && pauseEnabled && <BandejaSolicitudesPlan schoolId={schoolId} />}
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList className="mb-4">
+        <TabsList className="mb-4 h-auto flex-wrap justify-start">
           <TabsTrigger value="active">Activos</TabsTrigger>
           <TabsTrigger value="inactive">Inactivos</TabsTrigger>
           <TabsTrigger value="todos">Todos</TabsTrigger>
           <TabsTrigger value="prueba">
             Clase de prueba{prospectosPrueba.length > 0 ? ` (${prospectosPrueba.length})` : ''}
           </TabsTrigger>
+          {(inscripcionesConvocatoria.length > 0 || activeTab === 'convocatorias') && (
+            <TabsTrigger value="convocatorias">Convocatorias ({convocatoriasActivas})</TabsTrigger>
+          )}
         </TabsList>
       </Tabs>
 
@@ -1730,7 +1754,9 @@ export default function SchoolStudentsManagementPage() {
         />
       )}
 
-      {activeTab !== 'prueba' && <Card>
+      {activeTab === 'convocatorias' && schoolId && <ConvocatoriasPanel schoolId={schoolId} />}
+
+      {activeTab !== 'prueba' && activeTab !== 'convocatorias' && <Card>
         <CardHeader className="pb-3">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
@@ -2839,6 +2865,16 @@ export default function SchoolStudentsManagementPage() {
                         {showStudentAccessReport ? 'Ocultar' : 'Ver'} reporte de ingresos/salidas
                       </Button>
                       {showStudentAccessReport && <StudentReportPanel enrollmentId={s.enrollment_id} />}
+                    </section>
+                  )}
+
+                  {/* ── Sección: Servicios adicionales (cobro mensual aparte, p. ej. coreografía) ── */}
+                  {s.enrollment_id && schoolId && canManageCharges(schoolRole) && (
+                    <section>
+                      <h3 className="font-semibold text-sm text-muted-foreground uppercase tracking-wide mb-3 flex items-center gap-2">
+                        <Plus className="w-4 h-4 text-primary" /> Servicios adicionales
+                      </h3>
+                      <ServiciosAdicionalesCard enrollmentId={s.enrollment_id} schoolId={schoolId} />
                     </section>
                   )}
 

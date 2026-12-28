@@ -14,15 +14,16 @@
  * dimensionar: Dynasty generó ~650 mensajes en su primer día y medio por
  * Coexistence, así que 90 días rondarían 30-40 mil y entran en el techo.
  *
- * Autorización: el mismo criterio de whatsapp-admin.routes (membresía REAL en
- * esa escuela, no el rol global del perfil). Allá la función no está
- * exportada y ese archivo lo edita otro frente, así que se replica acá.
+ * Autorización: `puedeComunicar` de whatsapp-admin.routes (membresía REAL en
+ * esa escuela, no el rol global del perfil): administración o Community
+ * Manager. El tablero son conteos (comprobantes incluidos, sin montos): D-CM4.
  */
 
 import { Router, Response } from 'express';
 import { supabase } from '../config/supabase';
 import { TIPOS_MARCADOS } from '../services/whatsapp-tipo-contacto';
 import { requireAuth, type AuthenticatedRequest } from '../middlewares/authMiddleware';
+import { puedeComunicar } from './whatsapp-admin.routes';
 import { echosAutomaticos, esColumnaInexistente, estaPendiente, ECHO_AUTOMATICO_VENTANA_MS } from '../services/whatsapp-buzon';
 import {
     DIA_MS, DIAS_MAXIMO, PASO_PROSPECTO, analizarConversacion, clasificarComprobante, desenlace, esEscalamiento, esFamilia,
@@ -38,22 +39,6 @@ const TECHO_GENERAL = 10_000;
 /** Prospectos que se cruzan contra inscripciones: cada uno son 5 variantes de teléfono en un IN. */
 const TECHO_PROSPECTOS = 300;
 const TIPOS_CONOCIDOS = ['familia', 'familia_sin_cuenta', 'ambiguo', 'staff', 'desconocido', ...TIPOS_MARCADOS] as const;
-
-async function administraEstaEscuela(userId: string, schoolId: string): Promise<boolean> {
-    // Copia fiel de whatsapp-admin.routes: las tres preguntas en paralelo.
-    const [plataforma, escuela, miembro] = await Promise.all([
-        // SEG-26: atajo de plataforma por platform_admins, no profiles.role.
-        supabase.from('platform_admins').select('profile_id')
-            .eq('profile_id', userId).eq('is_active', true).limit(1),
-        supabase.from('schools').select('owner_id').eq('id', schoolId).maybeSingle(),
-        supabase.from('school_members').select('role, status')
-            .eq('school_id', schoolId).eq('profile_id', userId).maybeSingle(),
-    ]);
-    if ((plataforma.data ?? []).length > 0) return true;
-    if (escuela.data?.owner_id === userId) return true;
-    return miembro.data?.status === 'active'
-        && ['owner', 'admin', 'school_admin'].includes(String(miembro.data?.role));
-}
 
 type Respuesta = { data: unknown; error: { code?: string; message?: string } | null };
 
@@ -98,7 +83,7 @@ const COLUMNAS_MENSAJE = 'id, conversation_id, direction, ai_generated, wa_times
 
 router.get('/:schoolId/metricas', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { schoolId } = req.params as { schoolId: string };
-    if (!(await administraEstaEscuela(req.user.id, schoolId))) {
+    if (!(await puedeComunicar(req.user.id, schoolId))) {
         return res.status(403).json({ error: 'forbidden' });
     }
 

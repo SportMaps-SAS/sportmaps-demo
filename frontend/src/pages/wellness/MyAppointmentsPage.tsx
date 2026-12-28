@@ -39,10 +39,10 @@ function initials(name: string) {
 export default function MyAppointmentsPage() {
   const { user, profile } = useAuth();
   const { currentUserRole } = useSchoolContext();
-  // Acudiente V2: copia para la familia y sin «Buscar profesional» mientras
-  // Explorar esté apagado (hoy /explorar dice «Muy pronto»).
+  // Acudiente V2: copia para la familia. «Buscar profesional» solo con Explorar
+  // encendido, para TODOS los roles: apagado, /explorar dice «Muy pronto».
   const acudienteV2 = esAcudienteV2(currentUserRole ?? profile?.role);
-  const puedeBuscar = !acudienteV2 || SHOW_EXPLORE;
+  const puedeBuscar = SHOW_EXPLORE;
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<'upcoming' | 'past'>('upcoming');
   const [cancelling, setCancelling] = useState<ClientAppointment | null>(null);
@@ -214,9 +214,11 @@ export default function MyAppointmentsPage() {
           <Button asChild variant="outline" size="sm" className="gap-1.5">
             <Link to="/salud"><HeartPulse className="h-4 w-4" />Ver mi plan de salud</Link>
           </Button>
-          <Button asChild variant="outline" size="sm" className="gap-1.5">
-            <Link to="/explorar?category=services"><Search className="h-4 w-4" />Buscar profesional</Link>
-          </Button>
+          {puedeBuscar && (
+            <Button asChild variant="outline" size="sm" className="gap-1.5">
+              <Link to="/explorar?category=services"><Search className="h-4 w-4" />Buscar profesional</Link>
+            </Button>
+          )}
         </div>
       </div>
       )}
@@ -256,7 +258,9 @@ export default function MyAppointmentsPage() {
                     <p className="text-sm text-muted-foreground">
                       {acudienteV2
                         ? 'Cuando un profesional de salud agende una cita para tu familia, aparece aquí.'
-                        : 'Explora profesionales de salud y medicina deportiva.'}
+                        : puedeBuscar
+                          ? 'Explora profesionales de salud y medicina deportiva.'
+                          : 'Cuando un profesional de salud agende una cita contigo, aparece aquí.'}
                     </p>
                   </div>
                   {puedeBuscar && (

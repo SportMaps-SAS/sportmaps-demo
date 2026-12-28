@@ -22,6 +22,7 @@
 import crypto from 'crypto';
 import { supabase } from '../config/supabase';
 import { enCortafuegos } from '../config/cortafuegos-simulacion';
+import { escuelaBloqueadaPorMora } from '../middlewares/moraSaas';
 import { aLetrasNormales } from './whatsapp-letras-decorativas';
 import { aliasDeBsuid, conDestinatarioDeMeta } from './whatsapp-usuario-meta';
 
@@ -211,6 +212,12 @@ async function postearMensaje(
     // Graph, tampoco por el número de la escuela. La guardia de fetch ya lo
     // corta; esto lo dice explícito y sin red.
     if (enCortafuegos()) return { ok: false, error: 'simulacion' };
+    // Mora SaaS: una escuela bloqueada no INICIA conversaciones (plantillas:
+    // campañas, recordatorios, avisos). Las respuestas dentro de la ventana de
+    // 24 h a quien escribió primero no se tocan. Apagado salvo BLOQUEO_MORA_SAAS=true.
+    if (payload.type === 'template' && await escuelaBloqueadaPorMora(integration.school_id)) {
+        return { ok: false, error: 'escuela_bloqueada_por_mora' };
+    }
     if (!integration.access_token_encrypted) {
         return { ok: false, error: 'integration_without_token' };
     }
@@ -348,10 +355,10 @@ export async function sendInteractiveButtons(
     toWaId: string,
     body: string,
     botones: BotonInteractivo[],
-    opts: { imagenUrl?: string | null } = {},
+    opts: { imagenUrl?: string | null; textoLista?: string } = {},
 ): Promise<SendTextResult> {
-    // La lista no admite foto en el encabezado: sale sin ella.
-    if (debeIrComoLista(botones)) return sendList(integration, toWaId, body, botones);
+    // La lista no admite foto en el encabezado: sale sin ella. `textoLista`: el botón que la abre («Elegir»).
+    if (debeIrComoLista(botones)) return sendList(integration, toWaId, body, botones, opts.textoLista);
     const payload = payloadDeBotones(toWaId, body, botones, opts);
     if (!payload) return { ok: false, error: 'no_cabe_como_botones' };
     return postearMensaje(integration, payload);
@@ -514,6 +521,55 @@ export async function sendImage(
     const payload = payloadDeImagen(toWaId, url, caption);
     if (!payload) return { ok: false, error: 'no_cabe_como_imagen' };
     return postearMensaje(integration, payload);
+}
+
+// ─── Subir un archivo a Meta (para mandarlo como documento) ─────────────────
+
+export interface UploadMediaResult {
+    ok: boolean;
+    mediaId?: string;
+    error?: string;
+}
+
+/** Tope propio para lo que el BFF sube a Meta (un informe en PDF pesa < 200 KB). */
+export const MAX_BYTES_SUBIDA = 5 * 1024 * 1024;
+
+/**
+ * Sube un archivo a la WABA de la escuela (`POST /{phone_number_id}/media`) y
+ * devuelve el `id` con el que se manda como documento o como encabezado de una
+ * plantilla. Así el archivo NO necesita una URL pública: el informe de un menor
+ * nunca queda colgado en internet. Meta guarda el archivo 30 días. No lanza.
+ */
+export async function uploadMedia(
+    integration: WhatsAppIntegration,
+    archivo: { buffer: Buffer; mime: string; nombre: string },
+): Promise<UploadMediaResult> {
+    if (enCortafuegos()) return { ok: false, error: 'simulacion' };
+    if (!integration.access_token_encrypted) return { ok: false, error: 'integration_without_token' };
+    if (!archivo.buffer?.length) return { ok: false, error: 'archivo_vacio' };
+    if (archivo.buffer.length > MAX_BYTES_SUBIDA) return { ok: false, error: 'archivo_muy_grande' };
+    let token: string;
+    try {
+        token = decryptToken(integration.access_token_encrypted);
+    } catch {
+        return { ok: false, error: 'token_decrypt_failed' };
+    }
+    try {
+        const form = new FormData();
+        form.append('messaging_product', 'whatsapp');
+        form.append('type', archivo.mime);
+        form.append('file', new Blob([new Uint8Array(archivo.buffer)], { type: archivo.mime }), archivo.nombre);
+        const res = await fetch(`${GRAPH_BASE_URL}/${integration.phone_number_id}/media`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: form,
+        });
+        const json: any = await res.json().catch(() => ({}));
+        if (!res.ok || !json?.id) return { ok: false, error: json?.error?.message || `graph_${res.status}` };
+        return { ok: true, mediaId: String(json.id) };
+    } catch (err: any) {
+        return { ok: false, error: err?.message || 'network_error' };
+    }
 }
 
 /**

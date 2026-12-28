@@ -105,12 +105,12 @@ describe('interpretarOpcion', () => {
 describe('cierre de una línea', () => {
     it('«Listo: comprobante de $150.000 de Sofía para octubre. La escuela lo confirma.»', () => {
         expect(textoCierreEnRevision({ monto: 150000, atleta: 'Sofía Pérez', para: 'octubre' }))
-            .toBe('Listo: comprobante de *$150.000* de *Sofía* para *octubre*. La escuela lo confirma.');
+            .toBe('Recibí tu comprobante de *$150.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *octubre* de *Sofía*; si es de otro mes, concepto o persona, escríbemelo.');
     });
     it('abono, y sin datos no inventa nada', () => {
         expect(textoCierreEnRevision({ monto: 90000, atleta: 'Mariana Ríos', para: 'octubre', abono: true }))
-            .toBe('Listo: abono de *$90.000* de *Mariana* para *octubre*. La escuela lo confirma.');
-        expect(textoCierreEnRevision({ monto: null, atleta: null, para: null })).toBe('Listo: comprobante. La escuela lo confirma.');
+            .toBe('Recibí tu abono de *$90.000* 📄 La escuela lo revisa y te confirma por aquí. Lo dejé en revisión con *octubre* de *Mariana*; si es de otro mes, concepto o persona, escríbemelo.');
+        expect(textoCierreEnRevision({ monto: null, atleta: null, para: null })).toBe('Recibí tu comprobante 📄 La escuela lo revisa y te confirma por aquí.');
     });
     it('mesDeCobroEnTexto: concepto 10/2026, periodo o vencimiento', () => {
         expect(mesDeCobroEnTexto({ concept: 'Mensualidad 10/2026 - X', due_date: '2026-09-10' })).toBe('octubre');
@@ -140,7 +140,8 @@ describe('resolverRespuestaGuiada', () => {
         expect(v.error_message).toContain('Propuesta → deportista: Sofía Pérez · mes: octubre 2026 · crear el cobro de ese mes por $150.000 y aplicar');
         expect(v.error_message).toContain('pagó: Carolina Gómez');
         expect(responder).toHaveBeenCalledTimes(1);
-        expect((responder.mock.calls[0] as any[])[0]).toBe('Listo: comprobante de *$150.000* de *Sofía* para *octubre*. La escuela lo confirma.');
+        // (D8) Sin cobro de octubre todavía: no «lo dejé en revisión con…».
+        expect((responder.mock.calls[0] as any[])[0]).toBe('Recibí tu comprobante de *$150.000* 📄 Le aviso a la escuela que es de *octubre* de *Sofía* para que lo registre y te confirme por aquí. Si es de otro mes, concepto o persona, escríbemelo.');
     });
 
     it('«Otro mes»: a la bandeja para que la escuela lo ubique', async () => {

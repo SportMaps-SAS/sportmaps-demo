@@ -111,8 +111,10 @@ import {
 import { textoSinRespuesta, textoDelAvisoAlEquipo } from './whatsapp-escalaciones.service';
 import {
     leerOpcionDePuerta, leerQueQuiere, leerNombreDeDeportista, leerVariosDeportistas, mensajeDePuerta, iniciarPuerta, atenderTurnoPuerta,
-    BOTON_PUERTA, PASO_PUERTA_MENU, FLUJO_PUERTA, type CtxPuerta, type EstadoPuerta, type LeadCompleto,
+    BOTON_PUERTA, PASO_PUERTA_MENU, FLUJO_PUERTA, botonesQueQuiere, type CtxPuerta, type EstadoPuerta, type LeadCompleto,
+    iniciarConvocatoria, mensajesDeOfertas, esBotonOferta, PASO_PUERTA_OFERTA, PASO_PUERTA_OFERTA_LISTA,
 } from './whatsapp-puerta-desconocido';
+import { armarEstado, type EstadoOfertas, type FilasCrudas } from './bot-ofertas.service';
 
 // ─── 1. Lecturas puras de la puerta ──────────────────────────────────────────
 
@@ -179,8 +181,14 @@ describe('puerta única: lectura de respuestas', () => {
 // ─── 2. El motor de la puerta, con un contexto falso ─────────────────────────
 
 describe('puerta única: motor', () => {
-    interface Salida { texto: string; step: string; estado: EstadoPuerta | null; botones: string[]; titulos: string[]; contexto?: any }
-    function falso(op: { perfil?: string | null; edadPrevia?: number | null; enlace?: string | null; precios?: string | null } = {}) {
+    interface Salida { texto: string; step: string; estado: EstadoPuerta | null; botones: string[]; titulos: string[]; contexto?: any; lista?: string }
+    function falso(op: {
+        perfil?: string | null; edadPrevia?: number | null; enlace?: string | null; precios?: string | null;
+        /** Qué se puede ofrecer hoy (bot-ofertas). Sin la clave, el contexto no lo trae (se lee de la base falsa). */
+        ofertas?: EstadoOfertas;
+        /** «Ahora» del contexto (por defecto, 24-oct-2026 12:00 Bogotá). */
+        ahora?: Date;
+    } = {}) {
         const salidas: Salida[] = [];
         const avisos: { motivo: string; detalle: string | null }[] = [];
         const leads: LeadCompleto[] = [];
@@ -188,9 +196,9 @@ describe('puerta única: motor', () => {
         let estado: EstadoPuerta | null = null;
         const ctx: CtxPuerta = {
             conversationId: 'c1', schoolId: 's1', contactWaId: '573000000001',
-            enviar: async (texto, step, st, botones, _enTexto, contexto) => {
+            enviar: async (texto, step, st, botones, _enTexto, contexto, opciones) => {
                 salidas.push({ texto, step, estado: st, botones: (botones ?? []).map((b) => b.id),
-                    titulos: (botones ?? []).map((b) => b.title), contexto });
+                    titulos: (botones ?? []).map((b) => b.title), contexto, lista: opciones?.textoLista });
                 estado = st;
             },
             avisarEscuela: async (motivo, detalle) => { avisos.push({ motivo, detalle }); },
@@ -201,8 +209,9 @@ describe('puerta única: motor', () => {
             precios: async () => (op.precios === undefined ? '💰 Estos son los valores:\n• Plan pro: *$150.000* · 8 clases al mes' : op.precios),
             enlace: async () => (op.enlace === undefined ? 'https://app.example/join/dynasty' : op.enlace),
             cortesia: async (datos, encabezado) => { cortesias.push({ datos, encabezado }); },
+            ...(op.ofertas ? { ofertas: async () => op.ofertas! } : {}),
             leerEstado: async () => estado,
-            ahora: () => new Date('2026-10-24T12:00:00-05:00'),
+            ahora: () => op.ahora ?? new Date('2026-10-24T12:00:00-05:00'),
         };
         const turno = (texto: string, botonId: string | null = null) => atenderTurnoPuerta(ctx, texto, botonId);
         return { ctx, salidas, avisos, leads, cortesias, turno, ultimo: () => salidas[salidas.length - 1] };
@@ -406,6 +415,433 @@ describe('puerta única: motor', () => {
         await f.turno('', BOTON_PUERTA.INFO);
         expect(await f.turno('Ver mis pagos', 'sm_ver_pagos')).toBe(false);
         expect(await f.turno('necesito hablar con una persona')).toBe(false);
+    });
+
+    // ── Sin clase de prueba hoy (bot-ofertas, Monster 2026-11-25) ───────────
+    // Datos de ejemplo: una convocatoria con una sesión y diciembre-enero sin clase.
+    const FILAS: FilasCrudas = {
+        ofertas: [{ id: 'o1', tipo: 'convocatoria', titulo: 'Convocatorias Sede Suba', sede: 'Sede Suba', publico: null, genero: 'mixto',
+            estado: 'activa', vigente_desde: '2026-11-25', vigente_hasta: '2026-12-13', prioridad: 10, requiere_inscripcion: true,
+            requiere_pago: false, valor: null, cta: 'Escríbenos el nombre, la fecha de nacimiento y la convocatoria (día y hora).' }],
+        sesiones: [{ id: 's1', oferta_id: 'o1', fecha: '2026-12-05', hora_inicio: '07:00:00', hora_fin: null, lugar: 'Parque Pinar de Suba',
+            genero: 'mixto', publico: 'Nacidos 2015 y 2016', notas: null }],
+        bloqueos: [{ tipo: 'clase_prueba', desde: '2026-12-01', hasta: '2027-01-31', motivo: null }],
+        ajustesClasePrueba: null, mensajeSinOfertas: null,
+    };
+    const DIC_3 = Date.parse('2026-12-03T15:00:00Z');
+    const NOV_28 = Date.parse('2026-11-28T15:00:00Z');
+    const SIN_CLASE = armarEstado('s1', FILAS, DIC_3);
+    const SIN_CLASE_NI_OFERTAS = armarEstado('s1', { ...FILAS, ofertas: [], sesiones: [] }, DIC_3);
+
+    async function hastaQueQuiere(f: ReturnType<typeof falso>) {
+        await iniciarPuerta(f.ctx, '');
+        await f.turno('', BOTON_PUERTA.INFO);
+        await f.turno('Sofía Gómez Uribe, 9 años');
+        await f.turno('', BOTON_PUERTA.SOY);
+    }
+
+    it('sin clase y con convocatorias: «Convocatorias» en lugar de «Clase de cortesía»; tocarlo muestra las ofertas y pide la fecha', async () => {
+        const f = falso({ ofertas: SIN_CLASE });
+        await hastaQueQuiere(f);
+        expect(f.ultimo().botones).toEqual([BOTON_PUERTA.OFERTAS, BOTON_PUERTA.INSCRIBIRME, BOTON_PUERTA.PRECIOS]);
+        expect(f.ultimo().titulos).toEqual(['Convocatorias', 'Inscribirme', 'Solo precios']);
+
+        expect(await f.turno('', BOTON_PUERTA.OFERTAS)).toBe(true);
+        const m = f.ultimo();
+        expect(m.step).toBe('puerta_info_ofertas');
+        expect(m.estado).toMatchObject({ paso: 'info_oferta' });
+        expect(m.texto).toContain('registré a *Sofía Gómez Uribe* (9 años)');
+        expect(m.texto).toContain('*Convocatorias Sede Suba*');
+        expect(m.texto).toContain('Parque Pinar de Suba');
+        expect(m.texto).toContain('Escríbenos el nombre, la fecha de nacimiento y la convocatoria');
+        expect(m.texto).toContain('¿Inscribo a *Sofía* a la convocatoria? Es a *todas sus fechas*, en orden. Respóndeme *sí* y se lo paso a la escuela 🙌');
+        expect(m.texto).not.toMatch(/cortes[ií]a|clase de prueba/i);
+        expect(f.leads).toEqual([expect.objectContaining({ deportista: 'Sofía Gómez Uribe', quiere: 'convocatoria' })]);
+
+        // Una pregunta no es la fecha: la contesta el bot de siempre.
+        expect(await f.turno('¿Y cuánto cuesta?')).toBe(false);
+        expect(await f.turno('La del sábado 5 a las 7')).toBe(true);
+        const cierre = f.ultimo();
+        expect(cierre.step).toBe('puerta_info_listo');
+        expect(cierre.estado).toBeNull();
+        expect(cierre.texto).toContain('«La del sábado 5 a las 7»');
+        expect(cierre.texto).toContain('La escuela te confirma el cupo por aquí');
+        expect(cierre.contexto).toEqual({ pendiente_escuela: 'inscripción: La del sábado 5 a las 7' });
+        expect(f.avisos).toEqual([{
+            motivo: 'otro',
+            detalle: 'Inscripción (convocatorias): «La del sábado 5 a las 7». Deportista: Sofía Gómez Uribe (9 años). Acudiente: Laura Gómez.',
+        }]);
+        expect(f.cortesias).toHaveLength(0);
+    });
+
+    it('sin clase y sin ofertas: ni la clase ni ofertas, solo «Inscribirme» y «Solo precios»', async () => {
+        const f = falso({ ofertas: SIN_CLASE_NI_OFERTAS });
+        await hastaQueQuiere(f);
+        expect(f.ultimo().botones).toEqual([BOTON_PUERTA.INSCRIBIRME, BOTON_PUERTA.PRECIOS]);
+    });
+
+    it('sin clase: «clase de prueba» escrito (o el botón viejo) no arranca la cortesía', async () => {
+        const f = falso({ ofertas: SIN_CLASE });
+        await hastaQueQuiere(f);
+        await f.turno('quiero la clase de prueba');
+        expect(f.cortesias).toHaveLength(0);
+        expect(f.ultimo().texto).toContain('Por ahora no estamos agendando clases de prueba.');
+        expect(f.ultimo().texto).toContain('*Convocatorias Sede Suba*');
+
+        const g = falso({ ofertas: SIN_CLASE_NI_OFERTAS });
+        await hastaQueQuiere(g);
+        await g.turno('', BOTON_PUERTA.CORTESIA);
+        expect(g.cortesias).toHaveLength(0);
+        expect(g.ultimo().step).toBe('puerta_info_listo');
+        expect(g.ultimo().texto).toContain('Por ahora no estamos agendando clases de prueba.');
+        expect(g.ultimo().texto).toContain('Plan pro');
+        expect(g.leads[0].quiere).toBe('precios');
+    });
+
+    it('con la clase disponible (28-nov), los botones de siempre; «convocatoria» escrito muestra las ofertas', async () => {
+        const f = falso({ ofertas: armarEstado('s1', FILAS, NOV_28) });
+        await hastaQueQuiere(f);
+        expect(f.ultimo().botones).toEqual([BOTON_PUERTA.CORTESIA, BOTON_PUERTA.INSCRIBIRME, BOTON_PUERTA.PRECIOS]);
+        await f.turno('lo de la convocatoria');
+        expect(f.ultimo().step).toBe('puerta_info_ofertas');
+        expect(f.cortesias).toHaveLength(0);
+    });
+
+    it('el botón de ofertas de un mensaje viejo (sin flujo) muestra las de hoy', async () => {
+        const f = falso({ ofertas: SIN_CLASE });
+        expect(await f.turno('', BOTON_PUERTA.OFERTAS)).toBe(true);
+        expect(f.ultimo().texto).toContain('*Convocatorias Sede Suba*');
+        expect(f.ultimo().texto).toContain('¿Te inscribo a la convocatoria? Es a *todas sus fechas*');
+    });
+
+    // ── Convocatoria guiada, una pregunta a la vez (flujo oficial de Monster, 2026-11-25) ──
+    // Tres convocatorias con sus criterios: mayores (hasta 2008, con trayectoria, con valor), Suba (2009–2022, por año
+    // en cada sesión) y Norte (todas las categorías). Textos de ejemplo, no los de la escuela.
+    const PREGUNTAS = '¡Queremos conocerte y conocer tu experiencia en el voleibol!\n\n- *Año de nacimiento:*\n- *Género:*';
+    const NOTA = 'Durante las convocatorias haremos una evaluación objetiva de tus habilidades.';
+    const FILAS_GUIADA: FilasCrudas = {
+        ofertas: [
+            { id: 'may', tipo: 'convocatoria', titulo: 'Convocatorias equipos mayores', sede: 'Sede Norte', estado: 'activa', prioridad: 20,
+                descripcion: 'Por tu trayectoria, te invitamos a las *convocatorias de los equipos mayores de competencia*.',
+                cta: '¡Queremos contar contigo en la Superliga!', anio_nacimiento_hasta: 2008, requiere_trayectoria: true,
+                requiere_pago: true, valor: 50000 },
+            { id: 'suba', tipo: 'convocatoria', titulo: 'Convocatorias Sede Suba', sede: 'Sede Suba', estado: 'activa', prioridad: 10, genero: 'mixto',
+                descripcion: 'Por tu año de nacimiento, te invitamos a los *grupos de proyección de nuestra sede Suba*.',
+                cta: '¡Tu próximo paso puede comenzar aquí!', anio_nacimiento_desde: 2009, anio_nacimiento_hasta: 2022 },
+            { id: 'norte', tipo: 'convocatoria', titulo: 'Convocatorias Sede Norte', sede: 'Sede Norte', estado: 'activa', prioridad: 30,
+                descripcion: 'Por tu edad y perfil, te invitamos a los *grupos de formación de nuestra sede norte*.',
+                cta: '¡Anímate a participar!' },
+        ],
+        sesiones: [
+            { id: 'm1', oferta_id: 'may', fecha: '2026-12-09', hora_inicio: '19:00:00', hora_fin: '21:00:00', lugar: 'Universidad ECCI', genero: 'femenino' },
+            { id: 'm2', oferta_id: 'may', fecha: '2026-12-09', hora_inicio: '20:00:00', hora_fin: '22:00:00', lugar: 'Universidad ECCI', genero: 'masculino', notas: 'Una cancha femenino y otra masculino' },
+            { id: 's1', oferta_id: 'suba', fecha: '2026-12-11', hora_inicio: '16:00:00', hora_fin: null, lugar: 'Parque Pinar de Suba', genero: 'mixto', publico: 'Nacidos en 2013 y 2014' },
+            { id: 's2', oferta_id: 'suba', fecha: '2026-12-11', hora_inicio: '18:00:00', hora_fin: null, lugar: 'Parque Pinar de Suba', genero: 'mixto', publico: 'Nacidos en 2011 y 2012' },
+            { id: 'n1', oferta_id: 'norte', fecha: '2026-12-12', hora_inicio: '07:00:00', hora_fin: '09:00:00', lugar: 'Locos por Pádel', genero: 'femenino' },
+            { id: 'n2', oferta_id: 'norte', fecha: '2026-12-12', hora_inicio: '09:00:00', hora_fin: '11:00:00', lugar: 'Locos por Pádel', genero: 'masculino' },
+        ],
+        bloqueos: [{ tipo: 'clase_prueba', desde: '2026-12-01', hasta: '2027-01-31', motivo: null }],
+        ajustesClasePrueba: null, mensajeSinOfertas: null, preguntasOfertas: PREGUNTAS, notaOfertas: NOTA,
+    };
+    const GUIADA = armarEstado('s1', FILAS_GUIADA, DIC_3);
+    const textosDesde = (f: ReturnType<typeof falso>, desde: number) => f.salidas.slice(desde).map((s) => s.texto).join('\n---\n');
+
+    it('iniciarConvocatoria: la presentación de la escuela + UNA pregunta con botones (paso oferta); sin preguntas → false', async () => {
+        const f = falso({ ofertas: GUIADA });
+        expect(await iniciarConvocatoria(f.ctx, {}, { encabezado: 'Hola 👋' })).toBe(true);
+        const m = f.ultimo();
+        expect(m.step).toBe(PASO_PUERTA_OFERTA);
+        expect(m.estado).toMatchObject({ paso: 'oferta', datos: { ultimoPaso: 'genero', intentos: 0 } });
+        expect(m.texto).toBe('Hola 👋\n\n¡Queremos conocerte y conocer tu experiencia en el voleibol!\n\n¿La convocatoria es para *femenino* o *masculino*?');
+        expect(m.titulos).toEqual(['Femenino', 'Masculino']);
+        expect(m.texto).not.toContain('*Año de nacimiento:*');       // nunca todas las preguntas de una
+        expect(m.botones.every((id) => esBotonOferta(id))).toBe(true);
+
+        const g = falso({ ofertas: SIN_CLASE });                     // escuela sin preguntas: lo de siempre
+        expect(await iniciarConvocatoria(g.ctx, {})).toBe(false);
+        expect(g.salidas).toHaveLength(0);
+    });
+
+    it('niña 2014: género → año (lista «Elegir») → sede → SOLO Suba (2013–2014) → inscribirse → nombre → fecha → confirmación y aviso', async () => {
+        const f = falso({ ofertas: GUIADA });
+        await iniciarConvocatoria(f.ctx, {});
+        expect(await f.turno('Femenino', 'of_g_femenino')).toBe(true);
+        expect(f.ultimo().texto).toContain('¿En qué año nació');
+        expect(f.ultimo().titulos).toEqual(['2015 o después', '2013 a 2014', '2011 a 2012', '2008 o antes']);
+        expect(f.ultimo().lista).toBe('Elegir');
+
+        expect(await f.turno('2013 a 2014', 'of_a_2013_2014')).toBe(true);
+        expect(f.ultimo().texto).toContain('¿Qué sede te queda mejor?');
+        expect([...f.ultimo().titulos].sort()).toEqual(['Sede Norte', 'Sede Suba']);
+        expect(f.ultimo().lista).toBeUndefined();
+
+        const n = f.salidas.length;
+        expect(await f.turno('Sede Suba', f.ultimo().botones[f.ultimo().titulos.indexOf('Sede Suba')])).toBe(true);
+        const ofertasTxt = f.salidas[n];
+        expect(ofertasTxt.step).toBe(PASO_PUERTA_OFERTA_LISTA);
+        expect(ofertasTxt.texto).toContain('grupos de proyección de nuestra sede Suba');
+        expect(ofertasTxt.texto).toContain('Nacidos en 2013 y 2014');
+        expect(ofertasTxt.texto).not.toContain('Nacidos en 2011 y 2012');
+        expect(textosDesde(f, n)).not.toMatch(/sede norte|equipos mayores/);
+        expect(textosDesde(f, n)).not.toContain(NOTA);                // la nota solo si la pide
+        const accion = f.ultimo();
+        expect(accion.texto).toBe('¿Qué quieres hacer? 👇');
+        expect(accion.titulos).toEqual(['Quiero inscribirme', 'Cómo es la evaluación', 'Hablar con alguien']);
+        expect(accion.estado).toMatchObject({ paso: 'oferta', datos: { ultimoPaso: 'accion', mostradas: ['suba'] } });
+
+        // «Cómo es la evaluación»: la nota y los botones que quedan.
+        expect(await f.turno('Cómo es la evaluación', 'of_evaluacion')).toBe(true);
+        expect(f.ultimo().texto).toContain(NOTA);
+        expect(f.ultimo().titulos).toEqual(['Quiero inscribirme', 'Hablar con alguien']);
+
+        expect(await f.turno('Quiero inscribirme', 'of_inscribirme')).toBe(true);
+        expect(f.ultimo().texto).toContain('*nombre completo* del deportista');
+        // (2026-11-26) Con el nombre se confirma: la inscripción es a TODAS sus fechas, en orden (sin elegir una).
+        expect(await f.turno('Sofía Gómez Uribe')).toBe(true);
+        // (Auditoría 2) Nunca se inscribe desde texto libre: «¿El deportista se llama…?» y solo con el Sí.
+        expect(f.ultimo().texto).toBe('¿El deportista se llama *Sofía Gómez Uribe*?');
+        expect(f.ultimo().titulos).toEqual(['Sí', 'No, corregir']);
+        expect(await f.turno('Sí', 'of_n_si')).toBe(true);
+        const fin = f.ultimo();
+        expect(fin.texto).toContain('*Fechas:*');
+        expect(fin.texto).not.toContain('¿A cuál fecha');
+        expect(fin.step).toBe('puerta_info_listo');
+        expect(fin.estado).toBeNull();
+        expect(fin.texto).toContain('¡Listo! ✅');
+        expect(fin.texto).toContain('*Sofía Gómez Uribe*');
+        expect(fin.texto).toContain('viernes 11 de diciembre, 4:00 p. m. · Parque Pinar de Suba');
+        expect(fin.texto).not.toContain('Valor');
+        expect(fin.contexto).toMatchObject({ pendiente_escuela: expect.stringContaining('inscripción: Convocatorias Sede Suba') });
+        expect(f.avisos).toHaveLength(1);
+        expect(f.avisos[0].motivo).toBe('otro');
+        for (const dato of ['Convocatorias Sede Suba', 'viernes 11 de diciembre', 'Deportista: Sofía Gómez Uribe.', 'Género: femenino.',
+            'Año de nacimiento: 2013 a 2014.', 'Sede: Sede Suba.']) expect(f.avisos[0].detalle).toContain(dato);
+        expect(f.leads).toEqual([expect.objectContaining({ deportista: 'Sofía Gómez Uribe', quiere: 'convocatoria' })]);
+        expect(f.leads[0].convocatoria).toMatchObject({
+            titulo: 'Convocatorias Sede Suba', oferta_id: 'suba', sede: 'Sede Suba', genero: 'femenino',
+            fechas: ['viernes 11 de diciembre, 4:00 p. m. · Parque Pinar de Suba'], valor: null, valor_con_descuento: null,
+        });
+    });
+
+    it('hombre 1998 con trayectoria: mayores SOLO masculino, el detalle llega a la escuela y la confirmación trae el valor', async () => {
+        const f = falso({ ofertas: GUIADA });
+        await iniciarConvocatoria(f.ctx, {});
+        await f.turno('Masculino', 'of_g_masculino');
+        await f.turno('2008 o antes', 'of_a_x_2008');
+        await f.turno('1998');   // (2026-11-30) el botón abierto pide el año exacto
+        expect(f.ultimo().texto).toContain('¿Ha entrenado en algún club o jugado torneos?');
+        expect(f.ultimo().titulos).toEqual(['Sí', 'No']);
+        await f.turno('Sí', 'of_t_si');
+        expect(f.ultimo().estado).toMatchObject({ datos: { ultimoPaso: 'detalle' } });
+        expect(f.ultimo().botones).toEqual([]);
+        const n = f.salidas.length;
+        expect(await f.turno('Club X y torneo departamental, opuesto')).toBe(true);
+        const t = textosDesde(f, n);
+        expect(t).toContain('equipos mayores de competencia');
+        expect(t).toContain('8:00 a 10:00 p. m.');
+        expect(t).not.toContain('7:00 a 9:00 p. m.');                // la sesión femenina
+        expect(t).not.toContain('Una cancha femenino y otra masculino');   // con el género elegido, la nota sobra
+        expect(t).not.toMatch(/sede Suba|sede norte/);
+
+        await f.turno('Quiero inscribirme', 'of_inscribirme');
+        await f.turno('Juan Pérez');
+        await f.turno('Sí', 'of_n_si');
+        const fin = f.ultimo();
+        expect(fin.texto).toContain('*Fechas:*');
+        expect(fin.texto).toContain('Valor: *$50.000*. La escuela te indica cómo pagar.');
+        expect(f.avisos[0].detalle).toContain('Trayectoria: sí (Club X y torneo departamental, opuesto).');
+        expect(f.avisos[0].detalle).toContain('Valor: $50.000');
+    });
+
+    // ── Descuento de la promoción (Monster's Black Friday, 2026-11-25): 10 % para pagos del 25-nov 00:00 al 27-nov 23:59:59 ──
+    const GUIADA_PROMO = armarEstado('s1', {
+        ...FILAS_GUIADA,
+        promo: { texto: 'Por nuestro *BLACK FRIDAY*, 10% de descuento en las convocatorias.', desde: '2026-11-25', hasta: '2026-11-27' },
+        descuento: { pct: 10, desde: '2026-11-25T00:00:00-05:00', hasta: '2026-11-27T23:59:59-05:00' },
+    }, DIC_3);
+    async function inscribirMayores(f: ReturnType<typeof falso>) {
+        await iniciarConvocatoria(f.ctx, {});
+        await f.turno('Masculino', 'of_g_masculino');
+        await f.turno('2008 o antes', 'of_a_x_2008');
+        await f.turno('1998');   // (2026-11-30) el botón abierto pide el año exacto
+        await f.turno('Sí', 'of_t_si');
+        await f.turno('Club X y torneo departamental, opuesto');
+        await f.turno('Quiero inscribirme', 'of_inscribirme');
+        await f.turno('Juan Pérez');
+        await f.turno('Sí', 'of_n_si');
+        await f.turno('', 'of_f_m2');
+        return f.ultimo();
+    }
+
+    it('promo: confirmando DENTRO de la ventana (27-nov 23:59) la confirmación y el aviso llevan el valor con descuento', async () => {
+        const f = falso({ ofertas: GUIADA_PROMO, ahora: new Date('2026-11-27T23:59:00-05:00') });
+        const fin = await inscribirMayores(f);
+        expect(fin.step).toBe('puerta_info_listo');
+        expect(fin.texto).toContain('Valor: ~$50.000~ → *$45.000* con el 10 % de Black Friday '
+            + '(pagando hasta el viernes 27 de noviembre, 11:59 p. m.). La escuela te indica cómo pagar.');
+        expect(f.avisos[0].detalle).toContain('Valor: $50.000. Promo aplicada: 10 % → $45.000 (si paga hasta el viernes 27 de noviembre, 11:59 p. m.; indicarle cómo pagar).');
+        // La lista de ofertas que vio también trae el descuento (mismo «ahora»).
+        expect(textosDesde(f, 0)).toContain('Valor: ~$50.000~ → *$45.000*');
+        // (2026-11-26) El lead lleva la inscripción estructurada para la pantalla «Convocatorias» de la escuela.
+        expect(f.leads).toHaveLength(1);
+        expect(f.leads[0]).toMatchObject({ deportista: 'Juan Pérez', quiere: 'convocatoria' });
+        expect(f.leads[0].convocatoria).toEqual({
+            titulo: 'Convocatorias equipos mayores', oferta_id: 'may', sede: 'Sede Norte', genero: 'masculino',
+            anio: expect.any(Number), trayectoria: true, detalle: 'Club X y torneo departamental, opuesto',
+            fechas: ['miércoles 9 de diciembre, 8:00 a 10:00 p. m. · Universidad ECCI'],
+            valor: 50000, valor_con_descuento: 45000, promo_pct: 10,
+        });
+    });
+
+    it('lead de la inscripción: TODAS las fechas en orden aunque la escuela las cargue desordenadas; fuera de la promo, sin descuento', async () => {
+        const filas: FilasCrudas = {
+            ...FILAS_GUIADA,
+            sesiones: [
+                { id: 'm4', oferta_id: 'may', fecha: '2026-12-16', hora_inicio: '20:00:00', hora_fin: '22:00:00', lugar: 'Universidad ECCI', genero: 'masculino' },
+                { id: 'm3', oferta_id: 'may', fecha: '2026-12-04', hora_inicio: '13:00:00', hora_fin: null, lugar: 'Parque Pinar de Suba', genero: 'masculino' },
+                ...FILAS_GUIADA.sesiones,
+            ],
+        };
+        const f = falso({ ofertas: armarEstado('s1', filas, DIC_3), ahora: new Date('2026-11-28T10:00:00-05:00') });
+        await iniciarConvocatoria(f.ctx, {});
+        await f.turno('Masculino', 'of_g_masculino');
+        await f.turno('2008 o antes', 'of_a_x_2008');
+        await f.turno('1998');   // (2026-11-30) el botón abierto pide el año exacto
+        await f.turno('Sí', 'of_t_si');
+        await f.turno('Club X');
+        await f.turno('Quiero inscribirme', 'of_inscribirme');
+        await f.turno('Juan Pérez');
+        expect(f.leads).toHaveLength(0);   // sin el Sí todavía no hay inscripción
+        await f.turno('Sí', 'of_n_si');
+        expect(f.leads).toHaveLength(1);
+        expect(f.leads[0].convocatoria).toMatchObject({
+            oferta_id: 'may', valor: 50000, valor_con_descuento: null, promo_pct: null,
+            fechas: [
+                'viernes 4 de diciembre, 1:00 p. m. · Parque Pinar de Suba',
+                'miércoles 9 de diciembre, 8:00 a 10:00 p. m. · Universidad ECCI',
+                'miércoles 16 de diciembre, 8:00 a 10:00 p. m. · Universidad ECCI',
+            ],
+        });
+    });
+
+    it('promo: confirmando FUERA de la ventana (28-nov 00:00) todo como siempre', async () => {
+        const f = falso({ ofertas: GUIADA_PROMO, ahora: new Date('2026-11-28T00:00:00-05:00') });
+        const fin = await inscribirMayores(f);
+        expect(fin.texto).toContain('Valor: *$50.000*. La escuela te indica cómo pagar.');
+        expect(fin.texto).not.toContain('45.000');
+        expect(f.avisos[0].detalle).toContain('Valor: $50.000 (indicarle cómo pagar).');
+        expect(f.avisos[0].detalle).not.toContain('Promo aplicada');
+        expect(textosDesde(f, 0)).not.toContain('45.000');
+    });
+
+    it('sin descuento configurado, dentro de las mismas fechas: como siempre', async () => {
+        const f = falso({ ofertas: GUIADA, ahora: new Date('2026-11-26T10:00:00-05:00') });
+        const fin = await inscribirMayores(f);
+        expect(fin.texto).toContain('Valor: *$50.000*. La escuela te indica cómo pagar.');
+        expect(f.avisos[0].detalle).not.toContain('Promo aplicada');
+    });
+
+    it('respuestas escritas en vez de tocar: «femenino», «2014», «suba», «quiero inscribirme»', async () => {
+        const f = falso({ ofertas: GUIADA });
+        await iniciarConvocatoria(f.ctx, {});
+        expect(await f.turno('femenino')).toBe(true);
+        expect(await f.turno('2014')).toBe(true);
+        expect(f.ultimo().texto).toContain('¿Qué sede te queda mejor?');
+        expect(await f.turno('suba')).toBe(true);
+        expect(textosDesde(f, 0)).toContain('Nacidos en 2013 y 2014');
+        expect(await f.turno('quiero inscribirme')).toBe(true);
+        expect(f.ultimo().estado).toMatchObject({ datos: { ultimoPaso: 'nombre' } });
+    });
+
+    it('a mitad del flujo, una pregunta o un «gracias» no se toman (los contesta el bot de siempre) y el botón después sigue', async () => {
+        const f = falso({ ofertas: GUIADA });
+        await iniciarConvocatoria(f.ctx, {});
+        expect(await f.turno('¿Y cuánto cuesta?')).toBe(false);
+        expect(await f.turno('gracias')).toBe(false);
+        expect(await f.turno('Ver mis pagos', 'sm_ver_pagos')).toBe(false);
+        expect(f.salidas).toHaveLength(1);
+        expect(await f.turno('Femenino', 'of_g_femenino')).toBe(true);
+        expect(f.ultimo().estado).toMatchObject({ datos: { ultimoPaso: 'anio' } });
+    });
+
+    it('no se entiende: repite UNA vez; a la segunda pasa a la escuela', async () => {
+        const f = falso({ ofertas: GUIADA });
+        await iniciarConvocatoria(f.ctx, {});
+        expect(await f.turno('mmm')).toBe(true);
+        expect(f.ultimo().texto).toContain('Elige una opción 👇');
+        expect(f.ultimo().estado).toMatchObject({ datos: { ultimoPaso: 'genero', intentos: 1 } });
+        expect(await f.turno('jaja')).toBe(true);
+        expect(f.ultimo()).toMatchObject({ step: 'puerta_info_listo', estado: null, texto: 'Listo, la escuela te escribe por aquí 🙌' });
+        expect(f.avisos).toHaveLength(1);
+    });
+
+    it('«Hablar con alguien» → la escuela le escribe y recibe lo que contó', async () => {
+        const f = falso({ ofertas: GUIADA });
+        await iniciarConvocatoria(f.ctx, { genero: 'femenino', anio: 2014, sede: 'Sede Suba' });
+        expect(f.ultimo().titulos).toEqual(['Quiero inscribirme', 'Cómo es la evaluación', 'Hablar con alguien']);
+        expect(await f.turno('Hablar con alguien', 'of_persona')).toBe(true);
+        expect(f.ultimo()).toMatchObject({ texto: 'Listo, la escuela te escribe por aquí 🙌', estado: null });
+        expect(f.avisos[0].detalle).toContain('Pidió hablar con alguien.');
+        expect(f.avisos[0].detalle).toContain('Ofertas que vio: Convocatorias Sede Suba.');
+    });
+
+    it('la promo vigente va después de la oferta y antes de los botones', async () => {
+        const conPromo = { ...GUIADA, promoOfertas: '🎁 Inscríbete antes del 15 y la camiseta es gratis.' };
+        const f = falso({ ofertas: conPromo as EstadoOfertas });
+        await iniciarConvocatoria(f.ctx, { genero: 'femenino', anio: 2014, sede: 'Sede Suba' });
+        const pasos = f.salidas.map((s) => s.texto);
+        expect(pasos.at(-2)).toBe('🎁 Inscríbete antes del 15 y la camiseta es gratis.');
+        expect(pasos.at(-1)).toBe('¿Qué quieres hacer? 👇');
+        expect(pasos.at(-3)).toContain('sede Suba');
+    });
+
+    it('«Convocatorias» del mini-registro arranca la convocatoria guiada con lo que el registro ya sabe', async () => {
+        const f = falso({ ofertas: GUIADA });
+        await hastaQueQuiere(f);
+        expect(await f.turno('', BOTON_PUERTA.OFERTAS)).toBe(true);
+        const m = f.ultimo();
+        expect(m.texto).toContain('registré a *Sofía Gómez Uribe* (9 años)');
+        expect(m.estado).toMatchObject({ paso: 'oferta', datos: { ultimoPaso: 'genero', deportista: 'Sofía Gómez Uribe', oferta: { nombre: 'Sofía Gómez Uribe' } } });
+    });
+
+    it('mensajesDeOfertas: todas en un mensaje si caben; si no, una por mensaje', () => {
+        const ofs = GUIADA.ofertas;
+        const [uno, ...resto] = mensajesDeOfertas(ofs, GUIADA, 'Encabezado');
+        expect(resto).toHaveLength(0);
+        expect(uno.startsWith('Encabezado\n\n')).toBe(true);
+        expect(uno).not.toContain(NOTA);
+        const porOferta = mensajesDeOfertas(ofs, GUIADA, 'Encabezado', uno.length - 1);
+        expect(porOferta).toHaveLength(ofs.length);
+        expect(porOferta[0].startsWith('Encabezado\n\n')).toBe(true);
+        expect(mensajesDeOfertas([], GUIADA)).toEqual([]);
+    });
+});
+
+describe('puerta única: lecturas con ofertas (puras)', () => {
+    it('leerQueQuiere: el botón y el título escrito de las ofertas; «convocatoria» solo si hay ofertas', () => {
+        expect(leerQueQuiere('', BOTON_PUERTA.OFERTAS)).toBe('ofertas');
+        expect(leerQueQuiere('Convocatorias', null, { hayOfertas: true, etiqueta: 'Convocatorias' })).toBe('ofertas');
+        expect(leerQueQuiere('Clínicas', null, { hayOfertas: true, etiqueta: 'Clínicas' })).toBe('ofertas');
+        expect(leerQueQuiere('info de la convocatoria', null, { hayOfertas: true })).toBe('ofertas');
+        expect(leerQueQuiere('info de la convocatoria')).toBeNull();
+        expect(leerQueQuiere('clase de prueba', null, { hayOfertas: true })).toBe('cortesia');
+    });
+
+    it('botonesQueQuiere: sin estado o con la clase, los de siempre; títulos ≤ 20', () => {
+        expect(botonesQueQuiere(null).botones.map((b) => b.id)).toEqual([BOTON_PUERTA.CORTESIA, BOTON_PUERTA.INSCRIBIRME, BOTON_PUERTA.PRECIOS]);
+        expect(botonesQueQuiere(null).enTexto).toBe('Responde *Clase de cortesía*, *Inscribirme* o *Solo precios*.');
+        const hoy = Date.parse('2026-12-03T15:00:00Z');
+        const varias = armarEstado('s', {
+            ofertas: [
+                { id: 'a', tipo: 'convocatoria', titulo: 'A', estado: 'activa' },
+                { id: 'b', tipo: 'clinica', titulo: 'B', estado: 'activa' },
+            ],
+            sesiones: [], bloqueos: [{ tipo: 'clase_prueba', desde: '2026-12-01', hasta: '2027-01-31' }], ajustesClasePrueba: null, mensajeSinOfertas: null,
+        }, hoy);
+        const b = botonesQueQuiere(varias);
+        expect(b.botones.map((x) => x.title)).toEqual(['Próximas fechas', 'Inscribirme', 'Solo precios']);
+        expect(b.enTexto).toBe('Responde *Próximas fechas*, *Inscribirme* o *Solo precios*.');
+        for (const x of b.botones) expect(x.title.length).toBeLessThanOrEqual(20);
     });
 });
 

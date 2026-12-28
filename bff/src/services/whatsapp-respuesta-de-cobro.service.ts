@@ -12,6 +12,7 @@
  */
 
 import { supabase } from '../config/supabase';
+import { esCerradaPorEscuela } from './whatsapp-bandeja.service';
 import { aplicarComprobante, aplicarComprobanteConMotivo } from '../jobs/whatsapp-queue.job';
 import {
     interpretarEleccion, loQueQueda, etiquetaDeCobro, resumenParaLaEscuela, TEXTO_REVISION_ESCUELA,
@@ -25,6 +26,7 @@ import { esValorMotivoElegido, hoyBogota } from './wa-cobro-desde-comprobante.se
 import { motivoConPropuesta } from './whatsapp-pago-esperado.service';
 import { registroGuardado, resumenDeAsistente } from './wa-registro-de-venta.service';
 import { registrarNombreTardio, textoNombreTardioGuardado } from './wa-nombre-tardio.service';
+import { porVencimiento } from './whatsapp-cobro-por-texto.service';
 import { describirPago, type PagoPendiente } from './whatsapp-receipt-matching.service';
 import { soloSaludoOCortesia } from './whatsapp-atencion.service';
 import { cargarRecargos, montoEsperado } from './whatsapp-excedente.service';
@@ -193,14 +195,24 @@ export async function resolverReclamoDeResultado(
         if (!ultimo) return false;
         const paso = String(ultimo.payload.step);
         const minutos = (Date.now() - new Date(ultimo.created_at).getTime()) / 60_000;
-        const correccion = esCorreccionDeResultado(texto, { paso, texto: ultimo.text_body ?? null, minutos });
-        if (!correccion) return false;
 
         const ids: string[] = [...new Set([ultimo.payload.queue_id,
             ...(Array.isArray(ultimo.payload.queue_ids) ? ultimo.payload.queue_ids : [])].filter((x) => typeof x === 'string'))];
         const { data: filas } = await supabase.from('whatsapp_inbound_queue')
-            .select('id, status, result_type, error_message')
+            .select('id, status, result_type, result_ref_id, error_message')
             .eq('integration_id', integration.id).in('id', ids).limit(20);
+        // (I-4, 2026-11-27) El cobro donde quedó el comprobante: la corrección se compara contra SU categoría y su mes,
+        // no contra el texto del bot. Una lectura por id, solo cuando el texto ya tiene forma de corrección.
+        const refId = ((Array.isArray(filas) ? filas : []) as any[]).find((f) => f.result_type === 'payment_receipt' && f.result_ref_id)?.result_ref_id
+            ?? (typeof ultimo.payload.payment_id === 'string' ? ultimo.payload.payment_id : null);
+        let cobro: { concept?: string | null; categoria?: string | null; due_date?: string | null } | null = null;
+        if (refId) {
+            const { data: p } = await supabase.from('payments')
+                .select('concept, payment_category, due_date').eq('id', refId).maybeSingle();
+            if (p) cobro = { concept: (p as any).concept ?? null, categoria: (p as any).payment_category ?? null, due_date: (p as any).due_date ?? null };
+        }
+        const correccion = esCorreccionDeResultado(texto, { paso, texto: ultimo.text_body ?? null, minutos, cobro });
+        if (!correccion) return false;
         const tocables = ((Array.isArray(filas) ? filas : []) as any[]).filter((f) =>
             ['done', 'ignored', 'failed'].includes(String(f.status))
             && !String(f.error_message ?? '').startsWith(CODIGO_RECLAMO)
@@ -264,7 +276,7 @@ async function resolverFilaAbierta(
 ): Promise<boolean> {
     const { data } = await supabase
         .from('whatsapp_inbound_queue')
-        .select('id, created_at, pregunta_opciones, pregunta_ocr, pregunta_at, retries, school_id')
+        .select('id, created_at, pregunta_opciones, pregunta_ocr, pregunta_at, retries, school_id, error_message')
         .eq('integration_id', integration.id)
         .eq('wa_phone_number', contactWaId)
         .eq('status', 'waiting_user')
@@ -272,7 +284,8 @@ async function resolverFilaAbierta(
         .limit(1)
         .maybeSingle();
 
-    const fila = data as FilaEsperando | null;
+    // Una fila que ya pasó a «Por clasificar» (`cerrado_escuela:`) no espera a la familia: contestarle no aplica nada.
+    const fila = (esCerradaPorEscuela((data as any)?.error_message) ? null : data) as FilaEsperando | null;
     // Sin ninguna pregunta abierta: ¿es el nombre de quien asiste que llegó DESPUÉS del comprobante (Aleja,
     // 2026-11-11)? Solo si el texto parece un nombre y hay un comprobante cerrado reciente con nombre de relleno.
     // Y si tampoco: ¿está corrigiendo o reclamando el resultado que la cola le acaba de dar? (R11)
@@ -301,6 +314,9 @@ async function resolverFilaAbierta(
             return true;
         }
         await cerrarPregunta(fila.id, MOTIVO_ESCUELA_TOMO);
+        // (2026-12-01, Monster 7cfd0618) Un comprobante NUNCA se cierra solo como «ignorado»: con monto leído y destino de
+        // la escuela pasa a «Por clasificar» (antes quedaba `ignored` y la escuela no lo veía en Cobros).
+        await comprobanteAPorClasificar(fila.id, MOTIVO_ESCUELA_TOMO);
         return true;
     }
 
@@ -371,6 +387,9 @@ async function resolverFilaAbierta(
         await cerrarPregunta(fila.id, 'la pregunta venció sin respuesta');
         return false;
     }
+    // (D7, auditoría 5) Igual que en las preguntas de mes y concepto: si después del comprobante de ESTA pregunta llegó
+    // otro, lo que escribe ahora habla del nuevo; no se aplica al viejo (la pregunta vieja la vence el worker).
+    if (await hayComprobanteMasNuevo(integration.id, contactWaId, fila)) return false;
 
     // «Buen día» pegado a la pregunta (llegó con el comprobante): ni se
     // repregunta ni pasa al modelo. Más tarde, un saludo sí sigue su curso.
@@ -402,15 +421,32 @@ async function resolverFilaAbierta(
         return true;
     }
 
+    /**
+     * (D-A5, auditoría 6) TODA repregunta (no se entendió, acotada, el mes del deportista) suma `retries`; pasado el
+     * tope va a la escuela. Antes la acotada y la del deportista no sumaban, y «es de Sofía» repetido no terminaba nunca.
+     */
+    const topeDeRepreguntas = async (): Promise<boolean> => {
+        if (fila.retries < MAX_REPREGUNTAS) return false;
+        await responder(
+            'No logro entender a cuál de tus cobros va el comprobante, así que se lo ' +
+            'paso a la escuela para que lo registren ellos. Lo tienen guardado. 📄',
+            'eleccion_a_la_escuela',
+        );
+        await cerrarPregunta(fila.id, 'no se entendió la elección; va al inbox', 'failed');
+        return true;
+    };
+
     // Descartó algunos («agosto ya lo pagué») o el mes lo tienen varios: se
     // pregunta SOLO entre lo que queda, con botones nuevos. Las opciones
     // congeladas se reemplazan: «sm_cobro_1» ahora señala la primera de ESTAS.
     if (eleccion.tipo === 'acotar') {
+        if (await topeDeRepreguntas()) return true;
         const dicePagado = [...new Set([...yaDichos, ...eleccion.dicePagado.map(etiquetaDeCobro)])];
         await supabase.from('whatsapp_inbound_queue')
             .update({
                 pregunta_opciones: eleccion.opciones,
                 pregunta_ocr: { ...guardado, dice_pagado: dicePagado },
+                retries: fila.retries + 1,
             })
             .eq('id', fila.id);
         await responder(mensajeAcotado(eleccion.opciones, eleccion.dicePagado, opciones, eleccion.motivo),
@@ -418,9 +454,31 @@ async function resolverFilaAbierta(
         return true;
     }
 
+    if (eleccion.tipo === 'cancelar' && eleccion.ninguno) {
+        // (D-A6, auditoría 6) «Ninguno de los dos»: la plata llegó y no es de ninguno de esos cobros. No se aplica y lo
+        // revisa la escuela (acción en la bandeja); a la familia, solo que se recibió.
+        const m = montoLeido(guardado.ocr?.amount);
+        await responder(
+            `Entendido: no lo aplico a ninguno de esos cobros. Recibí tu comprobante${m !== null ? ` de *${copTexto(m)}*` : ''} 📄 ` +
+            'y se lo paso a la escuela para que revise a qué corresponde y te confirme por aquí.',
+            'eleccion_ninguno',
+        );
+        await supabase.from('whatsapp_inbound_queue')
+            .update({
+                status: 'ignored',
+                result_type: 'escalated',
+                matched_parent_id: guardado.parentId,
+                processed_at: new Date().toISOString(),
+                error_message: (`ninguno_de_los_cobros: la familia dijo que el comprobante${m !== null ? ` de ${copTexto(m)}` : ''} no es de ninguno de `
+                    + `estos cobros (${opciones.map(describirPago).join('; ')}): revisen a qué corresponde.`).slice(0, 900),
+            })
+            .eq('id', fila.id);
+        return true;
+    }
+
     if (eleccion.tipo === 'cancelar') {
         await responder(
-            'Listo, no lo apliqué a ninguno. Cuando sepas a cuál va, mándame el ' +
+            'Entendido: lo dejo sin asignar a ningún cobro. Cuando sepas a cuál va, mándame el ' +
             'comprobante de nuevo y lo registro. 👍',
             'eleccion_cancelada',
         );
@@ -431,15 +489,7 @@ async function resolverFilaAbierta(
     if (eleccion.tipo === 'no_entendi') {
         // Se repregunta un par de veces y se para. Insistir una tercera vez le
         // traba el chat: cualquier cosa que escriba vuelve a caer acá.
-        if (fila.retries >= MAX_REPREGUNTAS) {
-            await responder(
-                'No logro entender a cuál de tus cobros va el comprobante, así que se lo ' +
-                'paso a la escuela para que lo apliquen ellos. Lo tienen guardado. 📄',
-                'eleccion_a_la_escuela',
-            );
-            await cerrarPregunta(fila.id, 'no se entendió la elección; va al inbox', 'failed');
-            return true;
-        }
+        if (await topeDeRepreguntas()) return true;
         await supabase.from('whatsapp_inbound_queue')
             .update({ retries: fila.retries + 1 })
             .eq('id', fila.id);
@@ -468,7 +518,43 @@ async function resolverFilaAbierta(
     // estamparla en el más antiguo dejaría un comprobante de $515.000 en una
     // mensualidad de $180.000 y la inscripción y el seguro «pendientes» ya
     // pagados (pagos únicos, 2026-10-10). Eso lo reparte la escuela.
-    if (cubreVariosNoSoloElMasAntiguo(elegidos, guardado.ocr?.amount)) {
+    //
+    // (H14, 2026-11-27) Eligió VARIOS («los dos»), cuadre o no la plata: tampoco se estampa en el más antiguo. Antes
+    // se le decía «lo apliqué al más antiguo» ANTES de aplicarlo (y si después chocaba la referencia o el cobro ya no
+    // estaba pendiente, la frase era falsa). Un pago para varios cobros lo reparte la escuela.
+    //
+    // (D4, auditoría 5) «Cubre varios cobros» SOLO cuando la plata es la suma de lo elegido. «Es de Sofía» con dos
+    // cobros suyos y un comprobante de UNO no es un pago de varios: se pregunta el mes solo entre los de Sofía. Y
+    // «los dos» con un monto que no es la suma va a la escuela sin decirle a la familia algo que no es.
+    if (elegidos.length > 1 && !sumaDeLosElegidosCuadra(elegidos, guardado.ocr?.amount)) {
+        if (eleccion.motivo === 'atleta') {
+            if (await topeDeRepreguntas()) return true;
+            const delHijo = porVencimiento(elegidos);
+            await supabase.from('whatsapp_inbound_queue')
+                .update({ pregunta_opciones: delHijo, retries: fila.retries + 1 })
+                .eq('id', fila.id);
+            await responder(mensajeMesDelDeportista(delHijo), 'ask_cual_pago_acotado', botonesDeCobros(delHijo));
+            return true;
+        }
+        const m = montoLeido(guardado.ocr?.amount);
+        await responder(
+            m !== null
+                ? `Recibí tu comprobante de *${copTexto(m)}* 📄 No coincide con la suma de esos cobros, así que se lo paso a la escuela para que lo revise y te confirme por aquí.`
+                : 'Recibí tu comprobante 📄 Se lo paso a la escuela para que revise a cuáles cobros va y te confirme por aquí.',
+            'varios_cobros_no_cuadra',
+        );
+        await supabase.from('whatsapp_inbound_queue')
+            .update({
+                status: 'ignored',
+                result_type: 'escalated',
+                processed_at: new Date().toISOString(),
+                error_message: (`varios_cobros_no_cuadra: la familia eligió ${elegidos.length} cobros (${elegidos.map(describirPago).join('; ')}) ` +
+                    `y el comprobante ${m !== null ? `es de ${copTexto(m)}` : 'no tiene valor leído'}: revisen a cuál va (no se repartió)`).slice(0, 900),
+            })
+            .eq('id', fila.id);
+        return true;
+    }
+    if (elegidos.length > 1 || cubreVariosNoSoloElMasAntiguo(elegidos, guardado.ocr?.amount)) {
         await responder(
             'Tu comprobante cubre varios cobros a la vez:\n\n' +
             `${elegidos.map((p) => `• ${describirPago(p)}`).join('\n')}\n\n` +
@@ -511,17 +597,6 @@ async function resolverFilaAbierta(
                 .eq('id', fila.id);
             return true;
         }
-    }
-
-    // Dijo «los dos» y solo se puede aplicar a uno: hay que decírselo ANTES de
-    // aplicarlo, o va a leer «apliqué a X» creyendo que cubrimos los dos.
-    if (elegidos.length > 1) {
-        await responder(
-            'Un comprobante solo lo puedo aplicar a un cobro, así que lo apliqué al más ' +
-            `antiguo: *${describirPago(pago)}*.\n\n` +
-            'Si tu transferencia cubría más de uno, escríbele a la escuela y ellos lo reparten.',
-            'eleccion_multiple',
-        );
     }
 
     await aplicarComprobante({
@@ -598,6 +673,29 @@ export function mensajeReintento(opciones: PagoPendiente[], intento: number): st
     return `${cabeza}\n\n${lineas}\n\n${pie}`;
 }
 
+/** (D4, auditoría 5) ¿El comprobante es la suma EXACTA de los cobros elegidos? Sin monto leído, no. Pura. */
+export function sumaDeLosElegidosCuadra(elegidos: PagoPendiente[], monto: unknown): boolean {
+    const m = Number(monto);
+    if (!Number.isFinite(m) || m <= 0) return false;
+    const suma = elegidos.reduce((s, p) => s + Number(p.amount || 0), 0);
+    return Math.abs(m - suma) < 1;
+}
+
+/**
+ * (D4) «Sofía tiene más de un cobro abierto. ¿A cuál…?» con los cobros de ese deportista, del que vence primero.
+ * (D-A5, auditoría 6) Solo nombra al deportista si TODOS los cobros son suyos; con cobros de varios, no se le atribuyen
+ * a uno. Pura.
+ */
+export function mensajeMesDelDeportista(cobros: PagoPendiente[]): string {
+    const deQuien = new Set(cobros.map((p) => p.child_id ?? p.persona ?? p.atleta ?? ''));
+    const quien = deQuien.size === 1 && !deQuien.has('') ? cobros.find((p) => p.atleta)?.atleta?.split(' ')[0] : undefined;
+    const lineas = cobros.map((p, i) => `${i + 1}. ${describirPago(p)}`).join('\n');
+    return `${quien ? `*${quien}* tiene más de un cobro abierto` : 'Hay más de un cobro abierto'}. ¿A cuál de estos aplico el comprobante?` +
+        `\n\n${lineas}\n\nToca el botón o respóndeme con el número.`;
+}
+
+const copTexto = (n: number) => `$${new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 }).format(n)}`;
+
 /**
  * ¿La familia eligió varios cobros y el comprobante suma exacto TODOS ellos
  * (no solo el más antiguo)? Ahí no se estampa en uno: lo reparte la escuela.
@@ -652,6 +750,8 @@ async function cerrarVentaConLaEscuelaEnElChat(fila: FilaEsperando): Promise<voi
             error_message: motivoVentaConLaEscuelaEnElChat(fila.pregunta_ocr, hoyBogota(ahora.getTime())),
         })
         .eq('id', fila.id);
+    // (2026-12-01) Y a «Por clasificar» (servicio nuevo), como cualquier comprobante que no se aplicó solo.
+    await comprobanteAPorClasificar(fila.id, motivoVentaConLaEscuelaEnElChat(fila.pregunta_ocr, hoyBogota(ahora.getTime())));
 }
 
 // ─── La escuela tomó la conversación (auditoría Dynasty 2026-10-10) ─────────
@@ -875,13 +975,13 @@ export async function promoverSiguientePregunta(
 ): Promise<boolean> {
     try {
         const { data } = await supabase.from('whatsapp_inbound_queue')
-            .select('id, pregunta_at, pregunta_ocr, created_at')
+            .select('id, pregunta_at, pregunta_ocr, created_at, error_message')
             .eq('integration_id', integrationId)
             .eq('wa_phone_number', contactWaId)
             .eq('status', 'waiting_user')
             .order('created_at', { ascending: true })
             .limit(10);
-        const filas = (Array.isArray(data) ? data : []) as any[];
+        const filas = ((Array.isArray(data) ? data : []) as any[]).filter((f) => !esCerradaPorEscuela(f?.error_message));
         const corte = Date.now() - VIGENCIA_H * 3600_000;
         if (filas.some((f) => f.pregunta_at && new Date(f.pregunta_at).getTime() > corte)) return false;
         const siguiente = filas.find((f) => !f.pregunta_at && f.pregunta_ocr?.en_fila);
@@ -904,6 +1004,14 @@ export async function promoverSiguientePregunta(
     } catch {
         return false;
     }
+}
+
+/** La fila cerrada pasa a «Por clasificar» (worker de la cola, import perezoso: el worker importa este servicio). Nunca lanza. */
+async function comprobanteAPorClasificar(filaId: string, motivo: string): Promise<void> {
+    try {
+        const { pasarFilaCerradaAPorClasificar } = await import('../jobs/whatsapp-queue.job');
+        await pasarFilaCerradaAPorClasificar(filaId, motivo);
+    } catch { /* la fila queda en la bandeja como acción (`escuela_tomo`) */ }
 }
 
 async function cerrarPregunta(

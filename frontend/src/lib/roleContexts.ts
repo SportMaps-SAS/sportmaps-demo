@@ -18,7 +18,7 @@
 // ============================================================================
 import { supabase } from '@/integrations/supabase/client';
 
-export type ContextViewRole = 'parent' | 'athlete' | 'school' | 'school_admin' | 'coach' | 'reporter' | 'accountant';
+export type ContextViewRole = 'parent' | 'athlete' | 'school' | 'school_admin' | 'coach' | 'reporter' | 'accountant' | 'community_manager';
 
 export interface RoleContext {
   /** `${viewRole}:${schoolId}` */
@@ -26,7 +26,7 @@ export interface RoleContext {
   /** Rol con el que se presenta la app (el valor que verán las pantallas en profile.role). */
   viewRole: ContextViewRole;
   /** Rol de school_members equivalente, para el contexto de escuela. */
-  memberRole: 'parent' | 'athlete' | 'owner' | 'school_admin' | 'admin' | 'coach' | 'reporter' | 'accountant';
+  memberRole: 'parent' | 'athlete' | 'owner' | 'school_admin' | 'admin' | 'coach' | 'reporter' | 'accountant' | 'community_manager';
   schoolId: string | null;
   schoolName: string;
   /** Texto para el selector: "Como acudiente", "Como atleta", … */
@@ -43,6 +43,7 @@ const STAFF_MAP: Record<string, { viewRole: ContextViewRole; label: string }> = 
   coach: { viewRole: 'coach', label: 'Entrenador' },
   reporter: { viewRole: 'reporter', label: 'Reportes' },
   accountant: { viewRole: 'accountant', label: 'Contabilidad' },
+  community_manager: { viewRole: 'community_manager', label: 'Community manager' },
 };
 
 const STORAGE_PREFIX = 'sportmaps_active_context_';

@@ -4,6 +4,7 @@ import { requireAuth, requireRole, AuthenticatedRequest } from '../middlewares/a
 import { todayInZone, addDaysToDateString } from '../utils/businessDate';
 import { armarInformeCartera, guardarAjusteInforme, informeACsv, leerAjusteInforme } from '../services/informe-cartera.service';
 import { resolverAccesoEquipo } from '../services/team-access.service';
+import { ingresoRecibido, puedeVerDinero } from '../services/report-access.service';
 
 const router = Router();
 
@@ -60,12 +61,8 @@ async function fetchRowsForIds<T>(ids: string[], build: (chunk: string[]) => any
     return pages.flat();
 }
 
-/**
- * Suma de dinero realmente recibido. `paid` cuenta por el total del cobro y
- * `partial` solo por lo abonado — sumar `amount` de un abono infla el ingreso.
- */
-const receivedAmount = (p: { status?: string | null; amount?: unknown; amount_paid?: unknown }): number =>
-    Number(p.status === 'partial' ? (p.amount_paid ?? 0) : p.amount) || 0;
+/** Dinero recibido por la fórmula única D-ING (ver report-access.service). */
+const receivedAmount = ingresoRecibido;
 
 /**
  * Días entre dos 'YYYY-MM-DD', positivo si `b` es posterior a `a`. Misma
@@ -113,113 +110,133 @@ const schoolHasManyBranches = async (schoolId: string | undefined | null): Promi
     return (count || 0) > 1;
 };
 
+/**
+ * Ocupación por equipo y crecimiento de los últimos 6 meses (nuevos y retiros
+ * por mes de creación de la inscripción): la parte de inscripciones de
+ * GET /school/summary, sin Express. La usan esa ruta y el reporte
+ * «inscripciones» de Mapi (services/mapi-agente/herramientas/informes.ts).
+ * `meses` trae el AAAA-MM de cada punto de `growthDataList`; la ruta no lo devuelve.
+ */
+export async function ocupacionYCrecimiento(schoolId: string, branchFilterId: string | null) {
+    // 1. Obtener equipos (Teams) para capacidad total y lista de IDs
+    let teamsQuery = supabase
+        .from('teams')
+        .select('id, name, max_students')
+        .eq('school_id', schoolId)
+        .eq('status', 'active');
+
+    if (branchFilterId) teamsQuery = teamsQuery.eq('branch_id', branchFilterId);
+
+    const { data: allTeams, error: teamsError } = await teamsQuery;
+    if (teamsError) throw teamsError;
+
+    const teams = allTeams || [];
+    let realTotalCapacity = 0;
+    const teamCapacityMap = new Map<string, number>();
+    const teamIdToName = new Map<string, string>();
+
+    allTeams?.forEach(t => {
+        const cap = t.max_students || 0; // Changed from max_capacity to max_students to match select
+        if (cap > 0) {
+            // Agrupar por nombre (ej. "Pre-infantil") ignorando la sede
+            teamCapacityMap.set(t.name, (teamCapacityMap.get(t.name) || 0) + cap);
+            realTotalCapacity += cap; // Added this line to correctly calculate total capacity
+        }
+        teamIdToName.set(t.id, t.name);
+    });
+
+    // 2. Obtener inscripciones (Enrollments) — SIN join a teams para evitar PGRST201.
+    //    La relación ambigua ocurre porque enrollments tiene múltiples FK a teams.
+    //    Solución: filtrar por los team_ids ya obtenidos en el paso anterior.
+    const teamIds = teams.map((t: any) => t.id);
+
+    const allEnrollmentsSet = new Set<string>(); // para deportistas únicos 
+
+    const teamOccupiedMap = new Map<string, number>();
+    let totalStudents = 0;
+    const growthMap = new Map<string, { nuevos: number; retiros: number; sortKey: number }>();
+    const mesDeClave = new Map<string, string>();
+    const MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+    const now = new Date();
+    const currentMonthIndex = now.getMonth();
+    const currentYear = now.getFullYear();
+    let netGrowthThisMonth = 0;
+
+    for (let i = 5; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+        const mKey = MONTHS[d.getMonth()];
+        growthMap.set(mKey, { nuevos: 0, retiros: 0, sortKey: d.getTime() });
+        mesDeClave.set(mKey, `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+    }
+
+    if (teamIds.length > 0) {
+        // Usamos `team_id` directamente — columna plana, sin join, sin ambigüedad
+        const { data: enrollmentsData, error: enrollError } = await supabase
+            .from('enrollments')
+            .select('status, created_at, team_id')
+            .in('team_id', teamIds);
+
+        if (enrollError) throw enrollError;
+
+        (enrollmentsData || []).forEach((e: any) => {
+            const teamName = teamIdToName.get(e.team_id) || 'Varios';
+            const d = new Date(e.created_at);
+            const mKey = MONTHS[d.getMonth()];
+
+            if (e.status === 'active') {
+                if (teamName) {
+                    teamOccupiedMap.set(teamName, (teamOccupiedMap.get(teamName) || 0) + 1);
+                }
+                totalStudents++;
+                if (d.getMonth() === currentMonthIndex && d.getFullYear() === currentYear) {
+                    netGrowthThisMonth++;
+                }
+                if (growthMap.has(mKey)) growthMap.get(mKey)!.nuevos++;
+            } else if (e.status === 'inactive' || e.status === 'dropped') {
+                if (growthMap.has(mKey)) growthMap.get(mKey)!.retiros++;
+            }
+        });
+    }
+
+    // 4) Combinar Mapas: Capacidad vs Ocupación
+    const occupancyData = Array.from(teamCapacityMap.entries()).map(([name, capacity]) => ({
+        name,
+        occupied: teamOccupiedMap.get(name) || 0,
+        vacant: Math.max(0, capacity - (teamOccupiedMap.get(name) || 0)),
+        total_capacity: capacity
+    })).slice(0, 10);
+
+    const growthDataList = Array.from(growthMap.entries())
+        .sort((a, b) => a[1].sortKey - b[1].sortKey)
+        .map(([month, data]) => ({ month, nuevos: data.nuevos, retiros: data.retiros }));
+
+    const meses = growthDataList.map((g) => mesDeClave.get(g.month) ?? null);
+    return { realTotalCapacity, totalStudents, netGrowthThisMonth, occupancyData, growthDataList, meses };
+}
+
 // ── GET /api/v1/reports/school/summary ───────────────────────────────────────
 router.get(
     '/school/summary',
     requireAuth,
-    requireRole('owner', 'super_admin', 'admin', 'auditor', 'reporter', 'school_admin'),
+    requireRole('owner', 'super_admin', 'admin', 'accountant', 'auditor', 'reporter', 'school_admin'),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
         try {
             const { schoolId } = req;
             const branchFilterId = getBranchFilter(req);
 
-            // 1. Obtener equipos (Teams) para capacidad total y lista de IDs
-            let teamsQuery = supabase
-                .from('teams')
-                .select('id, name, max_students')
-                .eq('school_id', schoolId)
-                .eq('status', 'active');
-
-            if (branchFilterId) teamsQuery = teamsQuery.eq('branch_id', branchFilterId);
-
-            const { data: allTeams, error: teamsError } = await teamsQuery;
-            if (teamsError) throw teamsError;
-
-            const teams = allTeams || [];
-            let realTotalCapacity = 0;
-            const teamCapacityMap = new Map<string, number>();
-            const teamIdToName = new Map<string, string>();
-
-            allTeams?.forEach(t => {
-                const cap = t.max_students || 0; // Changed from max_capacity to max_students to match select
-                if (cap > 0) {
-                    // Agrupar por nombre (ej. "Pre-infantil") ignorando la sede
-                    teamCapacityMap.set(t.name, (teamCapacityMap.get(t.name) || 0) + cap);
-                    realTotalCapacity += cap; // Added this line to correctly calculate total capacity
-                }
-                teamIdToName.set(t.id, t.name);
-            });
-
-            // 2. Obtener inscripciones (Enrollments) — SIN join a teams para evitar PGRST201.
-            //    La relación ambigua ocurre porque enrollments tiene múltiples FK a teams.
-            //    Solución: filtrar por los team_ids ya obtenidos en el paso anterior.
-            const teamIds = teams.map((t: any) => t.id);
-
-            const allEnrollmentsSet = new Set<string>(); // para deportistas únicos 
-
-            const teamOccupiedMap = new Map<string, number>();
-            let totalStudents = 0;
-            const growthMap = new Map<string, { nuevos: number; retiros: number; sortKey: number }>();
-            const MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
-            const now = new Date();
-            const currentMonthIndex = now.getMonth();
-            const currentYear = now.getFullYear();
-            let netGrowthThisMonth = 0;
-
-            for (let i = 5; i >= 0; i--) {
-                const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-                const mKey = MONTHS[d.getMonth()];
-                growthMap.set(mKey, { nuevos: 0, retiros: 0, sortKey: d.getTime() });
-            }
-
-            if (teamIds.length > 0) {
-                // Usamos `team_id` directamente — columna plana, sin join, sin ambigüedad
-                const { data: enrollmentsData, error: enrollError } = await supabase
-                    .from('enrollments')
-                    .select('status, created_at, team_id')
-                    .in('team_id', teamIds);
-
-                if (enrollError) throw enrollError;
-
-                (enrollmentsData || []).forEach((e: any) => {
-                    const teamName = teamIdToName.get(e.team_id) || 'Varios';
-                    const d = new Date(e.created_at);
-                    const mKey = MONTHS[d.getMonth()];
-
-                    if (e.status === 'active') {
-                        if (teamName) {
-                            teamOccupiedMap.set(teamName, (teamOccupiedMap.get(teamName) || 0) + 1);
-                        }
-                        totalStudents++;
-                        if (d.getMonth() === currentMonthIndex && d.getFullYear() === currentYear) {
-                            netGrowthThisMonth++;
-                        }
-                        if (growthMap.has(mKey)) growthMap.get(mKey)!.nuevos++;
-                    } else if (e.status === 'inactive' || e.status === 'dropped') {
-                        if (growthMap.has(mKey)) growthMap.get(mKey)!.retiros++;
-                    }
-                });
-            }
-
-            // 4) Combinar Mapas: Capacidad vs Ocupación
-            const occupancyData = Array.from(teamCapacityMap.entries()).map(([name, capacity]) => ({
-                name,
-                occupied: teamOccupiedMap.get(name) || 0,
-                vacant: Math.max(0, capacity - (teamOccupiedMap.get(name) || 0)),
-                total_capacity: capacity
-            })).slice(0, 10);
-
-            const growthDataList = Array.from(growthMap.entries())
-                .sort((a, b) => a[1].sortKey - b[1].sortKey)
-                .map(([month, data]) => ({ month, nuevos: data.nuevos, retiros: data.retiros }));
+            const { realTotalCapacity, totalStudents, netGrowthThisMonth, occupancyData, growthDataList } =
+                await ocupacionYCrecimiento(schoolId, branchFilterId);
 
             // 3. Obtener Pagos confirmados (histórico completo, paginado)
             //    `partial` entra por lo abonado: un abono también es plata que entró.
             //    Si esta consulta falla, el endpoint falla: devolver el reporte con
             //    `totalRevenue: 0` se lee como "no hubo ingresos". El frontend ya
             //    tiene su propio fallback contra Supabase para este caso.
-            const multiBranch = branchFilterId ? await schoolHasManyBranches(schoolId) : false;
-            const payments: any[] = await fetchAllRows<any>(() => {
+            // Sin dinero: viewer/coach/staff. El reporter y el auditor lo siguen viendo (decisión del producto 2026-12-04). Ni se
+            // consulta `payments`: no hay cifra que filtrar después.
+            const verDinero = puedeVerDinero(req.role);
+            const multiBranch = verDinero && branchFilterId ? await schoolHasManyBranches(schoolId) : false;
+            const payments: any[] = !verDinero ? [] : await fetchAllRows<any>(() => {
                 let q = supabase
                     .from('payments')
                     .select('amount, amount_paid, status, concept')
@@ -255,10 +272,11 @@ router.get(
                         : '0',
                     totalStudents,
                     totalCapacity: realTotalCapacity,
-                    totalRevenue: revenueSum,
+                    totalRevenue: verDinero ? revenueSum : null,
                     netGrowth: netGrowthThisMonth,
                 },
-                charts: { occupancyData, growthData: growthDataList, revenueData },
+                charts: { occupancyData, growthData: growthDataList, revenueData: verDinero ? revenueData : [] },
+                money_hidden: !verDinero,
             });
 
         } catch (err: any) {
@@ -272,11 +290,13 @@ router.get(
 router.get(
     '/reporter/dashboard',
     requireAuth,
-    requireRole('owner', 'super_admin', 'admin', 'auditor', 'reporter', 'school_admin'),
+    requireRole('owner', 'super_admin', 'admin', 'accountant', 'auditor', 'reporter', 'school_admin'),
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
         try {
             const { schoolId } = req;
             const branchFilterId = getBranchFilter(req);
+            // Sin dinero: viewer/coach/staff. Reporter y auditor lo siguen viendo (decisión del producto 2026-12-04).
+            const verDinero = puedeVerDinero(req.role);
             const days = parseInt(req.query.days as string) || 30;
             const teamFilterId = (req.query.team_id as string) || undefined;
             const planFilterId = (req.query.offering_plan_id as string) || undefined;
@@ -496,7 +516,9 @@ router.get(
             // applyPaymentBranchFilter.
             paymentsQuery = applyPaymentBranchFilter(paymentsQuery, branchFilterId, multiBranch);
 
-            const { data: paymentsRaw, error: paymentsErr } = await paymentsQuery;
+            const { data: paymentsRaw, error: paymentsErr } = verDinero
+                ? await paymentsQuery
+                : { data: [] as any[], error: null };
             if (paymentsErr) throw paymentsErr;
 
             // Equipo/plan del cobro salen de la MISMA inscripción elegida arriba para
@@ -626,12 +648,14 @@ router.get(
                     .eq('school_id', schoolId)
                     .in('role', ['coach', 'staff'])
                     .order('id', { ascending: true })),
-                fetchAllRows<any>(() => supabase
-                    .from('payments')
-                    .select('id, amount, amount_paid, status, branch_id')
-                    .eq('school_id', schoolId)
-                    .in('status', ['paid', 'partial'])
-                    .order('id', { ascending: true })),
+                verDinero
+                    ? fetchAllRows<any>(() => supabase
+                        .from('payments')
+                        .select('id, amount, amount_paid, status, branch_id')
+                        .eq('school_id', schoolId)
+                        .in('status', ['paid', 'partial'])
+                        .order('id', { ascending: true }))
+                    : Promise.resolve([] as any[]),
             ]);
 
             const NO_BRANCH = '__sin_sede__';
@@ -656,7 +680,7 @@ router.get(
             staffRows.forEach((m: any) => { bucket(keyOf(m.branch_id)).coaches++; });
             paidRows.forEach((p: any) => { bucket(keyOf(p.branch_id)).income += receivedAmount(p); });
 
-            const sedes: { id: string; name: string; students: number; coaches: number; income: number }[] =
+            const sedes: { id: string; name: string; students: number; coaches: number; income: number | null }[] =
                 schoolBranches
                     .filter(b => !branchFilterId || b.id === branchFilterId)
                     .map(b => ({ id: b.id, name: b.name, ...(tally.get(b.id) ?? { students: 0, coaches: 0, income: 0 }) }));
@@ -692,8 +716,8 @@ router.get(
                         id: p.id,
                         name: p.name,
                         students: count || 0,
-                        monthly_fee: fee,
-                        revenue: (count || 0) * fee,
+                        monthly_fee: verDinero ? fee : null,
+                        revenue: verDinero ? (count || 0) * fee : null,
                     };
                 })
             );
@@ -713,13 +737,14 @@ router.get(
             // propósito: la lista está capada a 500 filas y ningún KPI puede depender
             // de cuántas quepan.
             return res.json({
-                students,
+                students: verDinero ? students : students.map(s => ({ ...s, fee: null })),
                 payments,
                 coaches,
-                sedes,
+                sedes: verDinero ? sedes : sedes.map(s => ({ ...s, income: null })),
                 teams,
                 plans,
-                revenue_potential: revenuePotential,
+                revenue_potential: verDinero ? revenuePotential : null,
+                money_hidden: !verDinero,
                 athletes_active: athletesInScope.length,
             });
 
@@ -1079,7 +1104,8 @@ router.get(
 // Misma lógica que el correo semanal (services/informe-cartera.service). Lo
 // usa Finanzas → Cartera: «Descargar informe» (CSV para Excel) y el
 // interruptor del correo de los lunes.
-const ROLES_CARTERA = ['owner', 'super_admin', 'admin', 'school_admin', 'auditor', 'reporter'] as const;
+// Cartera = dinero por cobrar: reporter, auditor y accountant leen (decisión del producto 2026-12-04).
+const ROLES_CARTERA = ['owner', 'super_admin', 'admin', 'school_admin', 'accountant', 'auditor', 'reporter'] as const;
 
 router.get(
     '/school/cartera',

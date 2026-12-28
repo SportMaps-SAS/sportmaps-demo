@@ -10,6 +10,7 @@ import { toast } from '@/hooks/use-toast';
 import { bffClient } from '@/lib/api/bffClient';
 import { toWaPhone } from '@/lib/api/payment-reminders';
 import { MODULE_CATALOG, MODULE_GROUPS } from '@/config/module-catalog';
+import { addonVisibleParaEscuela } from '@/config/addons-venta';
 
 // Duraciones de prueba que se conceden a mano. El registro nuevo nace con 1 mes
 // (trigger create_default_school_subscription); acá se extiende cuando se acuerda.
@@ -68,6 +69,23 @@ const BILLING_CYCLE_LABELS: Record<BillingCycle, string> = {
   semiannual: 'Semestral (6 meses)',
   annual: 'Anual',
 };
+
+// La facturación SaaS va siempre del 1 al 1 (mig 20261124173412): el período se
+// reinicia eligiendo un MES, nunca un día. La base rechaza cualquier otro día.
+const PERIODO_SIN_CAMBIO = '__sin_cambio__';
+
+function mesesDeInicioDePeriodo(): { value: string; label: string }[] {
+  const hoy = new Date();
+  const meses: { value: string; label: string }[] = [];
+  for (let i = -3; i <= 12; i++) {
+    const d = new Date(hoy.getFullYear(), hoy.getMonth() + i, 1);
+    meses.push({
+      value: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`,
+      label: d.toLocaleDateString('es-CO', { month: 'long', year: 'numeric' }),
+    });
+  }
+  return meses;
+}
 
 interface SchoolRow { id: string; name: string; city: string | null; }
 
@@ -1052,6 +1070,11 @@ export default function AdminSubscriptionsPage() {
                     </p>
                   )}
 
+                  <p className="text-xs text-muted-foreground">
+                    La facturación va siempre del 1 al 1. Al activarla, los días que faltan para el próximo 1 no se
+                    cobran; si el trato es cobrar el mes en curso completo, elige ese mes abajo antes de activar.
+                  </p>
+
                   <div className="flex flex-wrap items-end gap-2">
                     <div className="space-y-1">
                       <label className="text-xs text-muted-foreground">Valor (COP)</label>
@@ -1076,13 +1099,19 @@ export default function AdminSubscriptionsPage() {
                       </Select>
                     </div>
                     <div className="space-y-1">
-                      <label className="text-xs text-muted-foreground">Reiniciar período desde</label>
-                      <Input
-                        type="date"
-                        value={periodStartDraft}
-                        onChange={(e) => setPeriodStartDraft(e.target.value)}
-                        className="w-40"
-                      />
+                      <label className="text-xs text-muted-foreground">Reiniciar período desde el 1 de</label>
+                      <Select
+                        value={periodStartDraft || PERIODO_SIN_CAMBIO}
+                        onValueChange={(v) => setPeriodStartDraft(v === PERIODO_SIN_CAMBIO ? '' : v)}
+                      >
+                        <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={PERIODO_SIN_CAMBIO}>Sin cambio</SelectItem>
+                          {mesesDeInicioDePeriodo().map((m) => (
+                            <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                     </div>
                   </div>
 
@@ -1131,7 +1160,9 @@ export default function AdminSubscriptionsPage() {
                 <div>
                   <p className="text-sm font-semibold mb-3">Módulos (add-ons)</p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {ADDONS.map((a) => {
+                    {/* Un addon fuera de la venta (addons-venta.ts) solo aparece
+                        si esta escuela ya lo tiene, para poder apagarlo. */}
+                    {ADDONS.filter((a) => addonVisibleParaEscuela(a.key, !!ent?.[`has_${a.key}`])).map((a) => {
                       const on = !!ent?.[`has_${a.key}`];
                       const busy = savingKey === a.key;
                       return (

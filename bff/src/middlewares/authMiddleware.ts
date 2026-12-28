@@ -3,6 +3,7 @@ import { supabase } from '../config/supabase';
 import { writeAudit, ctxFromReq, type AuditOptions } from '../utils/auditWrite';
 import { getCachedUser, getCachedMembership, type CachedUser } from '../utils/authCache';
 import { esAdminDePlataforma } from './requirePlatformAdmin';
+import { rechazarPorMoraSaas } from './moraSaas';
 
 /**
  * Valida el Bearer token contra Supabase, con cache de TTL corto.
@@ -39,8 +40,14 @@ declare global {
             | 'store_owner' | 'external_vendor' | 'wellness_professional' | 'personal_trainer'
             | 'facility_manager'
             // Contabilidad v2 F0: contador de la escuela (solo lectura financiera).
-            // No entra a /reports en F0 (decisión U2): no está en ningún requireRole.
-            | 'accountant';
+            // No entra a /reports en F0 (decisión U2) ni a los demás requireRole, salvo
+            // /school/summary y /reporter/dashboard (y payment-adjustments).
+            | 'accountant'
+            // Community Manager (spec community-manager-y-metricas-meta §2): SOLO
+            // comunicación. A propósito NO está en ningún requireRole ni en las
+            // listas de finanzas/cobros/deportistas: entra a WhatsApp por el gate
+            // `puedeComunicar` (whatsapp-admin.routes), que mira la membresía.
+            | 'community_manager';
             log: import('pino').Logger;
             id: string;
         }
@@ -176,10 +183,20 @@ export const requireAuth = async (
             if (!members || members.length === 0) return null;
 
             const member = members[0] as any;
+            // 'super_admin' NUNCA sale de una membresía. El CHECK de
+            // school_members lo admitía y sus policies dejan a un dueño editar
+            // las membresías de su escuela (la suya incluida): escribirse
+            // role='super_admin' ahí pasaba todos los gates `req.role ===
+            // 'super_admin'` del BFF. Ser staff de plataforma solo lo decide
+            // platform_admins (arriba); una membresía así baja a 'viewer'.
+            const role = member.role === 'super_admin' ? 'viewer' : member.role;
+            if (member.role === 'super_admin') {
+                req.log?.warn({ userId: user.id, schoolId: member.school_id }, 'membresía con role=super_admin ignorada');
+            }
             return {
                 schoolId: member.school_id,
                 branchId: member.branch_id ?? null,
-                role: member.role,
+                role,
             };
         });
 
@@ -199,6 +216,11 @@ export const requireAuth = async (
         req.schoolId = membership.schoolId;
         req.branchId = membership.branchId;
         req.role = membership.role as Request['role'];
+
+        // Mora de la suscripción SaaS (apagado salvo BLOQUEO_MORA_SAAS=true).
+        // Aquí y no en un middleware previo: ya está resuelta la escuela real,
+        // aunque el cliente haya omitido x-school-id.
+        if (await rechazarPorMoraSaas(req, res)) return;
 
         next();
     } catch (err) {

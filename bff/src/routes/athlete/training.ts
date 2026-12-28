@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { sanearMedicion, soloFecha, tieneAlgunValor } from '../../services/body-metrics-guard';
 import { supabase } from '../../config/supabase';
 import { hydrateBlocksWithLocalTranslations, hydrateRoutineWithCalories } from '../trainer/wger';
 
@@ -356,27 +357,23 @@ router.get('/training/body-metrics', async (req: Request, res: Response) => {
 router.post('/training/body-metrics', async (req: Request, res: Response) => {
   try {
     const athleteId = req.user.id;
-    const {
-      measured_at, weight_kg, height_cm, body_fat_pct,
-      muscle_mass_kg, waist_cm, hip_cm, chest_cm, arm_cm, thigh_cm, back_cm, notes,
-    } = req.body;
-
-    if (!measured_at) return res.status(400).json({ error: 'measured_at es requerido.' });
+    const fecha = soloFecha(req.body?.measured_at);
+    if (!fecha) return res.status(400).json({ error: 'measured_at es requerido (YYYY-MM-DD).' });
+    const { valores, errores } = sanearMedicion(req.body);
+    if (errores.length) return res.status(400).json({ error: errores.join('; ') });
+    if (!tieneAlgunValor(valores)) return res.status(400).json({ error: 'Registra al menos una medida.' });
 
     const { data, error } = await supabase
       .from('body_metrics')
       .insert({
-        client_id:      athleteId,
-        client_type:    'registered',
-        recorded_by:    athleteId,
-        source:         'self',
-        school_id:      null,
-        measured_at,
-        weight_kg,      height_cm,    body_fat_pct,
-        muscle_mass_kg, waist_cm,     hip_cm,
-        chest_cm,       arm_cm,       thigh_cm,
-        back_cm,
-        notes,
+        ...valores,
+        client_id:   athleteId,
+        client_type: 'registered',
+        recorded_by: athleteId,
+        source:      'self',
+        school_id:   null,
+        measured_at: fecha,
+        measured_ts: new Date().toISOString(),
       })
       .select()
       .single();

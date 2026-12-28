@@ -1,12 +1,65 @@
 # Spec — Documentos y firmas para todas las escuelas (ROADMAP #30)
 
-**Versión:** 0.1 · **Fecha:** 2026-10-23 · **Estado:** borrador para revisión del usuario · **Dueño:** producto
+**Versión:** 0.2 · **Fecha:** 2026-12-17 (v0.1: 2026-10-23) · **Estado:** borrador para revisión del usuario · **Dueño:** producto
 **Origen:** pedido del 2026-10-23: «cargar todos los soportes que tiene Monster desde la app, para todas las escuelas, y después firmarlos o una firma aparte».
 **Relacionado:** ROADMAP v2.38 #30 · memorias `project_multirol_multisede_f1_2026_10_15` (diseño preliminar de firma) y `project_monster_volley_categorias_roles` · `docs/specs/alta-atleta-por-foto-hoja-matricula.md` · patrón de enlace público `payment_public_tokens`.
 
 > Los supuestos marcados **A CONFIRMAR** son valores por defecto que se usan para diseñar. No se construye nada que dependa de ellos sin que el usuario los confirme (§12).
 
+### Cambios de la v0.2 (2026-12-17)
+
+Se incorporó el borrador «Diseño técnico MVP: firma electrónica propia», ajustado al stack real. Decisiones **tomadas** por el usuario el 2026-12-17:
+
+1. **Varios firmantes por solicitud.** Una solicitud tiene uno o más firmantes y solo queda `firmada` cuando firman todos los requeridos (§9.2).
+2. **OTP obligatorio en la firma por enlace.** Sin OTP cuando la persona firma con su sesión iniciada en la app (§9.3). Cierra la decisión abierta 1.
+
+Además se adoptan: documento **congelado** al crear la solicitud, **cadena de hashes** en los eventos, **sesión corta de 15 minutos** tras el OTP, **certificado de evidencias** dentro del PDF final, **copia al firmante**, **página pública de verificación del hash** (§9.4) y número de documento **cifrado y enmascarado** si se decide pedirlo (§12.10). Se fija **5 intentos por código** de OTP (la v0.1 decía 3 en un documento y 5 en otro).
+
+3. **El OTP por WhatsApp es requisito de salida** (decidido el 2026-12-17, después de la primera redacción de esta versión). No es una mejora posterior. Depende de que **Meta apruebe la plantilla de autenticación**, así que esa aprobación se pide al arrancar F3 (§9.3 y §16).
+
+Lo que el borrador proponía y **no** se adopta, con su razón: HTML a PDF (exige un navegador en el BFF; se usa texto con `pdfkit`), SMS (no hay proveedor), bloqueo de objetos WORM (el almacenamiento no lo ofrece; se suple con un bucket sin `UPDATE` ni `DELETE` y el hash) y endpoints públicos directos a la base (`anon` no ejecuta nada; todo pasa por el BFF).
+
 ---
+
+### Estado de la construcción (2026-12-17)
+
+La firma del documento por enlace (§9.2 a §9.4, fases F3a a F3c) quedó **construida y ensayada en el gemelo local; la migración aún no está aplicada a la base**. Lo demás de esta spec sigue pendiente.
+
+**Qué hay**
+
+| Capa | Dónde |
+|---|---|
+| Base | `supabase/migrations/20261217132828_firma_electronica.sql`: `document_templates`, `signature_requests`, `signature_signers`, `signature_otp_challenges`, `signature_events`, bucket privado `school-documents` y las funciones `firma_*__interno` |
+| BFF | `bff/src/services/firmas/` y las rutas `/api/v1/firmas` (escuela, con sesión) y `/api/v1/public/firma` (firmante, por enlace) |
+| App | `/school/firmas` (plantillas, pedir firma, seguimiento, evidencias), `/firma/:token`, `/firma/copia/:token` y `/verificar-firma` |
+
+**Cómo quedó distinto de lo escrito abajo** (manda esto)
+
+1. **Las tablas de firma no tienen policies.** RLS encendido, cero policies y sin permisos para `anon` ni `authenticated`: solo las lee y escribe el BFF con `service_role`, que valida antes que quien llama administra **esa** escuela o trae el enlace. Las policies de lectura para acudientes llegan con la firma dentro de la app.
+2. **La sesión tras el código no es una cookie.** El BFF y la app viven en dominios distintos, así que va una credencial firmada de 15 minutos en la cabecera `X-Firma-Sesion`, guardada solo en la memoria de la página. Los 15 minutos también se exigen en la base.
+3. **El código de WhatsApp sale del canal de la plataforma** (decidido). Una sola plantilla de autenticación en Meta para todas las escuelas, `FIRMA_WA_PLANTILLA_OTP`. El mensaje no pasa por la bitácora de WhatsApp, para que el código no quede guardado.
+4. **El número de documento del firmante es opcional por plantilla** y solo se puede activar si el BFF tiene `FIRMA_DOC_KEY`. Se guarda cifrado y se muestran los últimos 4 dígitos.
+5. **El texto ya armado se congela en la solicitud** (`rendered_text`), además del PDF. El PDF final se vuelve a generar a partir de ese texto, con las firmas y el certificado de evidencias.
+6. **La cadena de eventos se ordena por un consecutivo por solicitud** (`seq`), no por el id de la fila.
+7. **Tres códigos agotados revocan el enlace de ese firmante**, no la solicitud; la escuela lo reenvía.
+
+**Qué no se construyó todavía**
+
+- Firmar dentro de la app con la sesión iniciada (sin código). Hoy toda firma es por enlace con código.
+- `document_consents` y la «firma aparte» de §9.1.
+- Copiar el PDF firmado a los soportes del deportista (`athlete_documents`). Hoy vive en `school-documents` y se descarga desde `/school/firmas`.
+- Recordatorios automáticos a quien no ha firmado y envío masivo a un grupo.
+- Los invariantes I16 a I19 dentro de `invariantes_seguridad()`.
+
+**Qué hace falta para encenderla**
+
+1. Aplicar la migración y regenerar `types.ts`.
+2. En Meta, sobre el canal de la plataforma: una plantilla de **autenticación** (el código) y una de **utilidad** con botón de enlace (la invitación a firmar). Sus nombres van en `FIRMA_WA_PLANTILLA_OTP` y `FIRMA_WA_PLANTILLA_ENLACE`.
+3. En Render: esas dos variables y, si se va a pedir documento, `FIRMA_DOC_KEY` (32 bytes en base64).
+
+Mientras Meta no apruebe las plantillas, el código llega por correo y la escuela puede copiar el enlace y enviarlo ella misma.
+
+**Cruce con los soportes obligatorios.** Desde noviembre existe el módulo de soportes (`school_settings.require_athlete_documents`, `required_document_types`, `athlete_documents_status`, recordatorios y el bot de WhatsApp), que ya cubre buena parte de las fases F0, F1 y F4 de esta spec. Antes de seguir con esas fases hay que releerlas contra ese módulo: lo que falte se construye **encima** de él, no al lado. Sigue abierto el punto A1 de la auditoría: el bucket `identity-documents` no tiene límite de tamaño ni de tipo y conserva tres policies sueltas de escritura.
 
 ## 1. Problema
 
@@ -41,13 +94,16 @@ Resultado esperado: una familia sin cuenta de contador ni de abogado completa su
 - Catálogo de requisitos configurable por escuela (§5).
 - Subida desde la app por familia y por la escuela, unificada en `athlete_documents` (§6, §7).
 - Estados, verificación, rechazo con motivo, reemplazo y vencimientos (§8).
-- Firma aparte en pantalla y firma de un documento por enlace de un solo uso, con evidencia y PDF sellado (§9).
+- Firma aparte en pantalla y firma de un documento por enlace de un solo uso, con uno o varios firmantes, OTP, evidencia, PDF sellado con certificado de evidencias y verificación pública del hash (§9).
 - Avisos por WhatsApp y correo (§10).
 - Migración de los 1.009 documentos de Monster y de los 70 archivos de familias sin pérdida (§13).
 - Auditoría de seguridad y pruebas (§14).
 
 **Fuera de alcance (por ahora):**
-- Firma electrónica avanzada o certificada (firma digital con entidad de certificación, Ley 527 con certificado). Se deja la puerta abierta con OTP opcional (§9.3).
+- Firma electrónica avanzada o certificada (firma digital con entidad de certificación, Ley 527 con certificado). Lo que se construye es firma electrónica **simple** con OTP (§9.3).
+- **Pagarés electrónicos** (requieren custodia especializada) y **sello de tiempo** de un tercero acreditado. Si una escuela los necesita, van con un proveedor externo.
+- **Biometría** (huella, rostro). No se captura ni se guarda.
+- **OTP por SMS.** No hay proveedor contratado. El OTP sale por WhatsApp o por correo (§9.3).
 - Lectura automática (OCR) del contenido de los documentos. Hoy solo se archivan y se verifican a ojo.
 - Validación contra registros oficiales (Registraduría, ADRES).
 - Plantillas legales redactadas por SportMaps: la escuela sube su propio texto. SportMaps solo ofrece un ejemplo editable.
@@ -60,7 +116,7 @@ Resultado esperado: una familia sin cuenta de contador ni de abogado completa su
 |---|---|
 | **Acudiente** | Ver los requisitos de la escuela de cada hijo. Subir, reemplazar y borrar **sus propios** documentos pendientes o rechazados. Firmar como acudiente. Ver el estado. No ve documentos de otras familias. |
 | **Atleta adulto** | Lo mismo, sobre sí mismo. Firma por sí mismo. |
-| **Atleta menor** | **A CONFIRMAR:** no sube ni firma por sí mismo; lo hace su acudiente. Si la escuela lo exige (por ejemplo Monster pide «firma del deportista»), el acudiente carga o firma esa casilla y queda registrado quién lo hizo. |
+| **Atleta menor** | No sube ni firma por sí mismo; lo hace su acudiente (regla del producto: los menores van siempre bajo su acudiente). Nunca recibe enlace ni OTP propios. Si la escuela exige también su firma (Monster pide «firma del deportista»), el menor firma **dentro de la sesión ya verificada del acudiente** y queda registrado que fue una firma asistida y por quién (§9.2). El valor de esa cofirma queda **A VALIDAR CON ABOGADO**. |
 | **Coach** | Ver el estado de **sus** equipos («faltan documentos» sí, el contenido no). **No** descarga documentos de identidad ni de salud. Solo si la escuela lo habilita por equipo (decisión de la escuela, apagado por defecto). |
 | **Admin / owner de la escuela** | Configurar el catálogo, subir por la familia, verificar o rechazar, descargar, ver evidencias de firma, generar solicitudes de firma, exportar. `owner` y `admin`; la regla de «otorgar permisos no se delega» no aplica aquí porque no se otorgan permisos. |
 | **Staff** (rol `staff`) | Ver el estado y subir por la familia; no verifica ni descarga identidad. |
@@ -123,7 +179,7 @@ Principios V2 que aplican: **una frase y un botón**, lo normal ya viene marcado
 4. **Subir por la familia.** El admin puede subir en nombre de la familia (hoy es lo único que puede hacer); queda marcado «subido por la escuela».
 5. **Descargar.** Un documento o toda la carpeta del deportista en un solo PDF o ZIP. Cada descarga queda registrada.
 6. **Vencimientos.** El EPS vence a los 12 meses desde la fecha de emisión o de subida (A CONFIRMAR cuál). Al vencer pasa a «Vencido» y la familia recibe aviso. Se ven en un tablero «Por vencer».
-7. **Evidencia de firma.** En cada firma, un panel: quién firmó, fecha y hora (Colombia), texto aceptado, dispositivo, dirección de red y huella (hash) del documento firmado.
+7. **Evidencia de firma.** En cada solicitud, un panel: estado de **cada firmante**, línea de tiempo (enviado, visto, código verificado, firmado), fecha y hora (Colombia), texto aceptado, canal por el que se verificó, dispositivo, dirección de red, huella (hash) del documento congelado y del PDF final, y si la cadena de eventos está íntegra. Desde ahí se descarga el PDF final con su certificado de evidencias, se reenvía el enlace a quien falta o se cancela la solicitud.
 8. **Exportar.** Reporte para auditorías (qué tiene cada deportista y desde cuándo). **No** exporta los archivos de identidad de menores sin un permiso explícito y registro.
 
 ## 8. Estados de un documento
@@ -161,21 +217,49 @@ Para requisitos como «Firma del acudiente» o «Firma del deportista» que hoy 
 
 ### 9.2 Firma del documento (enlace de un solo uso)
 
-Para contratos, autorizaciones y consentimientos que la escuela redacta.
+Para contratos o fichas de inscripción, autorizaciones de tratamiento de datos, exoneraciones y reglamentos que la escuela redacta.
 
-1. La escuela sube una **plantilla** (PDF o texto con campos) y la asocia a un requisito con `firma_en_documento`.
-2. Para una familia concreta, genera una **solicitud de firma**. El sistema crea un enlace público de **un solo uso** con ficha (token) guardada solo como huella (hash), con vencimiento (por defecto 7 días; A CONFIRMAR) y límite de intentos. Mismo patrón que `payment_public_tokens`.
-3. La familia abre `/firma/<token>` **sin iniciar sesión** (por eso sirve a las fichas que aún no tienen cuenta): ve el documento, lee, marca «Leí y acepto», firma en el lienzo y pulsa «Firmar».
-4. El sistema **sella** un PDF: documento original + firma + bloque de evidencia (nombre, fecha, red, huella del original) y guarda la huella del PDF sellado. El PDF sellado queda en la carpeta del deportista como documento verificado automáticamente.
-5. El enlace se consume y no sirve más. Si vence o falla, la escuela genera otro.
-6. **Quién firma:** el acudiente por el menor; el atleta adulto por sí mismo (A CONFIRMAR, §12.2).
+**Firmantes.** Una solicitud tiene **uno o más firmantes**, según lo que pida la plantilla:
 
-### 9.3 Validez y OTP opcional
+| La plantilla pide | Deportista menor | Deportista adulto |
+|---|---|---|
+| Acudiente | Firma el acudiente | No aplica: firma el propio deportista |
+| Deportista | Firma el acudiente (un menor nunca firma solo) | Firma el deportista |
+| Ambos | Firma el acudiente **y**, en la misma sesión, el menor (firma asistida) | Firma el deportista |
 
-- **Por defecto (A CONFIRMAR):** firma electrónica simple con evidencia. Es suficiente para reglamentos, autorizaciones y consentimientos usuales.
-- **Opcional por escuela:** pedir un **código de un solo uso (OTP)** al celular o al correo antes de firmar, para aumentar el valor probatorio. Se configura por requisito.
-- **No cubre:** firma digital certificada. Si una escuela necesita validez frente a terceros (por ejemplo contratos con costo alto), se evalúa un proveedor externo; queda fuera de este alcance.
-- La evidencia se conserva mientras exista la relación con la escuela **más** el plazo legal que defina el consentimiento de datos (A CONFIRMAR con el contador y el abogado).
+El sistema **no deja crear ni completar** una solicitud de un menor sin su acudiente. De cada acudiente se guarda su **parentesco declarado** y el nombre del menor.
+
+**Pasos.**
+
+1. La escuela crea una **plantilla**: un texto con campos de una lista cerrada (nombre del deportista, del acudiente, de la escuela, fecha, plan). Cada edición crea una **versión nueva**; las anteriores no cambian.
+2. Para una familia concreta genera una **solicitud de firma**. En ese momento el sistema arma el documento con los datos reales, lo guarda en PDF y lo **congela** con su huella (hash): lo que se firma no cambia aunque la plantilla se edite después. Los datos se insertan como texto plano, nunca como formato.
+3. Cada firmante recibe **su propio enlace** por WhatsApp o correo. El enlace es de un solo uso, su ficha (token) se guarda solo como huella, vence a los **7 días** y pertenece a un solo firmante de una sola solicitud. Deja de servir al firmar, rechazar, cancelar o vencer.
+4. El firmante abre `/firma/<token>` **sin iniciar sesión** (por eso sirve a las fichas que aún no tienen cuenta) y ve el documento completo.
+5. Pide un **código de 6 dígitos** que llega al contacto registrado en la ficha, mostrado enmascarado («te lo enviamos a c•••@gmail.com»), y lo escribe (§9.3).
+6. Con el código verificado tiene **15 minutos** para marcar «Leí y acepto», dibujar la firma si la plantilla la pide y pulsar «Firmar». También puede **rechazar**, con un motivo opcional. Pasados los 15 minutos pide otro código.
+7. Si la plantilla pide además la firma del menor, se captura en esa misma sesión y queda marcada como **firma asistida** por el acudiente.
+8. Cuando firman **todos** los firmantes requeridos, el sistema **sella** el PDF final: documento congelado + un bloque por firmante (nombre, calidad en la que firma, fecha y hora, método) + una página de **certificado de evidencias**. Se guarda la huella del PDF final y el evento de sellado entra a la cadena de eventos. Mientras falte alguien, la solicitud sigue pendiente y la escuela ve quién falta.
+9. La escuela recibe el aviso y el PDF final queda en la carpeta del deportista como documento verificado automáticamente. Cada firmante recibe **su copia** por un enlace de descarga que vence.
+10. Si un firmante rechaza, la solicitud queda **rechazada** y los enlaces de los demás dejan de servir. La escuela puede **cancelar** una solicitud pendiente o **reenviar** un enlace (el anterior se invalida). Si vence, genera otra.
+
+**El certificado de evidencias trae:** identificador de la solicitud; huella del documento congelado y del PDF final; línea de tiempo (enviado, visto, código verificado, firmado) con fecha y hora de Bogotá y su equivalente UTC; dirección de red y dispositivo de cada evento; versión y texto exacto de la declaración aceptada; canal por el que se verificó cada firmante; y los datos del firmante **enmascarados** (documento como `****1234`, correo y teléfono parciales).
+
+### 9.3 Validez y verificación de quién firma
+
+- **Decidido (2026-12-17):** firma electrónica **simple** con evidencia (Ley 527 de 1999 y Decreto 2364 de 2012; las referencias exactas quedan **A VALIDAR CON ABOGADO**).
+- **Firma por enlace: el código (OTP) es obligatorio.** No se configura por escuela ni por requisito.
+- **Firma con la sesión iniciada en la app: sin OTP.** La cuenta ya identifica a la persona. Aplica a la firma aparte (§9.1) y a firmar un documento desde «Mis hijos».
+- **Reglas del código:** 6 dígitos, vigencia de 10 minutos, **5 intentos por código**, máximo 3 envíos por hora por firmante y límite por dirección de red. Los mensajes de error son siempre el mismo: no dicen si el código estaba mal, vencido o agotado. Tras 3 códigos agotados el enlace de ese firmante se revoca y la escuela genera otro.
+- **Canal del código:** el **mismo por el que llegó el enlace**. Enlace por WhatsApp, código por WhatsApp; enlace por correo, código por correo. Si la ficha tiene los dos contactos, el firmante puede pedirlo por el otro. **SMS no**: no hay proveedor.
+- **El código por WhatsApp exige una plantilla de autenticación aprobada por Meta.** Sin esa aprobación no se puede enviar, y la firma por enlace **no sale a producción** sin ella. La plantilla se somete a aprobación al **empezar F3a**, no al final, porque el plazo no depende de nosotros. Tiene costo por mensaje: verificar la tarifa vigente antes de comprometer precio con las escuelas.
+- **Desde qué número sale — DECIDIDO 2026-12-17:** desde el **canal de WhatsApp de la plataforma**, con una sola plantilla y una sola aprobación para todas las escuelas.
+- **Mientras Meta no apruebe la plantilla:** solo se puede probar con fichas que tengan correo. Es un estado de pruebas, no de salida.
+- **No cubre:** firma digital certificada, pagarés ni verificación de identidad contra la Registraduría o centrales de riesgo. Si una escuela necesita validez frente a terceros para contratos de costo alto, se evalúa un proveedor externo.
+- La evidencia se conserva mientras exista la relación con la escuela **más** el plazo legal que defina el consentimiento de datos (A CONFIRMAR con el contador y el abogado). No se guarda biometría.
+
+### 9.4 Verificar un documento firmado
+
+Página pública `/verificar-firma`: cualquier persona sube un PDF y el sistema compara su huella con las registradas. Responde solo **«coincide con un documento sellado el [fecha]»** o **«no coincide»**. No muestra nombres, escuela ni contenido, tiene límite de consultas por dirección de red y el archivo no se guarda: la huella se calcula en el navegador. Sirve para que un tercero compruebe que el PDF que le entregaron no fue alterado.
 
 ## 10. Avisos
 
@@ -186,7 +270,12 @@ Principio V2: **una frase y un botón**.
 | Faltan documentos | WhatsApp (si hay canal) o correo | «A [deportista] le faltan 3 documentos en [escuela].» | «Subirlos» (enlace a la lista) |
 | Documento rechazado | WhatsApp o correo | «[Escuela] no pudo aceptar [documento]: [motivo].» | «Volver a subirlo» |
 | Por vencer (30 días) | Correo | «El certificado EPS de [deportista] vence el [fecha].» | «Subir el nuevo» |
-| Pedir firma | WhatsApp o correo | «[Escuela] te envió [documento] para firmar.» | «Firmar» (enlace de un solo uso) |
+| Pedir firma | WhatsApp o correo | «[Escuela] te envió [documento] para firmar.» | «Firmar» (enlace de un solo uso, uno por firmante) |
+| Código para firmar | El mismo canal del enlace: WhatsApp (plantilla de autenticación aprobada por Meta, con el formato que Meta fija) o correo | «Tu código para firmar es 123456. Vence en 10 minutos.» | — |
+| Falta un firmante | In-app a la escuela | «[Documento] de [deportista]: firmó 1 de 2. Falta [nombre].» | «Reenviar enlace» |
+| Documento firmado | In-app y correo a la escuela | «[Deportista]: [documento] quedó firmado.» | «Ver» |
+| Copia para el firmante | El mismo canal del enlace | «Aquí está tu copia de [documento].» | «Descargar» (enlace que vence) |
+| Firma rechazada | In-app a la escuela | «[Firmante] no aceptó [documento].» | «Ver» |
 | Todo al día | In-app | «Documentos al día» | — |
 
 Reglas: máximo un recordatorio por semana por deportista; **no se escribe a la familia de un deportista dado de baja** (misma regla que `invitaciones-atleta-inactivo`); la escuela puede apagar los avisos automáticos; todo mensaje por WhatsApp respeta las plantillas aprobadas y la ventana de conversación. **Los enlaces de correo y WhatsApp se arman siempre con el origen de producción**, nunca con una variable local (lección del 2026-10-23, `feedback_scripts_correo_frontend_url_localhost`).
@@ -197,10 +286,12 @@ Nada de esto se aplica sin plan aprobado. Todo con RLS, funciones `SECURITY DEFI
 
 - `school_document_requirements`: el catálogo por escuela (campos de §5). Reemplaza el `CHECK` fijo de `athlete_documents.document_type` por una referencia (clave) a este catálogo, validada por trigger y no por un `CHECK`.
 - `athlete_documents` (existente): se amplía con `status`, `version`, `reemplaza_a`, `verified_by/at` (ya existen), `rejected_reason`, `expires_at`, `subido_por_rol` (familia, escuela, enlace) y `requirement_id`. Se conservan las tres columnas de sujeto con su `XOR`.
-- `document_consents`: consentimiento de datos (persona, escuela, versión del texto, fecha, red).
-- `document_templates`: plantillas de firma de la escuela (archivo, versión, requisito).
-- `signature_requests`: solicitudes (token **solo como hash**, vencimiento, estado, intentos, quién la creó, para qué deportista y qué plantilla).
-- `signature_events`: evidencia inmutable (persona, rol, texto aceptado y su versión, fecha, red, agente, hash del original y del sellado). Sin `UPDATE` ni `DELETE`.
+- `document_consents`: consentimiento de datos **ante la escuela** (persona, escuela, sujeto, versión del texto y su huella, fecha, red). Es un nombre único: reemplaza al `data_processing_consents` que mencionaba la v0.1 del diseño de datos. **No** es `legal_acceptances` (`docs/specs/legal-acceptances-plan.md`), que guarda lo que la persona acepta ante SportMaps por su cuenta; aquí la Responsable es la escuela.
+- `document_templates`: plantillas de firma de la escuela (texto con campos de lista cerrada, versión inmutable, requisito, quién debe firmar).
+- `signature_requests`: solicitudes (plantilla y versión, deportista, documento **congelado** y su huella, PDF final y su huella, estado, vencimiento, quién la creó). Ya **no** guarda el token: va por firmante.
+- `signature_signers`: un renglón por firmante (calidad en la que firma, nombre, parentesco declarado, contacto, token **solo como hash**, estado propio, verificación, texto aceptado, firma). El número de documento, si se pide, va **cifrado** y se muestra enmascarado.
+- `signature_otp_challenges`: códigos de un solo uso (solo su huella, vencimiento, intentos, consumo). Sin acceso para ningún rol de la API.
+- `signature_events`: línea de tiempo inmutable por solicitud y firmante (creada, enviada, vista, código enviado, código correcto o fallido, firmada, rechazada, sellada…), con fecha, red y agente, y **encadenada por huella**: cada evento guarda la huella del anterior. Sin `UPDATE` ni `DELETE`, tampoco para el rol de servicio (trigger).
 - `document_access_log`: quién abrió o descargó qué y cuándo.
 
 **RLS en palabras:**
@@ -211,19 +302,27 @@ Nada de esto se aplica sin plan aprobado. Todo con RLS, funciones `SECURITY DEFI
 - **No** se usa una policy «por token»: las rutas de enlace público van por RPC `SECURITY DEFINER` que recibe el token, lo compara por hash y consume (trampa 5 del CLAUDE.md).
 - `FOR ALL` nunca sin `WITH CHECK`.
 
-**Almacenamiento:** se mantiene el bucket privado `identity-documents`. Las rutas nuevas se organizan por escuela y deportista (`<escuela>/<sujeto>/...`), y las policies de `storage.objects` dejan de depender del `auth.uid()` en un segmento de la ruta del padre, que hoy es lo que obliga a tener esa estructura frágil.
+**Almacenamiento:** se mantiene el bucket privado `identity-documents` como legado y lo nuevo va a `school-documents` (detalle en el diseño de datos §3.7). Las rutas nuevas se organizan por escuela y deportista (`<escuela>/<sujeto>/...`), y las policies de `storage.objects` dejan de depender del `auth.uid()` en un segmento de la ruta del padre, que hoy es lo que obliga a tener esa estructura frágil. El documento congelado, las firmas y el PDF final **no se pueden reemplazar ni borrar** desde la API: es lo que suple al bloqueo de objetos (WORM), que el almacenamiento no ofrece.
+
+**Fechas:** se guardan en UTC con la hora del servidor (nunca la del dispositivo) y se muestran en hora de Bogotá.
+
+**Registros (logs):** sin tokens, sin códigos y sin datos personales completos.
 
 ## 12. Decisiones abiertas (A CONFIRMAR)
 
-1. **Validez de la firma:** firma electrónica simple con evidencia por defecto, OTP opcional por escuela (recomendado). ¿Alguna escuela necesita más, por ejemplo con firma certificada?
-2. **Quién firma por el menor:** el acudiente (recomendado). ¿Se exige también la firma del deportista menor, como hoy pide Monster?
+1. ~~**Validez de la firma.**~~ **DECIDIDO 2026-12-17:** firma electrónica simple con evidencia; OTP **obligatorio** en la firma por enlace y sin OTP con la sesión iniciada (§9.3). Sigue abierto solo si alguna escuela necesita firma certificada, que iría con un proveedor externo.
+2. ~~**Quién firma por el menor.**~~ **DECIDIDO 2026-12-17:** el acudiente siempre. Una solicitud admite varios firmantes; si la escuela exige la firma del menor, se captura como firma asistida en la sesión del acudiente (§9.2). **A VALIDAR CON ABOGADO** qué valor tiene esa cofirma.
 3. **Quién configura los requisitos:** el dueño de la escuela desde el primer día (recomendado) o fijo con los de Monster hasta que otra escuela lo pida.
 4. **Datos sensibles de menores:** ¿se exige que cada familia acepte un texto de tratamiento de datos antes de la primera subida? Recomendado: sí, con versión y fecha. Requiere el texto legal (contador/abogado).
 5. **«Completo» cuenta `en_revision` o exige `verificado`:** recomendado, dos cifras visibles (entregado y verificado).
 6. **Vencimiento del EPS:** desde la fecha de emisión del documento o desde la subida.
 7. **Coach:** ¿ve el estado de documentos de sus equipos? Recomendado sí, sin descargar identidad ni salud.
 8. **Retención:** cuánto se conservan evidencias y documentos de un deportista dado de baja.
-9. **Enlace sin cuenta:** vencimiento por defecto de 7 días y número máximo de intentos.
+9. ~~**Enlace sin cuenta.**~~ **DECIDIDO 2026-12-17:** el enlace vence a los 7 días; 5 intentos por código y 3 envíos por hora (§9.3).
+10. **Número de documento del firmante:** ¿se le pide al firmar? Refuerza la identificación, pero es un dato más que cuidar. Si se pide, va cifrado y enmascarado. Recomendado: pedirlo solo en contratos y exoneraciones.
+11. ~~**Fichas sin correo.**~~ **DECIDIDO 2026-12-17:** el código por WhatsApp es requisito de salida, así que una ficha sin correo firma igual. El código sale del **canal de la plataforma** (decidido el mismo día). Queda abierta la **tarifa** por mensaje.
+12. **Varios acudientes por menor:** hoy la solicitud admite un acudiente por menor. Que firmen los dos padres depende de #28 (acudientes múltiples).
+13. **Contrato de transmisión de datos** entre cada escuela (Responsable) y SportMaps (Encargado): ¿se firma con este mismo módulo al activar la escuela? **A VALIDAR CON ABOGADO.**
 
 ## 13. Migración y compatibilidad
 
@@ -238,16 +337,23 @@ Nada de esto se aplica sin plan aprobado. Todo con RLS, funciones `SECURITY DEFI
 **Auditoría de seguridad (al terminar F0, F2 y F3):**
 - `npm run seguridad:invariantes` sin violaciones críticas; I1 a I4 revisados sobre las tablas nuevas.
 - Lista de **todas** las policies de cada tabla nueva con `pg_policies` (las policies son permisivas y se suman).
-- Ninguna tabla nueva legible por `anon`; ninguna RPC nueva ejecutable por `anon`, salvo las dos de la ruta pública de firma, que **no** devuelven datos de identidad.
+- Ninguna tabla nueva legible por `anon` y **ninguna** RPC nueva ejecutable por `anon`: la ruta pública de firma y la de verificación pasan por el BFF con el rol de servicio (corrige la v0.1, que preveía dos RPC para `anon`).
 - `GRANT EXECUTE` explícito por RPC y revocado a `PUBLIC` y `anon` donde corresponda.
 - Archivos: bucket privado, URLs firmadas de corta duración, sin listado desde el cliente.
-- Tokens: guardados como hash, de un solo uso, con vencimiento y límite de intentos; no aparecen en registros.
+- Tokens y códigos: guardados como hash, de un solo uso, con vencimiento y límite de intentos; no aparecen en registros.
+- Ruta pública de firma: cabeceras de seguridad, política de seguridad de contenido, protección contra peticiones cruzadas (CSRF) y límite de tasa por dirección de red; CAPTCHA solo si se detecta abuso.
 - Ley 1581: texto de consentimiento, finalidad, retención y derecho de supresión revisados.
 
 **Pruebas:**
 - **Base, con sesiones simuladas dentro de una transacción que se revierte** (`set_config('request.jwt.claims', …)` + `set local role authenticated`): acudiente ve y escribe solo lo suyo; otro acudiente no ve nada; coach sin descarga de identidad; staff sin verificar; admin sí; `anon` nada. Pruebas negativas explícitas (el padre no verifica, no ve el hijo ajeno, no inserta directo).
 - **Concurrencia:** dos subidas del mismo requisito a la vez no dejan dos versiones vigentes; un enlace de firma usado dos veces a la vez firma una sola.
 - **Firma:** evidencia completa y inmutable; el PDF sellado trae la huella del original; un enlace consumido, vencido o con demasiados intentos responde igual (sin revelar cuál).
+- **Código:** firmar sin código verificado o con la sesión de 15 minutos vencida se rechaza; el sexto intento sobre un mismo código falla aunque sea el correcto; el cuarto envío en una hora se rechaza; intentos repartidos entre varias direcciones de red no superan el tope por firmante.
+- **Varios firmantes:** con dos firmantes la solicitud solo queda firmada cuando firman ambos; si uno rechaza, el enlace del otro deja de servir; un menor sin acudiente no se puede crear ni completar.
+- **Documento congelado:** editar la plantilla después de enviar no cambia lo enviado.
+- **Integridad:** alterar un byte del PDF final hace que la verificación pública diga «no coincide»; alterar o borrar un evento rompe la cadena y la comprobación lo detecta; la verificación pública no revela nombres ni escuela.
+- **Contenido:** nombres con tildes, ñ, muy largos o con etiquetas HTML salen como texto en el PDF y en el panel de la escuela; las fechas se guardan en UTC y se muestran en hora de Bogotá.
+- **Copia del firmante:** el enlace de descarga vencido no sirve, y compartido no da acceso a nada más que a ese PDF.
 - **BFF:** pruebas unitarias de las rutas nuevas y de límites de tasa.
 - **Frontend:** `tsc`, eslint y pruebas de los componentes; **e2e en celular** (subir con cámara, reemplazar, firmar) a 360, 768 y 1440 px (`scripts/qa-responsive`).
 - **QA real:** con una escuela de prueba y dos cuentas reales (acudiente y admin); lo que toque WhatsApp se prueba con mensajes reales.
@@ -278,10 +384,15 @@ La regla vigente del usuario es **todo de corrido** (base, BFF, frontend y prueb
 | **F0 · Base** | Catálogo por escuela, ampliación de `athlete_documents`, RLS, RPC de lectura y subida, `document_consents`, `document_access_log`. Migración de Monster y de los 70 archivos (simulacro primero) | Auditoría de seguridad F0 + pruebas de sesión simulada |
 | **F1 · Subida y revisión** | Pantalla de la familia (lista de pendientes, subir, reemplazar, rechazo), bandeja y revisión de la escuela, configuración de requisitos | e2e en celular + QR real con Monster |
 | **F2 · Firma aparte** | Lienzo, `signature_events`, evidencia, firma escaneada marcada, panel de evidencia | Auditoría F2 + pruebas de inmutabilidad |
-| **F3 · Firma del documento** | Plantillas, solicitudes, ruta pública `/firma/<token>`, PDF sellado, OTP opcional | Auditoría F3 + prueba de enlace de un solo uso concurrente |
+| **F3a · Firma del documento: base** | **Someter a Meta la plantilla de autenticación (primer día).** Plantillas con versiones, solicitud con documento congelado, firmantes, eventos encadenados, almacenamiento | Pruebas de sesión simulada + inmutabilidad de eventos |
+| **F3b · Firma del documento: flujo** | Ruta pública `/firma/<token>`, OTP por correo y por WhatsApp, sesión de 15 minutos, aceptar y rechazar, varios firmantes, sellado y certificado de evidencias | Auditoría F3 + prueba de enlace de un solo uso concurrente + código real recibido por WhatsApp |
+| **F3c · Firma del documento: operación** | Panel de la escuela (quién falta, reenviar, cancelar), copia al firmante, avisos | QA real con dos firmantes |
+| **F3d · Firma del documento: endurecimiento** | Pruebas de seguridad, límites de tasa, registros sin datos sensibles, página `/verificar-firma` | Auditoría de cierre. **No sale a producción sin la plantilla de WhatsApp aprobada** |
 | **F4 · Avisos y tableros** | Avisos por WhatsApp y correo, «por vencer», lote «Avisar a quienes faltan», reporte de auditoría, métricas | Medición contra la línea base |
 
 **Dependencias:** el código de escuela (#29) ayuda a que haya familias con cuenta a quienes pedirles documentos, pero **no bloquea** F0 a F3 porque el enlace de un solo uso sirve a las fichas sin cuenta.
+
+**Tamaño de F3 (orientativo):** el borrador de origen estima 4 a 5 semanas de una persona para F3a a F3d. **No incluye F0 ni F1**, que van antes: el PDF sellado se guarda en la carpeta del deportista (`athlete_documents`) y en el bucket nuevo.
 
 ## 17. Criterios de aceptación
 
@@ -291,6 +402,10 @@ La regla vigente del usuario es **todo de corrido** (base, BFF, frontend y prueb
 - El coach no descarga identidad ni salud (prueba negativa verde).
 - Toda firma nueva guarda su evidencia completa, inmutable, y el PDF sellado trae la huella del original.
 - Un enlace de firma sirve **una sola vez**, incluso con dos intentos simultáneos.
+- Nadie firma por enlace sin un código verificado en los últimos 15 minutos.
+- Una solicitud con dos firmantes solo queda firmada cuando firman los dos, y la de un menor nunca se completa sin su acudiente.
+- El PDF final trae su certificado de evidencias y cualquier persona puede comprobar su huella en `/verificar-firma` sin ver datos de nadie.
+- El firmante recibe su copia.
 - Los 1.009 documentos de Monster y los 70 archivos de familias siguen accesibles tras la migración, con conteo antes y después igual.
 - `npm run seguridad:invariantes` sin violaciones críticas y todas las policies de las tablas nuevas listadas y revisadas.
 - Ningún mensaje o correo sale con un enlace a `localhost`.

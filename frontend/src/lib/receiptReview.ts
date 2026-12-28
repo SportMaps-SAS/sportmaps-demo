@@ -63,6 +63,10 @@ export interface QueueItem {
   receipt_url?: string | null;
   requires_review?: boolean | null;
   period_already_settled?: boolean | null;
+  /** payments.receipt_image_sha256_source: solo 'server_verified' entra al lote (Paso 4). */
+  receipt_image_sha256_source?: string | null;
+  /** payments.amount_source: 'cliente' = monto elegido por el navegador (D8), fuera del lote. */
+  amount_source?: string | null;
   /** Cuándo entró el comprobante (ISO). */
   submitted_at?: string | null;
   created_at: string;
@@ -118,6 +122,51 @@ export function remainingOf(p: Pick<QueueItem, 'amount' | 'amount_paid' | 'early
   return Math.max(dueOf(p) - (Number(p.amount_paid) || 0), 0);
 }
 
+// ─── Comprobante contra cobro ────────────────────────────────────────────────
+
+export interface ReceiptVsCharge {
+  /** 'sobra' = trae más plata que el saldo; 'falta' = trae menos. Tolerancia 0,5 %. */
+  kind: 'sin_lectura' | 'igual' | 'sobra' | 'falta';
+  /** Plata de diferencia contra el saldo por cubrir (siempre ≥ 0). */
+  diff: number;
+  /**
+   * De lo que sobra, lo que la base guarda SOLA como saldo a favor al aprobar
+   * (trigger fn_payments_saldo_a_favor_al_aprobar, mig 20261013165308): solo
+   * desde «por validar», con comprobante, contando los abonos previos (mig
+   * 20261120143043) y nunca si la lectura pasa de 4 veces lo esperado.
+   */
+  saldoAFavor: number;
+  /** Lo que sobra y la base NO guarda: hay que registrarlo a mano. */
+  sinAcreditar: number;
+}
+
+/**
+ * Compara lo que leyó el comprobante con lo que falta por pagar. Pura.
+ *
+ * Caso origen (Monster's Volley, 2026-11-20): seis cobros «por aprobar» con
+ * comprobantes de hasta $205.000 por encima del cobro y la hoja solo decía
+ * «no coincide»: la escuela no sabía que el sobrante se volvía saldo a favor,
+ * ni cuánto. `ocr` y `remaining` pueden ser los de un grupo (un comprobante,
+ * varios cobros): ahí `due` es la suma de lo debido de TODOS los cobros ligados.
+ */
+export function compareReceipt(
+  p: { due: number; remaining: number; status?: string | null; hasReceipt?: boolean; grossAmount?: number | null },
+  ocr: number | null | undefined,
+): ReceiptVsCharge {
+  const none = { diff: 0, saldoAFavor: 0, sinAcreditar: 0 };
+  if (ocr == null || !(Number(ocr) > 0) || p.remaining <= 0) return { kind: 'sin_lectura', ...none };
+  const leido = Number(ocr);
+  // El recargo del enlace de pago es de la escuela, no un sobrante.
+  if (p.grossAmount != null && Number(p.grossAmount) === leido) return { kind: 'igual', ...none };
+  if (Math.abs(leido - p.remaining) / p.remaining <= 0.005) return { kind: 'igual', ...none };
+  if (leido < p.remaining) return { kind: 'falta', diff: Math.round(p.remaining - leido), saldoAFavor: 0, sinAcreditar: 0 };
+  const diff = Math.round(leido - p.remaining);
+  const laBaseAcredita = p.status === 'awaiting_approval' && p.hasReceipt !== false && leido <= 4 * p.due;
+  // Desde 20261120143043 la base cuenta los abonos previos: guarda el sobrante entero.
+  const saldoAFavor = laBaseAcredita ? diff : 0;
+  return { kind: 'sobra', diff, saldoAFavor, sinAcreditar: diff - saldoAFavor };
+}
+
 /**
  * ¿Entra en «Aprobar todos los verdes»? Solo lo que aprobaría una persona sin
  * dudar: comprobante por validar, veredicto verde, monto leído igual al saldo
@@ -125,7 +174,22 @@ export function remainingOf(p: Pick<QueueItem, 'amount' | 'amount_paid' | 'early
  * sin rechazo previo de pasarela y sin ser un mes que ya estaba pagado.
  * Devuelve el motivo de exclusión, o null si entra.
  */
+/**
+ * «Aprobar todos los verdes» PAUSADO por defecto (Paso 0 de
+ * docs/specs/seguridad-veredicto-comprobante-plan.md, 2026-11-25): el veredicto y
+ * el monto leído los puede escribir la familia, así que un «verde» guardado no
+ * prueba nada hasta que lo selle el servidor. Se reactiva con
+ * VITE_LOTE_VERDES_ACTIVO=true. Espejo de exclusionVerde del BFF.
+ */
+export const LOTE_VERDES_PAUSADO = 'aprobación en lote pausada: revisa cada comprobante desde su fila';
+/** Paso 4: el verde solo vale si lo selló el servidor (receipt_image_sha256_source='server_verified'). */
+export const MOTIVO_LECTURA_NO_SERVIDOR = 'la lectura no la hizo el servidor';
+/** D8: amount_source='cliente', igual que auto_approve_payment. */
+export const MOTIVO_MONTO_NAVEGADOR = 'el monto lo eligió el navegador';
+const loteVerdesActivo = () => import.meta.env.VITE_LOTE_VERDES_ACTIVO === 'true';
+
 export function greenExclusion(p: QueueItem): string | null {
+  if (!loteVerdesActivo()) return LOTE_VERDES_PAUSADO;
   if (p.status !== 'awaiting_approval') return 'no está por validar';
   if (p.receipt_verdict !== 'verde') return 'no está en verde';
   if (!p.receipt_url) return 'sin comprobante';
@@ -135,6 +199,10 @@ export function greenExclusion(p: QueueItem): string | null {
   const remaining = remainingOf(p);
   if (p.ocr_amount == null || remaining <= 0) return 'sin monto leído';
   if (Math.abs(Number(p.ocr_amount) - remaining) / remaining > 0.005) return 'el monto leído no coincide';
+  // Paso 4 (seguridad del veredicto): al final, para que un cobro con otro
+  // motivo concreto lo muestre; las dos se exigen siempre. Espejo de exclusionVerde.
+  if (p.receipt_image_sha256_source !== 'server_verified') return MOTIVO_LECTURA_NO_SERVIDOR;
+  if (p.amount_source === 'cliente') return MOTIVO_MONTO_NAVEGADOR;
   return null;
 }
 

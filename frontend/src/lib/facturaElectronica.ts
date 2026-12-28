@@ -10,8 +10,15 @@
 
 export type PreferenciaFactura = 'quiere' | 'no_quiere' | 'sin_respuesta';
 
-export const TIPOS_DOCUMENTO = ['CC', 'CE', 'NIT', 'PASAPORTE', 'TI', 'RC'] as const;
-export type TipoDocumento = (typeof TIPOS_DOCUMENTO)[number];
+import {
+    TIPOS_DOCUMENTO, errorDeNumeroDocumento, normalizarDocumento, normalizarDocumentoConAvisos,
+    type AvisoDocumento, type TipoDocumento,
+} from '@/lib/documentoColombia';
+
+// Una sola implementación de documento (lib/documentoColombia): se re-exporta
+// para no romper a quien ya importa de acá.
+export { TIPOS_DOCUMENTO, normalizarDocumento };
+export type { TipoDocumento, AvisoDocumento };
 
 export const ETIQUETA_TIPO: Record<TipoDocumento, string> = {
     CC: 'Cédula de ciudadanía',
@@ -22,39 +29,18 @@ export const ETIQUETA_TIPO: Record<TipoDocumento, string> = {
     RC: 'Registro civil',
 };
 
-const REGLAS: Record<TipoDocumento, { soloDigitos: boolean; min: number; max: number; nombre: string }> = {
-    CC: { soloDigitos: true, min: 5, max: 10, nombre: 'La cédula' },
-    TI: { soloDigitos: true, min: 6, max: 11, nombre: 'La tarjeta de identidad' },
-    RC: { soloDigitos: true, min: 6, max: 11, nombre: 'El registro civil' },
-    NIT: { soloDigitos: true, min: 6, max: 10, nombre: 'El NIT' },
-    CE: { soloDigitos: false, min: 4, max: 15, nombre: 'La cédula de extranjería' },
-    PASAPORTE: { soloDigitos: false, min: 5, max: 20, nombre: 'El pasaporte' },
-};
-
 export function esTipoDocumento(t: unknown): t is TipoDocumento {
     return typeof t === 'string' && (TIPOS_DOCUMENTO as readonly string[]).includes(t);
 }
 
-/** Sin puntos/espacios, en mayúscula, NIT sin dígito de verificación. */
-export function normalizarDocumento(tipo: TipoDocumento, escrito: string): string {
-    let v = String(escrito ?? '').trim().replace(/[\s.,'’]/g, '').toUpperCase();
-    if (tipo === 'NIT') {
-        const conDv = v.match(/^(\d+)[-–—/](\d)$/);
-        if (conDv) v = conDv[1];
-        else if (/^[89]\d{9}$/.test(v)) v = v.slice(0, 9);
-    }
-    return v.replace(/[-–—]/g, '');
+/** Error del número YA normalizado (usar normalizarDocumento antes). */
+export function errorDeDocumento(tipo: TipoDocumento, numero: string): string | null {
+    return errorDeNumeroDocumento(tipo, numero);
 }
 
-export function errorDeDocumento(tipo: TipoDocumento, numero: string): string | null {
-    const r = REGLAS[tipo];
-    if (!numero) return 'Escribe el número de documento.';
-    if (r.soloDigitos && !/^\d+$/.test(numero)) return `${r.nombre} debe tener solo números.`;
-    if (!r.soloDigitos && !/^[0-9A-Z]+$/.test(numero)) return `${r.nombre} solo admite letras y números.`;
-    if (numero.length < r.min || numero.length > r.max) {
-        return `${r.nombre} debe tener entre ${r.min} y ${r.max} ${r.soloDigitos ? 'dígitos' : 'caracteres'}.`;
-    }
-    return null;
+/** Avisos al normalizar (NIT con DV pegado, DV que no cuadra, mayúsculas). */
+export function avisosDeDocumento(tipo: TipoDocumento, escrito: string): AvisoDocumento[] {
+    return normalizarDocumentoConAvisos(tipo, escrito).avisos;
 }
 
 export function correoValido(c: string): boolean {
@@ -98,4 +84,47 @@ export interface ResumenFacturaPublica {
     tipoDocumento: string | null;
     documentoTermina: string | null;
     correoEnmascarado: string | null;
+    /**
+     * La escuela precargó datos que la familia aún no confirma
+     * (payer_billing_profiles.preference = 'por_confirmar'). En ese caso
+     * `preferencia` llega como 'sin_respuesta'. Opcionales: un BFF anterior
+     * no los manda.
+     */
+    porConfirmar?: boolean;
+    faltan?: DatoFaltante[];
+    nombreEnmascarado?: string | null;
+    tieneDireccion?: boolean;
+}
+
+/** Lo que puede faltar en una precarga para emitir a nombre propio. */
+export type DatoFaltante = 'documento' | 'nombre';
+
+/** Resultado de «Sí, están bien» (RPC de la app o POST del enlace). */
+// Sin unión discriminada: el tsconfig del front no es estricto y no la estrecha por `ok`.
+export type ResultadoConfirmarFactura = { ok: boolean; faltan?: DatoFaltante[]; error?: string };
+
+/** Solo lo que falta (documento = tipo + número; nombre). */
+export interface DatosFaltantes {
+    tipoDocumento?: TipoDocumento;
+    numeroDocumento?: string;
+    nombre?: string;
+}
+
+export function filtrarFaltantes(v: unknown): DatoFaltante[] {
+    return Array.isArray(v) ? v.filter((x): x is DatoFaltante => x === 'documento' || x === 'nombre') : [];
+}
+
+/**
+ * Mensaje claro para el usuario ante un error del BFF/red al guardar los datos
+ * de factura. Nunca el `message` crudo del servidor (puede ser técnico o venir
+ * en inglés). Mira solo `status` para no acoplarse a BFFError.
+ */
+export function mensajeErrorGuardarFactura(e: unknown): string {
+    const status = (e as { status?: number } | null)?.status;
+    if (status === 429) return 'Hiciste muchos intentos seguidos. Espera un momento e intenta de nuevo.';
+    if (status === 404 || status === 410) return 'Este enlace ya no está disponible para guardar datos de factura.';
+    if (status === 400 || status === 422) return 'Revisa los datos: alguno no es válido.';
+    if (status === 401 || status === 403) return 'No tienes permiso para guardar estos datos.';
+    if (typeof status === 'number' && status >= 500) return 'Tuvimos un problema de nuestro lado. Intenta de nuevo en unos minutos.';
+    return 'No pudimos guardar tus datos. Revisa tu conexión e intenta de nuevo.';
 }

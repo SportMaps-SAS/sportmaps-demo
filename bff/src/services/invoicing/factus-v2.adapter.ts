@@ -63,6 +63,7 @@ import {
     ProviderConfig,
     PacTransportError,
     pacJsonFetch,
+    validarBaseUrlFactus,
     normalizeDaneMunicipality,
     resolvePaymentMethodCode,
     creditNoteNumberingRangeId,
@@ -95,7 +96,7 @@ interface CachedToken { token: string; expiresAt: number; }
 const tokenCache = new Map<string, CachedToken>();
 
 function baseUrl(cfg: ProviderConfig): string {
-    return cfg.credentials.base_url || (cfg.sandbox ? SANDBOX_URL : PROD_URL);
+    return cfg.credentials.base_url ? validarBaseUrlFactus(cfg.credentials.base_url) : (cfg.sandbox ? SANDBOX_URL : PROD_URL);
 }
 
 /** Transporte compartido (timeout + res.ok antes de parsear + clasificación). */

@@ -50,6 +50,7 @@ import {
   findActiveInsurance,
   conceptoDePlan,
 } from '../services/enrollmentBilling';
+import { suggestSibling, quoteSiblingDiscount } from '../services/sibling-suggestion.service';
 import {
   resolverAtleta, verCobrosUnicos, cobrarUnicosDespues, CobroUnicoError, type AthleteType,
 } from '../services/enrollment-fees-edit.service';
@@ -107,6 +108,9 @@ const EnrollmentBase = z.object({
   // plan en ESTA alta (la mensualidad sí se cobra). Ausente = como hoy.
   waive_registration_fee: z.boolean().optional(),
   waive_insurance_fee:    z.boolean().optional(),
+  // F2 hermanos: hermano ya inscrito que el staff confirmó en el alta (acudiente
+  // sin cuenta). Solo aplica a menores; la RPC crea el vínculo 'alta'.
+  sibling_of_child_id:    z.string().uuid().optional(),
 });
 
 const feeWaiversOf = (d: { waive_registration_fee?: boolean; waive_insurance_fee?: boolean }): EnrollmentFeeWaivers => ({
@@ -335,6 +339,97 @@ export class AltaError extends Error {
 }
 
 /**
+ * Traduce el error del INSERT en `children` cuando lo rechaza el guard de
+ * duplicados de la base (trigger bloquear_atleta_duplicado: unique_violation
+ * con DETAIL atleta_existente_id=… / ficha_existente_id=…). Devuelve un 409
+ * legible que nombra al posible duplicado; null si es otro tipo de error.
+ * No relaja el guard: solo explica por qué se bloqueó.
+ */
+export function mapearErrorDuplicadoChildren(err: { code?: string; message?: string; details?: string } | null | undefined): AltaError | null {
+  if (!err) return null;
+  const msg = String(err.message || '');
+  const detail = String(err.details || '');
+  const esGuard = /^Ya existe /i.test(msg) || /(atleta|ficha)_existente_id=/.test(detail);
+  if (!esGuard) return null;
+  const id = /(?:atleta|ficha)_existente_id=([0-9a-f-]{36})/i.exec(detail)?.[1] ?? null;
+  const nombre = /^Ya existe (?:una ficha de )?(.+?) en esta escuela/i.exec(msg)?.[1] ?? null;
+  const quien = nombre ? `"${nombre}"` : 'otra persona';
+  return new AltaError(
+    409,
+    `No se creó el menor: la escuela ya tiene registrado a ${quien} con un documento o una fecha de nacimiento y nombre muy parecidos. `
+    + 'Si es la misma persona, abre esa ficha en vez de crear otra. '
+    + 'Si son hermanos con datos repetidos por error de digitación, corrige el documento o la fecha de nacimiento.',
+    'ATLETA_DUPLICADO',
+    { existing_id: id, existing_name: nombre, detalle: msg },
+  );
+}
+
+/**
+ * Crea el menor. Sin `allowDuplicate`: INSERT normal (el trigger de duplicados de
+ * la base protege). Con `allowDuplicate` (el equipo confirmó que son personas
+ * distintas): RPC que enciende la válvula SOLO para ese INSERT, exige que quien
+ * confirma administre la escuela y deja rastro en audit_logs. Devuelve el error
+ * crudo para que el llamador lo mapee (409 legible, 403 sin permiso…).
+ */
+export async function insertarMenor(p: {
+  schoolId: string;
+  row: Record<string, unknown>;
+  allowDuplicate: boolean;
+  actorId: string | null;
+}): Promise<{ child: { id: string } | null; childErr: { code?: string; message?: string; details?: string } | null }> {
+  if (p.allowDuplicate) {
+    const { data, error } = await supabase.rpc('crear_menor_confirmando_duplicado', {
+      p_school_id: p.schoolId,
+      p_menor: p.row,
+      p_actor: p.actorId,
+      p_motivo: 'Confirmado en el alta de menor: son personas distintas',
+    });
+    if (error) return { child: null, childErr: error };
+    return data ? { child: { id: String(data) }, childErr: null } : { child: null, childErr: null };
+  }
+  const ins = await supabase.from('children').insert(p.row).select('id').single();
+  return { child: ins.data ?? null, childErr: ins.error ?? null };
+}
+
+/** Mapea 'hermanos_desactualizado' (RPC create_enrollment_with_payments) a 409. */
+export function mapearErrorHermanosDesactualizado(msg: string): AltaError | null {
+  if (!/hermanos_desactualizado/.test(msg)) return null;
+  return new AltaError(409,
+    'El descuento por hermanos cambió mientras registrabas (otro hermano entró o salió). No se creó nada: revisa el nuevo descuento y vuelve a registrar.',
+    'HERMANOS_DESACTUALIZADO');
+}
+
+/**
+ * Deshace el menor recién creado por ESTA petición cuando la inscripción/cobros
+ * fallaron, para no dejar un huérfano que choque con el reintento. Solo borra
+ * por id (y escuela) y solo si no tiene filas dependientes. Nunca lanza.
+ */
+export async function revertirMenorHuerfano(
+  childId: string, schoolId: string, log?: { error: (...a: any[]) => void; warn?: (...a: any[]) => void },
+): Promise<boolean> {
+  try {
+    for (const tabla of ['enrollments', 'payments']) {
+      const { count, error } = await supabase
+        .from(tabla).select('id', { count: 'exact', head: true }).eq('child_id', childId);
+      if (error || (count ?? 0) > 0) {
+        log?.warn?.({ childId, tabla, count, err: error }, 'Menor no revertido: tiene filas dependientes o no se pudo verificar');
+        return false;
+      }
+    }
+    const { error: delErr } = await supabase
+      .from('children').delete().eq('id', childId).eq('school_id', schoolId);
+    if (delErr) {
+      log?.error({ childId, err: delErr }, 'No se pudo revertir el menor huérfano');
+      return false;
+    }
+    return true;
+  } catch (e: any) {
+    log?.error({ childId, err: e?.message || e }, 'Error revirtiendo el menor huérfano');
+    return false;
+  }
+}
+
+/**
  * ¿Ya hay una inscripción activa/pendiente igual? Mismo criterio que el viejo
  * createEnrollment: si existe, el alta NO crea otra ni cobra inscripción/seguro
  * (no es un alta nueva — D18), pero los cobros del período se intentan igual,
@@ -508,6 +603,8 @@ async function altaConCobros(req: AuthenticatedRequest, p: {
   personName: string;
   /** La escuela no cobra inscripción / seguro en esta alta. */
   feeWaivers?: EnrollmentFeeWaivers;
+  /** Hermano confirmado por el staff (solo menores): la RPC lo vincula antes de cobrar. */
+  siblingOfChildId?: string | null;
 }): Promise<{ enrollmentsCreated: number; paymentCreated: boolean; paymentIds: string[] }> {
   const hasPlan = !!(p.offeringPlanId && p.offeringId);
   const shouldEnroll = !!(p.teamId || hasPlan);
@@ -525,6 +622,10 @@ async function altaConCobros(req: AuthenticatedRequest, p: {
     if (hasPlan) { enrollment.offering_plan_id = p.offeringPlanId; enrollment.offering_id = p.offeringId; }
     if (p.enrollmentMonthlyFee != null && p.enrollmentMonthlyFee > 0) enrollment.monthly_fee = p.enrollmentMonthlyFee;
     if (p.firstPaymentMode) enrollment.first_payment_mode = p.firstPaymentMode;
+    if (p.siblingOfChildId && p.athleteCol === 'child_id') {
+      enrollment.sibling_of_child_id = p.siblingOfChildId;
+      if (req.user?.id) enrollment.actor_id = req.user.id;
+    }
   }
 
   // Inscripción + seguro (F-B): solo en un alta NUEVA con plan (D18).
@@ -564,11 +665,13 @@ async function altaConCobros(req: AuthenticatedRequest, p: {
         `El atleta ya tiene un cobro activo del período ${ocupado[1]}. No se creó la inscripción ni sus cobros: revisa su ficha antes de inscribirlo de nuevo.`,
         'PERIODO_OCUPADO', { period: ocupado[1] });
     }
+    const hermanos = mapearErrorHermanosDesactualizado(msg);
+    if (hermanos) throw hermanos;
     if (/plan_no_encontrado/.test(msg)) {
       throw new AltaError(400, 'El plan elegido no pertenece a esta escuela.', 'PLAN_NO_ENCONTRADO');
     }
     req.log?.error({ err: error }, 'Error en create_enrollment_with_payments');
-    throw new AltaError(500, 'No se pudo crear la inscripción y sus cobros. No se guardó nada de la inscripción.', 'ALTA_FALLIDA');
+    throw new AltaError(500, 'No se pudo crear la inscripción y sus cobros. No se guardó nada de la inscripción.', 'ALTA_FALLIDA', { detalle: msg.slice(0, 300) });
   }
 
   const result = (data ?? {}) as { enrollment_id?: string | null; payment_ids?: string[] };
@@ -791,34 +894,56 @@ router.post(
           if (dup) return res.status(409).json(duplicateResponse(dup));
         }
 
+        // F2 hermanos: el hermano elegido debe ser un menor de ESTA escuela.
+        if (data.sibling_of_child_id) {
+          const { data: sib } = await supabase
+            .from('children').select('id').eq('id', data.sibling_of_child_id).eq('school_id', schoolId).maybeSingle();
+          if (!sib) {
+            return res.status(400).json({ error: 'El hermano elegido no pertenece a esta escuela.', code: 'HERMANO_INVALIDO' });
+          }
+        }
+
         // 2. INSERT children
-        const { data: child, error: childErr } = await supabase
-          .from('children')
-          .insert({
-            full_name:         data.full_name,
-            doc_type:          data.doc_type,
-            doc_number:        data.doc_number || null,
-            date_of_birth:     data.date_of_birth     || null,
-            gender:            data.gender             || null,
-            grade:             data.grade              || null,
-            dorsal:            data.dorsal             || null,
-            medical_info:      data.medical_info       || JSON.stringify({ has_allergies: false }),
-            school_id:         schoolId,
-            branch_id:         data.branch_id          || null,
-            // Guardamos team_id en children solo como referencia rápida
-            // El enrollment es la fuente de verdad
-            team_id:           data.team_id            || null,
-            monthly_fee:       data.monthly_fee        || null,
-            parent_name_temp:  data.parent_name,
-            parent_email_temp: data.parent_email,
-            parent_phone_temp: data.parent_phone,
-            is_active:         true,
-            is_demo:           false,
-          })
-          .select('id')
-          .single();
+        const menorRow = {
+          full_name:         data.full_name,
+          doc_type:          data.doc_type,
+          doc_number:        data.doc_number || null,
+          date_of_birth:     data.date_of_birth     || null,
+          gender:            data.gender             || null,
+          grade:             data.grade              || null,
+          dorsal:            data.dorsal             || null,
+          medical_info:      data.medical_info       || JSON.stringify({ has_allergies: false }),
+          school_id:         schoolId,
+          branch_id:         data.branch_id          || null,
+          // Guardamos team_id en children solo como referencia rápida
+          // El enrollment es la fuente de verdad
+          team_id:           data.team_id            || null,
+          monthly_fee:       data.monthly_fee        || null,
+          parent_name_temp:  data.parent_name,
+          parent_email_temp: data.parent_email,
+          parent_phone_temp: data.parent_phone,
+          is_active:         true,
+          is_demo:           false,
+        };
+
+        // Con `allow_duplicate` el equipo ya confirmó que son personas distintas
+        // (mellizas, hermanos con datos repetidos): el trigger de la base seguiría
+        // bloqueando un INSERT directo, así que se crea por la RPC que enciende la
+        // válvula SOLO para ese INSERT, valida que quien confirma administre la
+        // escuela y deja el hecho en audit_logs. Sin confirmar, el INSERT normal.
+        const { child, childErr } = await insertarMenor({
+          schoolId: schoolId!, row: menorRow, allowDuplicate: data.allow_duplicate, actorId: req.user?.id ?? null,
+        });
 
         if (childErr || !child) {
+          if (/^sin_permiso/i.test(String(childErr?.message || ''))) {
+            return res.status(403).json({
+              error: 'Solo la administración de la escuela puede confirmar que son personas distintas. Pídele a un administrador que registre al menor.',
+              code: 'DUPLICADO_SIN_PERMISO',
+            });
+          }
+          const dupErr = mapearErrorDuplicadoChildren(childErr);
+          if (dupErr) throw dupErr;
           return res.status(500).json({ error: childErr?.message || 'Error al crear el menor.' });
         }
 
@@ -847,8 +972,11 @@ router.post(
 
         // UNA sola inscripción con equipo (roster) y/o plan (cobro) + UN cobro
         // (dos con clases restantes) + inscripción/seguro, en una transacción.
-        const alta = await altaConCobros(req, {
+        let alta: Awaited<ReturnType<typeof altaConCobros>>;
+        try {
+         alta = await altaConCobros(req, {
           feeWaivers: feeWaiversOf(data),
+          siblingOfChildId: data.sibling_of_child_id ?? null,
           schoolId: schoolId!, athleteCol: 'child_id', athleteId: childId,
           branchId: data.branch_id || null, teamId: data.team_id || null,
           offeringPlanId: hasPlan ? data.offering_plan_id : null,
@@ -863,7 +991,17 @@ router.post(
             cycleType, cutoffDay, conceptName: planName ? conceptoDePlan(planName) : `Equipo ${teamName}`,
             personName: data.full_name, remaining, today,
           }),
-        });
+         });
+        } catch (altaErr: any) {
+          // El menor lo creó ESTA petición: si la inscripción/cobros fallaron, no
+          // se deja huérfano (el reintento chocaría por nombre duplicado).
+          const revertido = await revertirMenorHuerfano(childId, schoolId!, req.log as any);
+          if (altaErr instanceof AltaError) {
+            altaErr.extra = { ...altaErr.extra, menor_revertido: revertido };
+            if (revertido) altaErr.message += ' El menor no quedó registrado: puedes volver a intentarlo.';
+          }
+          throw altaErr;
+        }
         const enrollmentsCreated = alta.enrollmentsCreated;
         const paymentCreated = alta.paymentCreated;
 
@@ -1390,6 +1528,10 @@ const PreviewSchema = z.object({
   user_id:                 z.string().uuid().optional(),
   child_id:                z.string().uuid().optional(),
   unregistered_athlete_id: z.string().uuid().optional(),
+  // F2 hermanos: hermano elegido en el alta y contacto del acudiente (para proponer hermano).
+  sibling_of_child_id:     z.string().uuid().optional(),
+  parent_email:            z.string().max(200).optional(),
+  parent_phone:            z.string().max(30).optional(),
 });
 
 router.post(
@@ -1451,7 +1593,25 @@ router.post(
       const chargedFees = (body.waive_registration_fee ? 0 : fees.registration_fee)
         + (body.waive_insurance_fee || insuranceActiveSince ? 0 : fees.insurance_fee);
 
+      // F2 hermanos: propuesta por correo/teléfono del acudiente + cotización del
+      // descuento con el hermano elegido (o el que ya tiene el menor).
+      const planPrice = Number((plan as any).price) || 0;
+      const feeForSibling = body.monthly_fee && body.monthly_fee > 0 ? body.monthly_fee : planPrice;
+      const feeAfterManual = body.discount_pct && body.discount_pct > 0
+        ? feeForSibling - Math.round(feeForSibling * body.discount_pct / 100)
+        : feeForSibling;
+      const [siblingSuggestion, sibling] = await Promise.all([
+        body.sibling_of_child_id
+          ? Promise.resolve(null)
+          : suggestSibling(schoolId!, { email: body.parent_email, phone: body.parent_phone }, body.child_id ?? null),
+        quoteSiblingDiscount(schoolId!, {
+          childId: body.child_id ?? null, siblingOfChildId: body.sibling_of_child_id ?? null, fee: feeAfterManual,
+        }),
+      ]);
+
       const base = {
+        sibling,
+        sibling_suggestion: siblingSuggestion,
         eligible: elig.eligible,
         reason: elig.eligible ? null : elig.reason,
         classes_per_period: cpp?.classes ?? null,

@@ -37,6 +37,22 @@
  * pruebas). Las funciones de B3-motor (`elegirGrupoEmbudo`, `textosDeClase`,
  * franjas con las sesiones canceladas filtradas) llegan por el contexto: este
  * archivo no las importa. Nunca dice «gratis» cuando la clase tiene valor.
+ *
+ * Ofertas y clase de prueba por fecha (bot-ofertas, Monster 2026-11-25): en
+ * diciembre y enero no hay clase de prueba y llegan por las CONVOCATORIAS. Si hoy
+ * no hay clase (`ctx.ofertas`), al terminar las preguntas no se dice «se agenda
+ * una clase de prueba» ni se muestran horarios: van las ofertas vigentes
+ * (`textoOfertasParaPersona`, filtradas por el género que dio) y la pregunta de a
+ * cuál fecha quiere ir; con la respuesta, el lead (quiere = tipo de la oferta) y
+ * el aviso a la escuela. Sin ofertas, la escuela le escribe. Las franjas de un
+ * día bloqueado no se ofrecen nunca (`franjasDeEquipo`). Sin `ctx.ofertas`, como antes.
+ *
+ * Conversación de ofertas (Monster 2026-11-25): si la escuela tiene `preguntasOfertas` y
+ * el contexto trae `iniciarOfertas`, el embudo le entrega lo que ya contó (género, año,
+ * trayectoria, sede, nombre: `prefillDeOfertas`) y esa conversación compartida pregunta
+ * lo que falte y elige. Si no la toma, la reserva: con criterios en las ofertas (año,
+ * trayectoria) van solo las que le aplican por sus datos (`elegirOfertas`) con el texto
+ * de la escuela y su nota común; sin criterios, como antes.
  */
 
 import type { BotonInteractivo } from './whatsapp.service';
@@ -60,6 +76,12 @@ import {
     type AjustesClasePrueba, type AjustesWhatsAppEscuela, type BotonSede, type PreguntaProspecto,
 } from './whatsapp-ajustes-escuela.service';
 import type { ResultadoCupo } from './clase-prueba-agenda.service';
+import type { ConvocatoriaDeLead } from './whatsapp-prospecto-lead.service';
+import {
+    estadoDeOfertas, claseDePruebaPermitidaEn, textoOfertasParaPersona, sumarDias,
+    fechaLegible as fechaLegibleDeOferta, elegirOfertas, textoDeOfertas, datosDeRespuesta, mensajeSinOfertaPorEdad,
+    type EstadoOfertas, type TipoOferta, type DatosDePersona, type OfertaBot, type DatosOferta,
+} from './bot-ofertas.service';
 
 export const FLUJO_EMBUDO = 'embudo';
 
@@ -117,11 +139,17 @@ export const PASO_EMBUDO = {
     CAMBIO_SEDE: 'embudo_cambio_de_sede',
     /** Recordatorio del paso pendiente, tras contestar una pregunta a mitad del registro. */
     RECORDATORIO: 'embudo_recordar_paso',
+    /** Sin clase de prueba hoy: las ofertas vigentes y «¿a cuál fecha?». */
+    OFERTAS: 'embudo_ofertas',
+    /** Eligió fecha de una oferta: pasa a la escuela (cierra el flujo). */
+    INSCRIPCION_OFERTA: 'embudo_inscripcion_oferta',
 } as const;
 
 export type PasoEmbudo =
     | 'sede' | 'pregunta' | 'detalle' | 'otra_sede' | 'elegir_franja'
-    | 'consentimiento' | 'esperando_pago' | 'agendada' | 'reprogramar';
+    | 'consentimiento' | 'esperando_pago' | 'agendada' | 'reprogramar'
+    /** Vio las ofertas vigentes (sin clase de prueba hoy): falta a cuál fecha quiere ir. */
+    | 'elegir_oferta';
 
 export interface DatosEmbudo {
     branchId?: string | null;
@@ -160,6 +188,8 @@ export interface DatosEmbudo {
     listaEn?: number;
     /** «Solo en la mañana»: la lista se ofrece filtrada por franja del día (se conserva con «Ver más»). */
     preferencia?: 'manana' | 'tarde' | null;
+    /** Las ofertas que se le mostraron por sus datos (van en el aviso a la escuela). */
+    ofertasMostradas?: { titulo: string; tipo: TipoOferta }[];
 }
 
 export interface EstadoEmbudo { paso: PasoEmbudo; datos: DatosEmbudo }
@@ -222,10 +252,14 @@ export interface LeadEmbudo {
     grupo: string | null;
     /** Solo las claves NO reservadas (posición, trayectoria, detalle…). */
     respuestas: Record<string, string>;
+    /** Qué busca. Sin él, 'clase_prueba' (lo de siempre); con las ofertas, su tipo («convocatoria»). */
+    quiere?: TipoOferta | 'oferta' | null;
+    /** Inscripción a una convocatoria: lo que se sabe (`source_detail.convocatoria`). */
+    convocatoria?: ConvocatoriaDeLead | null;
 }
 
 export type MotivoPersona = 'sin_grupo' | 'sin_horarios' | 'sin_cuentas_de_pago' | 'no_entendio' | 'error' | 'pide_persona'
-    | 'pide_matricula';
+    | 'pide_matricula' | 'inscripcion_oferta';
 
 /** Lo que `franjaDeAgenda` (clase-prueba-agenda) sabe de dónde es la clase. */
 export interface LugarDeClase {
@@ -299,6 +333,29 @@ export interface CtxEmbudo {
     lugarDeLaClase?: (slotId: string) => Promise<LugarDeClase | null>;
     leerEstado?: (conversationId: string) => Promise<EstadoEmbudo | null>;
     ahora?: () => Date;
+    /**
+     * Qué se puede ofrecer hoy (bot-ofertas `estadoDeOfertas`; lo trae `depsEmbudoDeSupabase`).
+     * Sin él, como antes: la clase de prueba disponible y sin ofertas.
+     */
+    ofertas?: () => Promise<EstadoOfertas>;
+    /**
+     * La conversación compartida de ofertas (bot-ofertas `siguientePreguntaOferta`; la cablea el bot):
+     * arranca con lo que el embudo ya sabe y pregunta lo que falte. false = no la tomó (el embudo
+     * manda su propio mensaje de ofertas). Solo se llama sin clase de prueba hoy y con `preguntasOfertas`.
+     */
+    iniciarOfertas?: (prefill: Partial<DatosOferta>) => Promise<boolean>;
+    /**
+     * (2026-12-01, flujo único) Quien toca una sede de una bienvenida vieja con ofertas vigentes entra a la convocatoria
+     * corta (con la sede ya elegida), no a las 5 preguntas. false = no aplica (sin ofertas o pidió la clase): sigue el
+     * embudo. Lo cablea el bot; sin él, como antes.
+     */
+    convocatoriaEnVezDeLasPreguntas?: (prefill: Partial<DatosOferta>) => Promise<boolean>;
+    /**
+     * (Monster 2026-11-26) ¿La persona pidió una CONVOCATORIA en esta conversación? Con convocatorias guiadas vigentes,
+     * el embudo termina en ellas aunque hoy haya clase de prueba: a quien pide una convocatoria no se le agenda (ni se
+     * le cobra) una clase de prueba. Sin él, como antes.
+     */
+    pidioConvocatoria?: () => Promise<boolean>;
     /**
      * El embudo tenía una pregunta pendiente y SOLTÓ el turno porque lo que llegó es otra cosa (una
      * pregunta de precio u horario, un comentario). Quien llama contesta por el camino de siempre y
@@ -616,8 +673,23 @@ export function leadCompletoDeEmbudo(l: LeadEmbudo) {
     const hoy = new Date().getUTCFullYear();
     return {
         deportista: l.deportista, fechaNacimiento: l.fechaNacimiento,
-        edad: l.anio ? hoy - l.anio : null, categoriaSugerida: l.grupo, quiere: 'clase_prueba',
+        edad: l.anio ? hoy - l.anio : null, categoriaSugerida: l.grupo, quiere: l.quiere ?? 'clase_prueba',
         branchId: l.branchId, teamId: l.teamId, genero: l.genero, respuestas: l.respuestas, via: 'embudo' as const,
+        ...(l.convocatoria ? { convocatoria: l.convocatoria } : {}),
+    };
+}
+
+/**
+ * Lo que el embudo sabe de una inscripción a convocatoria (título solo si se le mostró
+ * UNA; sede, género y año de lo que contó). Pura.
+ */
+export function convocatoriaDeEmbudo(d: DatosEmbudo, titulos: string[] = []): ConvocatoriaDeLead {
+    const unicos = [...new Set(titulos.filter(Boolean))];
+    return {
+        titulo: unicos.length === 1 ? unicos[0] : null,
+        sede: d.sedeTitulo ? sinEmojis(d.sedeTitulo) : null,
+        genero: d.genero === 'f' ? 'femenino' : d.genero === 'm' ? 'masculino' : null,
+        anio: d.anio ?? null,
     };
 }
 
@@ -703,7 +775,9 @@ export function mensajeDeBienvenida(
 const hoyDe = (ctx: CtxEmbudo) => (ctx.ahora ?? (() => new Date()))();
 
 // Una lectura de ajustes por turno (Disk IO): el contexto vive lo que dura el turno.
-const memo = new WeakMap<CtxEmbudo, { aj?: Promise<AjustesWhatsAppEscuela>; clase?: Promise<AjustesClasePrueba | null> }>();
+const memo = new WeakMap<CtxEmbudo, {
+    aj?: Promise<AjustesWhatsAppEscuela>; clase?: Promise<AjustesClasePrueba | null>; ofertas?: Promise<EstadoOfertas | null>;
+}>();
 function memoDe(ctx: CtxEmbudo) {
     let m = memo.get(ctx);
     if (!m) { m = {}; memo.set(ctx, m); }
@@ -711,6 +785,18 @@ function memoDe(ctx: CtxEmbudo) {
 }
 const ajustesDe = (ctx: CtxEmbudo) => (memoDe(ctx).aj ??= ctx.ajustes());
 const claseDe = (ctx: CtxEmbudo) => (memoDe(ctx).clase ??= seguro(() => ctx.clase()));
+/** null = sin `ctx.ofertas` (como antes). `estadoDeOfertas` nunca lanza: falla cerrado para la clase. */
+const ofertasDe = (ctx: CtxEmbudo) => (memoDe(ctx).ofertas ??= ctx.ofertas ? seguro(() => ctx.ofertas!()) : Promise.resolve(null));
+/** ¿Hoy NO hay clase de prueba? (null si no hay estado: como antes). */
+async function sinClaseHoy(ctx: CtxEmbudo): Promise<EstadoOfertas | null> {
+    const of = await ofertasDe(ctx);
+    if (!of) return null;
+    if (!of.claseDePrueba.disponible) return of;
+    // Pidió una convocatoria y la escuela tiene convocatorias guiadas: termina en ellas, nunca en la clase de prueba.
+    if (of.preguntasOfertas && of.ofertas.length && ctx.pidioConvocatoria
+        && await seguro(() => ctx.pidioConvocatoria!())) return of;
+    return null;
+}
 
 /**
  * Arranca el embudo (primer mensaje de un interesado). false = la escuela no
@@ -823,7 +909,7 @@ export async function atenderTurnoEmbudo(ctx: CtxEmbudo, textoCrudo: string, bot
 }
 
 /** Pasos en los que el embudo espera un dato de la persona (los que tiene sentido recordar). */
-const PASOS_QUE_PREGUNTAN: ReadonlySet<PasoEmbudo> = new Set<PasoEmbudo>(['sede', 'pregunta', 'detalle', 'elegir_franja']);
+const PASOS_QUE_PREGUNTAN: ReadonlySet<PasoEmbudo> = new Set<PasoEmbudo>(['sede', 'pregunta', 'detalle', 'elegir_franja', 'elegir_oferta']);
 
 async function despacharPaso(
     ctx: CtxEmbudo, aj: AjustesWhatsAppEscuela, estado: EstadoEmbudo, texto: string, boton: string | null,
@@ -834,6 +920,7 @@ async function despacharPaso(
         case 'detalle': return pasoDetalle(ctx, aj, estado, texto);
         case 'otra_sede': return pasoOtraSede(ctx, aj, estado, texto, boton);
         case 'elegir_franja': return pasoFranja(ctx, estado, texto, boton);
+        case 'elegir_oferta': return pasoElegirOferta(ctx, estado, texto, boton);
         case 'consentimiento': return pasoConsentimiento(ctx, estado, texto, boton);
         case 'esperando_pago':
         case 'agendada':
@@ -877,6 +964,9 @@ export function recordatorioDePasoEmbudo(
     if (estado.paso === 'detalle' && preguntas[i]?.detalle) return { texto: `${cabeza}\n\n${preguntas[i].detalle!.texto}`, clave };
     if (estado.paso === 'elegir_franja' && d.lista?.length) {
         return { texto: `${cabeza} Elige tu horario en la lista de arriba 👆 o escríbeme su número.`, clave };
+    }
+    if (estado.paso === 'elegir_oferta') {
+        return { texto: `${cabeza} Respóndeme *sí* y le paso tu inscripción a la escuela (es a todas las fechas de la convocatoria).`, clave };
     }
     return null;
 }
@@ -981,6 +1071,12 @@ async function elegirSede(ctx: CtxEmbudo, aj: AjustesWhatsAppEscuela, branchId: 
         ...datos, branchId: boton?.branchId ?? null, sedeTitulo: boton?.titulo ?? null,
         i: 0, respuestas: datos.respuestas ?? {}, intentos: 0,
     };
+    // (2026-12-01, flujo único) Aún sin respuestas y con ofertas vigentes: la convocatoria corta con su sede.
+    if (ctx.convocatoriaEnVezDeLasPreguntas && !Object.keys(d.respuestas ?? {}).length) {
+        const of = await ofertasDe(ctx);
+        if (of?.preguntasOfertas && of.ofertas.length
+            && await seguro(() => ctx.convocatoriaEnVezDeLasPreguntas!(prefillDeOfertas(d, preguntas, of, hoyDe(ctx))))) return true;
+    }
     const siguiente = siguientePendiente(preguntas, d.respuestas!, 0);
     const encabezado = [boton ? `¡Genial, ${boton.titulo}! 🙌` : '', introPreguntas(preguntas)].filter(Boolean).join('\n');
     if (siguiente == null) return terminarPreguntas(ctx, aj, d, encabezado);
@@ -1150,6 +1246,12 @@ export function grupoDeRango(r: RangoEmbudo): GrupoEmbudo {
 
 async function terminarPreguntas(ctx: CtxEmbudo, aj: AjustesWhatsAppEscuela, d: DatosEmbudo, encabezado: string): Promise<boolean> {
     const eleccion = await seguro(() => ctx.elegirGrupo({ branchId: d.branchId ?? null, anio: d.anio ?? null, genero: d.genero ?? null }));
+    // Sin clase de prueba hoy: ni «se agenda una clase de prueba» ni horarios (con o sin grupo).
+    const sinClase = await sinClaseHoy(ctx);
+    if (sinClase) {
+        return ofrecerSinClaseDePrueba(ctx, d, eleccion?.principal ? grupoDeRango(eleccion.principal) : null, sinClase,
+            { encabezado, conGrupo: true });
+    }
     if (!eleccion?.principal) return sinGrupo(ctx, aj, d, eleccion);
     const grupo = grupoDeRango(eleccion.principal);
     const leadId = (await seguro(() => ctx.guardarLead(leadDeDatos(d, grupo)))) ?? d.leadId ?? null;
@@ -1209,10 +1311,271 @@ async function pasoOtraSede(ctx: CtxEmbudo, aj: AjustesWhatsAppEscuela, estado: 
     return terminarPreguntas(ctx, aj, { ...estado.datos, branchId: b.branchId, sedeTitulo: b.titulo }, '');
 }
 
+// ── Sin clase de prueba hoy: las ofertas vigentes (bot-ofertas) ─────────────
+
+/** El grupo que ya quedó en los datos (para el lead). Pura. */
+function grupoDeDatos(d: DatosEmbudo): GrupoEmbudo | null {
+    return d.teamId && d.grupo ? { teamId: d.teamId, nombre: d.grupo, profe: d.profe ?? null } : null;
+}
+
+/** «convocatoria» si todas las ofertas son de un tipo; «oferta» si son de varios. Pura. */
+function interesDeOfertas(of: { ofertas: ReadonlyArray<Pick<OfertaBot, 'tipo'>> }): TipoOferta | 'oferta' {
+    const tipos = [...new Set(of.ofertas.map((o) => o.tipo))];
+    return tipos.length === 1 ? tipos[0] : 'oferta';
+}
+
+/** «a», «a y b», «a, b y c». Pura. */
+const unirConY = (xs: string[]): string => (xs.length <= 1 ? xs[0] ?? '' : `${xs.slice(0, -1).join(', ')} y ${xs[xs.length - 1]}`);
+
+/** Margen bajo el tope de un texto de WhatsApp (4096): por encima, la nota común va en un mensaje aparte. */
+export const MAX_TEXTO_OFERTAS = 3900;
+
+/**
+ * ¿Alguna oferta vigente trae criterios para elegir (año de nacimiento o trayectoria)? Sin ellos
+ * van todas las de su género, como antes de los criterios (las demás escuelas). Pura.
+ */
+export function ofertasConCriterios(of: Pick<EstadoOfertas, 'ofertas'>): boolean {
+    return of.ofertas.some((o) => o.anioDesde != null || o.anioHasta != null || o.requiereTrayectoria);
+}
+
+/** Una pregunta (o su detalle) que habla de trayectoria: su clave o su texto nombran clubes, torneos… */
+const DE_TRAYECTORIA = /\b(trayectoria|club|clubes|torneo|torneos|liga|ligas|experiencia)\b/;
+/** Contesta derecho la pregunta de sí o no («Sí», «Claro, en Titanes», «No», «Nop»). */
+const SI_TRAYECTORIA = /^(si|sip|claro|obvio|por supuesto)\b/;
+const NO_TRAYECTORIA = /^(no|nop|nones|nunca|ninguno|ninguna)\b/;
+
+/**
+ * Trayectoria que dice una respuesta: la lectura de bot-ofertas (`datosDeRespuesta`: clubes,
+ * torneos, «nunca», «principiante»…), después un sí o un no a secas, y en una pregunta con
+ * opciones, haber elegido una que no habla de clubes ni torneos cuando otra sí lo hace
+ * («Estoy empezando» frente a «Club y torneos») = no tiene. null = no se sabe. Pura.
+ */
+export function trayectoriaDeTexto(
+    texto: string | null | undefined, hoy: string, opciones?: ReadonlyArray<{ titulo: string }>,
+): boolean | null {
+    const t = datosDeRespuesta(String(texto ?? ''), hoy).trayectoria;
+    if (t != null) return t;
+    const n = normalizar(texto);
+    if (SI_TRAYECTORIA.test(n)) return true;
+    if (NO_TRAYECTORIA.test(n)) return false;
+    if (opciones?.length && opciones.some((o) => normalizar(sinEmojis(o.titulo)) === normalizar(sinEmojis(texto)))
+        && opciones.some((o) => datosDeRespuesta(o.titulo, hoy).trayectoria === true)) return false;
+    return null;
+}
+
+/**
+ * Lo que el embudo ya sabe de la persona para elegir la oferta (bot-ofertas `elegirOfertas`):
+ *   - año: el de la fecha de nacimiento que leyó el embudo; si la pregunta de fecha usa otra
+ *     clave, se lee de su respuesta (`leerFechaNacimiento`: «2011-03-14» o «2011»);
+ *   - género: la opción de sexo (Mujer/Hombre); si la pregunta usa otra clave, su respuesta;
+ *   - trayectoria: las respuestas a preguntas cuya clave o texto hablan de trayectoria, clubes
+ *     o torneos (una que diga que sí manda; ninguna clara = null). Pura.
+ */
+export function datosDePersonaDeEmbudo(d: DatosEmbudo, preguntas: PreguntaProspecto[], ahora: Date): DatosDePersona {
+    const r = d.respuestas ?? {};
+    const hoy = ahoraBogota(ahora).fecha;
+    let anio = d.anio ?? null;
+    for (const p of preguntas) {
+        if (anio != null) break;
+        if (p.tipo === 'fecha' && r[p.clave]) anio = leerFechaNacimiento(r[p.clave], ahora)?.anio ?? null;
+    }
+    let g: 'f' | 'm' | null = d.genero ?? null;
+    for (const p of preguntas) {
+        if (g) break;
+        if (r[p.clave] && /\b(sexo|genero)\b/.test(normalizar(`${p.clave} ${p.texto}`))) g = generoDeTexto(r[p.clave]);
+    }
+    const { trayectoria } = trayectoriaDeEmbudo(r, preguntas, hoy);
+    return { anio, genero: g === 'f' ? 'femenino' : g === 'm' ? 'masculino' : null, trayectoria };
+}
+
+/** La trayectoria de las respuestas del embudo y, si dice que sí, el texto de esas respuestas. Pura. */
+function trayectoriaDeEmbudo(
+    r: Record<string, string>, preguntas: PreguntaProspecto[], hoy: string,
+): { trayectoria: boolean | null; detalle: string | null } {
+    const votos: { t: boolean | null; texto: string }[] = [];
+    for (const p of preguntas) {
+        if (CLAVES_RESERVADAS.has(p.clave)) continue;
+        const habla = DE_TRAYECTORIA.test(normalizar(`${p.clave} ${p.texto}`));
+        if (habla && r[p.clave]) votos.push({ t: trayectoriaDeTexto(r[p.clave], hoy, p.opciones), texto: r[p.clave] });
+        const det = p.detalle;
+        if (det && r[det.clave] && (habla || DE_TRAYECTORIA.test(normalizar(`${det.clave} ${det.texto}`)))) {
+            votos.push({ t: trayectoriaDeTexto(r[det.clave], hoy), texto: r[det.clave] });
+        }
+    }
+    const si = votos.filter((v) => v.t === true);
+    if (si.length) return { trayectoria: true, detalle: si.map((v) => v.texto.trim()).filter(Boolean).join(' · ') || null };
+    return { trayectoria: votos.some((v) => v.t === false) ? false : null, detalle: null };
+}
+
+/**
+ * Lo que el embudo le entrega a la conversación de ofertas (`ctx.iniciarOfertas`): género (sexo),
+ * año (fecha de nacimiento), trayectoria solo si una respuesta la dice clara (con `detalle` = lo
+ * que contó, si es que sí), el nombre del deportista y la sede que eligió si es la `sede` de alguna
+ * oferta (como la escribió la oferta). Lo que no se sabe no va (la conversación lo pregunta). Pura.
+ */
+export function prefillDeOfertas(
+    d: DatosEmbudo, preguntas: PreguntaProspecto[], of: Pick<EstadoOfertas, 'ofertas'>, ahora: Date,
+): Partial<DatosOferta> {
+    const persona = datosDePersonaDeEmbudo(d, preguntas, ahora);
+    const tray = trayectoriaDeEmbudo(d.respuestas ?? {}, preguntas, ahoraBogota(ahora).fecha);
+    const nombre = (d.nombre ?? d.respuestas?.nombre ?? '').trim();
+    const sedeElegida = normalizar(sinEmojis(d.sedeTitulo));
+    const sede = sedeElegida
+        ? of.ofertas.map((o) => o.sede).find((s): s is string => !!s && normalizar(sinEmojis(s)) === sedeElegida) ?? null
+        : null;
+    return {
+        ...(persona.genero ? { genero: persona.genero } : {}),
+        ...(persona.anio != null ? { anio: persona.anio } : {}),
+        ...(tray.trayectoria != null ? { trayectoria: tray.trayectoria } : {}),
+        ...(tray.trayectoria === true && tray.detalle ? { detalle: tray.detalle } : {}),
+        ...(nombre ? { nombre } : {}),
+        ...(sede ? { sede } : {}),
+    };
+}
+
+/** «Por ahora no estamos agendando clases de prueba (vuelven el lunes 1 de febrero de 2027).» Pura. */
+export function textoSinClaseDePrueba(of: Pick<EstadoOfertas, 'claseDePrueba' | 'hoy'>): string {
+    const cp = of.claseDePrueba;
+    const vuelve = cp.motivo === 'bloqueo' && cp.bloqueadaHasta
+        ? ` (vuelven el ${fechaLegibleDeOferta(sumarDias(cp.bloqueadaHasta, 1), of.hoy)})` : '';
+    return `Por ahora no estamos agendando clases de prueba${vuelve}.`;
+}
+
+/**
+ * Sin clase de prueba hoy. Con ofertas vigentes: el lead con su tipo, las ofertas y
+ * «¿a cuál fecha?» (paso `elegir_oferta`). Sin ofertas: el lead y la escuela le escribe.
+ * Sin cobros. `conGrupo`: al terminar las preguntas, la línea del grupo que le corresponde.
+ *
+ * Qué ofertas van:
+ *   - Con `preguntasOfertas` y `ctx.iniciarOfertas`: se guarda el lead y sigue la conversación
+ *     compartida con lo que ya contó (`prefillDeOfertas`). Si no la toma (false), lo de abajo.
+ *   - Sin criterios en ninguna oferta (las demás escuelas): todas las de su género, tal
+ *     cual las cargó la escuela (como antes, letra por letra).
+ *   - Con criterios (Monster): solo la(s) que le aplica(n) por sus datos (`elegirOfertas`),
+ *     con el texto de la escuela y su nota común. Si el mensaje pasaría el tope de
+ *     WhatsApp, la nota va aparte con la pregunta.
+ */
+async function ofrecerSinClaseDePrueba(
+    ctx: CtxEmbudo, d: DatosEmbudo, grupo: GrupoEmbudo | null, of: EstadoOfertas,
+    o: { encabezado?: string; conGrupo?: boolean } = {},
+): Promise<boolean> {
+    const nombre = primerNombre(d.nombre);
+    let lineaGrupo = '';
+    if (o.conGrupo && grupo) {
+        const sede = d.sedeTitulo ? ` en la ${sinEmojis(d.sedeTitulo)}` : '';
+        const porAnio = d.anio ? `Por su año (${d.anio}) a ${nombre || 'tu deportista'}` : `A ${nombre || 'tu deportista'}`;
+        lineaGrupo = `¡Listo! ✨ ${porAnio} le corresponde *${grupo.nombre}*${sede}.`;
+    }
+    const cabeza = [o.encabezado ?? '', lineaGrupo, textoSinClaseDePrueba(of)].filter(Boolean).join('\n');
+
+    const preguntas = (await seguro(() => ajustesDe(ctx)))?.preguntasProspecto ?? [];
+    // La conversación compartida de ofertas: con lo que ya contó, pregunta lo que falte y elige.
+    if (of.preguntasOfertas && ctx.iniciarOfertas) {
+        await conLeadDeOfertas(ctx, d, grupo, of.ofertas.length ? interesDeOfertas(of) : null);
+        const prefill = prefillDeOfertas(d, preguntas, of, hoyDe(ctx));
+        if (await seguro(() => ctx.iniciarOfertas!(prefill))) return true;
+    }
+    const persona = ofertasConCriterios(of) ? datosDePersonaDeEmbudo(d, preguntas, hoyDe(ctx)) : null;
+    const elegidas = persona ? elegirOfertas(of, persona, of.hoy).ofertas : null;
+    const genero = d.genero === 'f' ? 'femenino' : d.genero === 'm' ? 'masculino' : null;
+    const ofertas = elegidas
+        ? textoDeOfertas(elegidas, of, { conNota: true })
+        : textoOfertasParaPersona(of, { genero });
+    const quiere = ofertas ? interesDeOfertas(elegidas ? { ofertas: elegidas } : of) : null;
+    const datos = await conLeadDeOfertas(ctx, d, grupo, quiere, elegidas ? elegidas.map((x) => x.titulo) : []);
+    if (!ofertas) {
+        // (Auditoría 2) Hay convocatorias pero ninguna para su año: se le dice eso (nunca «cuando haya fechas»).
+        const porEdad = !!elegidas && !elegidas.length && of.ofertas.length > 0;
+        const cierre = of.mensajeSinOfertas
+            ? `${of.mensajeSinOfertas}\n\nYa le pasé tus datos a la escuela y te escriben por aquí 🙌`
+            : porEdad ? mensajeSinOfertaPorEdad(of, persona?.anio ?? null)
+                : 'Ya le pasé tus datos a la escuela y te escriben por aquí cuando haya fechas 🙌';
+        return aPersona(ctx, datos, 'sin_horarios', 'Sin clase de prueba hoy ni ofertas vigentes.', `${cabeza}\n\n${cierre}`);
+    }
+    // (Monster 2026-11-26) La inscripción a una convocatoria es a TODAS sus fechas, en orden: nunca se elige una.
+    const pregunta = nombre ? `¿Inscribo a *${nombre}* a la convocatoria? Es a *todas sus fechas*, en orden. Respóndeme *sí* y se lo paso a la escuela 🙌`
+        : '¿Te inscribo a la convocatoria? Es a *todas sus fechas*, en orden. Respóndeme *sí* y se lo paso a la escuela 🙌';
+    const estado: EstadoEmbudo = {
+        paso: 'elegir_oferta',
+        datos: elegidas ? { ...datos, ofertasMostradas: elegidas.map((x) => ({ titulo: x.titulo, tipo: x.tipo })) } : datos,
+    };
+    const completo = [cabeza, ofertas, pregunta].filter(Boolean).join('\n\n');
+    if (!elegidas || !of.notaOfertas || completo.length <= MAX_TEXTO_OFERTAS) {
+        await ctx.enviar(completo, PASO_EMBUDO.OFERTAS, estado);
+        return true;
+    }
+    // Pasaría el tope de WhatsApp: las ofertas primero y la nota común con la pregunta en otro mensaje.
+    await ctx.enviar([cabeza, textoDeOfertas(elegidas, of)].filter(Boolean).join('\n\n'), PASO_EMBUDO.OFERTAS, estado);
+    await ctx.enviar([of.notaOfertas, pregunta].join('\n\n'), PASO_EMBUDO.OFERTAS, estado);
+    return true;
+}
+
+/** Guarda el lead (si ya contó algo) con lo que quiere y deja los datos listos para el paso de las ofertas. */
+async function conLeadDeOfertas(
+    ctx: CtxEmbudo, d: DatosEmbudo, grupo: GrupoEmbudo | null, quiere: TipoOferta | 'oferta' | null,
+    titulos: string[] = [],
+): Promise<DatosEmbudo> {
+    const tieneDatos = !!(d.nombre || Object.keys(d.respuestas ?? {}).length);
+    const leadId = tieneDatos
+        ? (await seguro(() => ctx.guardarLead({
+            ...leadDeDatos(d, grupo), ...(quiere ? { quiere } : {}),
+            ...(quiere === 'convocatoria' ? { convocatoria: convocatoriaDeEmbudo(d, titulos) } : {}),
+        }))) ?? d.leadId ?? null
+        : d.leadId ?? null;
+    return {
+        ...d, leadId, teamId: grupo?.teamId ?? d.teamId ?? null, grupo: grupo?.nombre ?? d.grupo ?? null,
+        profe: grupo?.profe ?? d.profe ?? null, intentos: 0, lista: undefined, desde: undefined, listaEn: undefined, recordado: null,
+    };
+}
+
+/**
+ * La fecha que eligió de las ofertas («la del sábado 5 a las 7»), como la escriba: queda
+ * en el lead (`respuestas.oferta_elegida`, quiere = tipo de la oferta), la escuela recibe
+ * el aviso y la conversación queda pendiente de ella. Una pregunta u otro tema lo
+ * contesta el bot de siempre (y el paso se recuerda); un «gracias», una vez.
+ */
+async function pasoElegirOferta(ctx: CtxEmbudo, estado: EstadoEmbudo, texto: string, boton: string | null): Promise<boolean> {
+    if (boton) return false;
+    const d = estado.datos;
+    const n = normalizar(texto);
+    if (!n || texto.includes('?') || esOtroTema(texto) || n.split(' ').length > 40) return false;
+    if (esCortesiaSimple(texto)) {
+        if (d.recordado === 'elegir_oferta') return true;
+        await ctx.enviar('¡Con gusto! 🙌 Cuando quieras, respóndeme *sí* y le paso tu inscripción a la escuela (es a todas las fechas de la convocatoria).',
+            PASO_EMBUDO.RECORDATORIO, { paso: 'elegir_oferta', datos: { ...d, recordado: 'elegir_oferta' } });
+        return true;
+    }
+    const eleccion = recortar(texto.replace(/\s+/g, ' ').trim(), 200);
+    // Con las ofertas elegidas por sus datos, lo que quiere es lo que se le mostró.
+    const mostradas = d.ofertasMostradas?.length ? d.ofertasMostradas : null;
+    const of = mostradas ? null : await ofertasDe(ctx);
+    const quiere = mostradas ? interesDeOfertas({ ofertas: mostradas }) : of?.ofertas.length ? interesDeOfertas(of) : 'oferta';
+    const datos: DatosEmbudo = { ...d, respuestas: { ...(d.respuestas ?? {}), oferta_elegida: eleccion } };
+    await seguro(() => ctx.guardarLead({
+        ...leadDeDatos(datos, grupoDeDatos(datos)), quiere,
+        ...(quiere === 'convocatoria'
+            ? { convocatoria: convocatoriaDeEmbudo(d, (mostradas ?? []).map((m) => m.titulo)) } : {}),
+    }));
+    const nombre = primerNombre(d.nombre);
+    await ctx.enviar(`¡Listo! 🙌 Le pasé a la escuela que quieres inscribir${nombre ? ` a *${nombre}*` : ''} en: «${eleccion}». `
+        + 'La escuela te confirma el cupo por aquí.', PASO_EMBUDO.INSCRIPCION_OFERTA, null, undefined, undefined,
+    { pendiente_escuela: `inscripción: ${eleccion}`.slice(0, 300) });
+    await seguro(() => ctx.avisarEscuela('inscripcion_oferta', [
+        d.nombre ? `Interesado: ${d.nombre}${d.anio ? ` (${d.anio})` : ''}.` : '',
+        `Quiere inscribirse (${quiere}): «${eleccion}».`,
+        mostradas ? `Le ofrecí: ${unirConY(mostradas.map((m) => `«${m.titulo}»`))}.` : '',
+        d.sedeTitulo ? `Sede: ${sinEmojis(d.sedeTitulo)}.` : '',
+    ].filter(Boolean).join(' ')));
+    return true;
+}
+
 async function ofrecerFranjas(
     ctx: CtxEmbudo, d: DatosEmbudo, encabezado: string,
     o: { intentos?: number; soloDias?: number[] } = {},
 ): Promise<boolean> {
+    // Sin clase de prueba hoy no hay horarios que mostrar (más horarios, cambio, cupo lleno…): las ofertas.
+    const sinClase = await sinClaseHoy(ctx);
+    if (sinClase) return ofrecerSinClaseDePrueba(ctx, d, grupoDeDatos(d), sinClase);
     if (!d.teamId) return aPersona(ctx, d, 'sin_grupo', 'Sin grupo asignado.');
     const clase = await claseDe(ctx);
     const abiertas = franjasOfrecibles((await seguro(() => ctx.franjas(d.teamId!))) ?? [], {
@@ -1348,9 +1711,18 @@ function datosDeLead(l: LeadDelContacto): DatosEmbudo {
 // ── Cupo: agendar o separar ─────────────────────────────────────────────────
 
 async function tomar(ctx: CtxEmbudo, d: DatosEmbudo, slotId: string): Promise<boolean> {
+    // Un horario de una lista vieja un día sin clase de prueba: no se toma el cupo.
+    const sinClase = await sinClaseHoy(ctx);
+    if (sinClase) return ofrecerSinClaseDePrueba(ctx, d, grupoDeDatos(d), sinClase);
     if (!d.leadId) return aPersona(ctx, d, 'error', 'Sin registro para tomar el cupo.');
     // La franja se lee ANTES de tomar el cupo: si era el último, después ya no sale en la lista.
     const franja = ((await seguro(() => ctx.franjas(d.teamId ?? ''))) ?? []).find((f) => f.id === slotId) ?? null;
+    // Una franja de un día bloqueado (o que ya no se ofrece con la escuela en bloqueo) no se agenda.
+    const of = await ofertasDe(ctx);
+    if (of && ((franja && !claseDePruebaPermitidaEn(of, franja.fecha))
+        || (!franja && of.bloqueos.some((b) => b.tipo === 'clase_prueba')))) {
+        return ofrecerFranjas(ctx, { ...d, desde: 0 }, 'Ese horario ya no está disponible 😕 Elige otro:');
+    }
     const r = await seguro(() => ctx.tomarCupo(d.leadId!, slotId, { pagada: d.pagada === true }));
     const estado = r?.estado ?? 'error';
     if (estado === 'lleno' || estado === 'cerrada') {
@@ -1606,6 +1978,14 @@ export function textoDeMatricula(t: Pick<TextosClase, 'nombre'>, nombre: string 
         `la escuela te confirma el grupo y te escribe por aquí para ${para} 🙌`;
 }
 
+/** La matrícula un día sin clase de prueba: la escuela le escribe con los pasos. Pura. */
+export function textoDeMatriculaSinClase(nombre: string | null | undefined, genero: 'f' | 'm' | null | undefined): string {
+    const quien = primerNombre(nombre);
+    const para = genero === 'f' ? 'matricularla' : genero === 'm' ? 'matricularlo' : 'hacer la matrícula';
+    return `Le pasé a la escuela que quieres ${para}${quien && genero == null ? ` de ${quien}` : ''}: ` +
+        'te escriben por aquí con los pasos 🙌';
+}
+
 /** Cómo va la clase, para el aviso. */
 function estadoDeLaClase(paso: PasoEmbudo, d: DatosEmbudo): string {
     if (paso === 'esperando_pago' || (paso === 'consentimiento' && d.siguiente === 'pago')) return 'cupo separado, falta el pago';
@@ -1646,9 +2026,15 @@ async function responderMatricula(ctx: CtxEmbudo, aj: AjustesWhatsAppEscuela, es
         if (lead?.nombre) d = { ...d, nombre: lead.nombre, leadId: d.leadId ?? lead.leadId };
     }
     const { t } = await textos(ctx);
-    const respuesta = textoDeMatricula(t, d.nombre ?? d.respuestas?.nombre, d.genero ?? generoDelVerbo(texto));
+    // Sin clase de prueba hoy, «la matrícula se hace después de la clase de prueba» prometía una clase que no hay.
+    const sinClase = await sinClaseHoy(ctx);
+    const genero = d.genero ?? generoDelVerbo(texto);
+    const respuesta = sinClase
+        ? textoDeMatriculaSinClase(d.nombre ?? d.respuestas?.nombre, genero)
+        : textoDeMatricula(t, d.nombre ?? d.respuestas?.nombre, genero);
     if (!d.matriculaAvisada) await seguro(() => ctx.avisarEscuela('pide_matricula', detalleDeMatricula(paso, d, texto)));
     const datos: DatosEmbudo = { ...d, matriculaAvisada: true };
+    if (sinClase && paso === 'elegir_franja') return ofrecerSinClaseDePrueba(ctx, datos, grupoDeDatos(datos), sinClase, { encabezado: respuesta });
     if (paso === 'consentimiento') {
         await ctx.enviar(`${respuesta}\n\n${PREGUNTA_CONSENTIMIENTO}`, PASO_EMBUDO.MATRICULA,
             { paso, datos }, BOTONES_CONSENTIMIENTO, EN_TEXTO_CONSENTIMIENTO);
@@ -1810,10 +2196,12 @@ export function cupoSimulado(
  */
 export function depsEmbudoDeSupabase(schoolId: string, contactWaId: string): Pick<CtxEmbudo,
     'ajustes' | 'clase' | 'sedes' | 'franjas' | 'tomarCupo' | 'soltarCupo' | 'cuentasDePago'
-    | 'confirmarAgenda' | 'marcarLead' | 'leadDelContacto' | 'leerEstado' | 'lugarDeLaClase'> {
+    | 'confirmarAgenda' | 'marcarLead' | 'leadDelContacto' | 'leerEstado' | 'lugarDeLaClase' | 'ofertas'> {
     return {
         ajustes: async () => (await import('./whatsapp-ajustes-escuela.service')).ajustesWhatsAppDeEscuela(schoolId),
         clase: async () => (await import('./whatsapp-ajustes-escuela.service')).ajustesClasePrueba(schoolId),
+        // Qué se puede ofrecer hoy (caché de 60 s; falla cerrado para la clase de prueba).
+        ofertas: () => estadoDeOfertas(schoolId),
         sedes: async (ids) => {
             if (!ids.length) return [];
             const { data } = await supabase.from('school_branches').select('id, name, address').eq('school_id', schoolId).in('id', ids);
@@ -1860,9 +2248,16 @@ export function depsEmbudoDeSupabase(schoolId: string, contactWaId: string): Pic
  * Franjas abiertas con cupo de un equipo, desde hoy, sin las sesiones que el
  * profe canceló o movió en «Mi semana» (team_schedule_exceptions; sin la tabla,
  * todas). Nunca lanza.
+ *
+ * Clase de prueba por fecha (bot-ofertas, 2026-11-25): si hoy no se ofrece
+ * (apagada, bloqueada o sin poder leer), ninguna; y nunca una franja de un día
+ * bloqueado (el 5-dic no sale aunque hoy sea 28-nov). `ofertas`: el estado ya
+ * leído; sin él se lee (caché de 60 s).
  */
-export async function franjasDeEquipo(schoolId: string, teamId: string): Promise<FranjaEmbudo[]> {
+export async function franjasDeEquipo(schoolId: string, teamId: string, ofertas?: EstadoOfertas | null): Promise<FranjaEmbudo[]> {
     try {
+        const of = ofertas !== undefined ? ofertas : await estadoDeOfertas(schoolId);
+        if (of && !of.claseDePrueba.disponible) return [];
         const hoy = ahoraBogota(new Date()).fecha;
         const { data, error } = await supabase.from('school_trial_slots')
             .select('id, team_id, slot_date, start_time, end_time, location, max_capacity, reserved_count')
@@ -1886,7 +2281,7 @@ export async function franjasDeEquipo(schoolId: string, teamId: string): Promise
             id: r.id, fecha: String(r.slot_date).slice(0, 10), horaInicio: String(r.start_time).slice(0, 5),
             horaFin: r.end_time ? String(r.end_time).slice(0, 5) : null, lugar: r.location ?? null,
             cupos: Number(r.max_capacity) - Number(r.reserved_count ?? 0),
-        }));
+        })).filter((f) => !of || claseDePruebaPermitidaEn(of, f.fecha));
     } catch {
         return [];
     }

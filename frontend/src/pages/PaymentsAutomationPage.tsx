@@ -1,26 +1,27 @@
 import { destinoDelComprobante } from '@/lib/destinoComprobante';
 import { normalizeText } from '@/lib/normalizeText';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { BranchChip } from '@/components/common/BranchChip';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { SaldosAFavorTab } from '@/components/payment/SaldosAFavorTab';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Separator } from '@/components/ui/separator';
 import { NumberStepper } from '@/components/ui/number-stepper';
-import { CheckCircle2, Clock, CreditCard, TrendingUp, Download, Eye, EyeOff, Loader2, XCircle, Save, Bell, DollarSign, Shield, AlertTriangle, Trophy, Zap, Banknote, UserPlus } from 'lucide-react';
+import { CheckCircle2, Clock, CreditCard, TrendingUp, Download, Eye, EyeOff, Loader2, XCircle, Save, Bell, DollarSign, Shield, AlertTriangle, Trophy, Zap, Banknote, UserPlus, ArrowRightLeft, Paperclip } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { formatCurrency, maskSensitive } from '@/lib/utils';
 import { chargeLabel, isOneOffCharge } from '@/lib/payment-accounts';
-import { contarPorTipo, nombreDeQuienAsiste, textoDeTipo, tipoDeCobro } from '@/lib/tipoDeCobro';
+import { contarPorTipo, contarSedesDeConvocatoria, nombreDeQuienAsiste, nombreDesdeConceptoDeCuenta, sedeDeConvocatoria, textoDeTipo, tipoDeCobro } from '@/lib/tipoDeCobro';
 import { ExternoBadge, TipoDeCobroBadge } from '@/components/payments/TipoDeCobroBadge'; import { MontoRecibido } from '@/components/payments/MontoRecibido';
-import { FiltroTipoDeCobro, TODOS_LOS_TIPOS } from '@/components/payments/FiltroTipoDeCobro';
+import { FiltroSedeConvocatoria, FiltroTipoDeCobro, TODAS_LAS_SEDES, TODOS_LOS_TIPOS } from '@/components/payments/FiltroTipoDeCobro';
 import { normalizeReceiptUrl } from '@/lib/normalizeReceiptUrl';
 import { filtroDeSede } from '@/lib/filtroDeSede';
 import { useToast } from '@/hooks/use-toast';
@@ -40,8 +41,11 @@ import { todayColombia, formatDayCO, daysDiffFromToday } from '@/lib/dateUtils';
 import { SportMapsPaySettings } from '@/components/settings/SportMapsPaySettings';
 import { PaymentProvidersAdmin } from '@/components/admin/PaymentProvidersAdmin';
 import { CobrosYPagosModal } from '@/components/payment/CobrosYPagosModal';
+import { PorClasificarCard } from '@/components/payment/PorClasificarCard';
+import { ServiciosResumen } from '@/components/payment/ServiciosResumen';
 import { claveAtleta, juntarPorAtleta, marcarGrupos, ordenarPagosRecibidos } from '@/lib/pagosRecibidosOrden';
 import { ClasesDePruebaDialog } from '@/components/payment/ClasesDePruebaDialog';
+import { ClasePruebaFechaChip } from '@/components/payment/ClasePruebaFechaChip';
 import { OperacionesTab } from '@/components/payment/OperacionesTab';
 import { isCobrosYPagosEnabled } from '@/lib/cobrosYPagosFlag';
 import { canManageCharges, canReadChargeBatches, isMensualidad } from '@/lib/cobrosYPagos';
@@ -53,6 +57,12 @@ import { bffClient } from '@/lib/api/bffClient';
 import { GlosaConciliationDialog } from '@/components/payment/GlosaConciliationDialog';
 import { ReconciliationTab } from '@/components/payment/ReconciliationTab';
 import { CreateGlosaDialog } from '@/components/payment/CreateGlosaDialog';
+import { MoverComprobanteDialog } from '@/components/payment/MoverComprobanteDialog';
+import { CorregirMetodoPagoDialog } from '@/components/payment/CorregirMetodoPagoDialog';
+import { metodoCorregible } from '@/lib/payments/corregirMetodoPago';
+import { AdjuntarSoporteDialog } from '@/components/payment/AdjuntarSoporteDialog';
+import { elegibilidadSoporte, ofreceBotonAdjuntarSoporte } from '@/lib/payments/adjuntarSoporte';
+import { GLOSAS_HABILITADAS, mostrarInterruptorAutoGlosa } from '@/lib/feature-flags';
 import { listBySchool as listSchoolGlosas, REASON_ADMIN_LABELS, STATUS_LABELS, OPEN_GLOSA_STATUSES, type Glosa } from '@/lib/api/glosas';
 import { PaymentOriginBadge } from '@/components/payment/PaymentOriginBadge';
 import { PagoOrigenInsignia } from '@/components/payment/PagoOrigenInsignia';
@@ -449,6 +459,10 @@ interface PaymentTransaction {
   ocr_destination?: string | null;
   ocr_destination_name?: string | null;
   receipt_verdict_reasons?: unknown[] | null;
+  /** Quién selló la lectura; solo 'server_verified' entra a «Aprobar todos los verdes». */
+  receipt_image_sha256_source?: string | null;
+  /** 'cliente' = monto elegido por el navegador (D8): fuera del lote. */
+  amount_source?: string | null;
   reconciliation_status?: string | null;
   /** Cuándo entró el comprobante (receipt_submitted_at; si falta, receipt_verdict_at). */
   submitted_at?: string | null;
@@ -589,8 +603,18 @@ export default function PaymentsAutomationPage() {
   // acá a abrir el mes — sin esto, quien llega desde ese link caía siempre en
   // "Cobros" y el botón de abrir mes, que vive en "Config", quedaba invisible.
   const [searchParams, setSearchParams] = useSearchParams();
-  const PAYMENTS_TABS = ['recurrent', 'teams', 'glosas', 'conciliacion', 'history', 'cierre', 'debito', 'config', 'operaciones'] as const;
+  const PAYMENTS_TABS = ['recurrent', 'clasificar', 'servicios', 'teams', 'glosas', 'conciliacion', 'saldos', 'history', 'cierre', 'debito', 'config', 'operaciones'] as const;
   const tabParam = searchParams.get('tab');
+  // Cuántos comprobantes esperan en «Por clasificar»: se lee aparte para que la pestaña muestre el número sin abrirla.
+  const [porClasificarN, setPorClasificarN] = useState(0);
+  const contarPorClasificar = useCallback(async () => {
+    if (!schoolId) return;
+    try {
+      const r = await bffClient.get<{ filas?: unknown[] }>(`/api/v1/whatsapp/${schoolId}/por-clasificar`);
+      setPorClasificarN(r.filas?.length ?? 0);
+    } catch { setPorClasificarN(0); } // sin permiso o sin migración: la pestaña queda sin número
+  }, [schoolId]);
+  useEffect(() => { void contarPorClasificar(); }, [contarPorClasificar]);
   const activeTab = (PAYMENTS_TABS as readonly string[]).includes(tabParam || '') ? tabParam! : 'recurrent';
   // Se incrementa al conectar/quitar una pasarela: remonta SportMaps Pay para
   // que su gate vuelva a preguntar si ya hay cuenta de recaudo.
@@ -627,6 +651,11 @@ export default function PaymentsAutomationPage() {
   const [glosas, setGlosas] = useState<Glosa[]>([]);
   const [conciliatingGlosa, setConciliatingGlosa] = useState<Glosa | null>(null);
   const [creatingGlosaPayment, setCreatingGlosaPayment] = useState<PaymentTransaction | null>(null);
+  // «Este comprobante es de otro cobro» desde la cola Por aprobar (glosas apagadas: GLOSAS_HABILITADAS).
+  const [movingPayment, setMovingPayment] = useState<PaymentTransaction | null>(null);
+  const [corrigiendoMetodo, setCorrigiendoMetodo] = useState<PaymentTransaction | null>(null);
+  // «Adjuntar soporte»: pago ya pagado por transferencia que quedó con «N/A» en Soporte.
+  const [adjuntandoSoporte, setAdjuntandoSoporte] = useState<PaymentTransaction | null>(null);
   const [billing, setBilling] = useState<BillingSettings | null>(null);
   // ¿Este ambiente ya tiene la columna payment_accounts? Se resuelve al cargar.
   const accountsColumnReady = useRef(false);
@@ -647,6 +676,8 @@ export default function PaymentsAutomationPage() {
   // Tipo de cobro (mensualidad, inscripción, torneo…). Sin esto todo salía
   // mezclado y la escuela no podía revisar solo lo que entró por torneos.
   const [historyCategoryFilter, setHistoryCategoryFilter] = useState<string>(TODOS_LOS_TIPOS);
+  // (2026-12-01) Sede de la convocatoria (solo con el tipo «Convocatorias»): Sede Suba, Sede Norte, Mayores.
+  const [historyConvSede, setHistoryConvSede] = useState<string>(TODAS_LAS_SEDES);
   // Rango por fecha del pago. Arranca en el último año para no cambiar de golpe
   // lo que la escuela ya veía al entrar; los atajos de abajo lo acotan a un día.
   const [historyFrom, setHistoryFrom] = useState(() => addDaysToDay(todayColombia(), -HISTORY_DEFAULT_RANGE_DAYS));
@@ -670,6 +701,7 @@ export default function PaymentsAutomationPage() {
   // Tipo de cobro en la cola (Mensualidad, Clínica, Torneo…). Solo filtra lo
   // que se VE: «Aprobar todos los verdes» sigue trabajando sobre toda la cola.
   const [pendingTipoFilter, setPendingTipoFilter] = useState<string>(TODOS_LOS_TIPOS);
+  const [pendingConvSede, setPendingConvSede] = useState<string>(TODAS_LAS_SEDES);
 
   // Estados para Cash Payments
   const [showCashModal, setShowCashModal] = useState(false);
@@ -681,7 +713,10 @@ export default function PaymentsAutomationPage() {
   const [activeTeams, setActiveTeams] = useState<{ id: string; name: string }[]>([]);
 
   // Reset de la paginación del historial cuando cambian los filtros
-  useEffect(() => { setHistoryPage(1); }, [historySearch, historyStatusFilter, historyTeamFilter, historyCategoryFilter, historyFrom, historyTo]);
+  useEffect(() => { setHistoryPage(1); }, [historySearch, historyStatusFilter, historyTeamFilter, historyCategoryFilter, historyConvSede, historyFrom, historyTo]);
+  // La sede de la convocatoria solo tiene sentido con ese tipo elegido: al cambiar de tipo se suelta.
+  useEffect(() => { if (historyCategoryFilter !== 'convocatoria') setHistoryConvSede(TODAS_LAS_SEDES); }, [historyCategoryFilter]);
+  useEffect(() => { if (pendingTipoFilter !== 'convocatoria') setPendingConvSede(TODAS_LAS_SEDES); }, [pendingTipoFilter]);
   useEffect(() => { setSubsPage(1); }, [subsSearch, subsTeamFilter, subsSort, activeBranchId]);
 
   useEffect(() => {
@@ -890,7 +925,7 @@ export default function PaymentsAutomationPage() {
           provider_transaction_id, qr_id, reference,
           ocr_amount, ocr_currency, ocr_date, ocr_bank, ocr_reference, ocr_provider,
           receipt_verdict, ocr_destination, ocr_destination_name, receipt_verdict_reasons, reconciliation_status,
-          receipt_verdict_at,
+          receipt_verdict_at, receipt_image_sha256_source, amount_source,
           requires_review, last_failure_at, last_failure_reason,
           parent:profiles!payments_parent_id_fkey(full_name, email),
           user:profiles!payments_user_id_fkey(full_name, email),
@@ -1054,6 +1089,9 @@ export default function PaymentsAutomationPage() {
         ocr_destination: p.ocr_destination ?? null,
         ocr_destination_name: p.ocr_destination_name ?? null,
         receipt_verdict_reasons: p.receipt_verdict_reasons ?? null,
+        // Regla del lote (Paso 4): greenExclusion solo deja entrar verdes sellados por el servidor y sin monto del navegador.
+        receipt_image_sha256_source: p.receipt_image_sha256_source ?? null,
+        amount_source: p.amount_source ?? null,
         reconciliation_status: p.reconciliation_status ?? null,
         submitted_at: submittedAt.get(p.id) ?? p.receipt_verdict_at ?? null,
         requires_review: p.requires_review ?? null,
@@ -1071,7 +1109,9 @@ export default function PaymentsAutomationPage() {
           settledPeriods.has(`${p.child_id}|${p.period_year}|${p.period_month}`),
         // Nombre del atleta (ver `asiste` arriba). La tabla del prospecto no se
         // lee desde el navegador: para él, el nombre sale del concepto.
-        athlete_name: asiste.nombre,
+        // Adulto con cuenta propia y perfil sin nombre: respaldo por el concepto (no sale «Sin nombre»).
+        athlete_name: asiste.nombre
+          || (p.user_id && !p.child_id && !p.unregistered_athlete_id ? nombreDesdeConceptoDeCuenta(p.concept, p.team?.name) : null),
         asiste_externo: asiste.externo,
         signup_lead_id: p.signup_lead_id ?? null,
         // Padre/responsable solo si es diferente al atleta (menores)
@@ -1357,6 +1397,38 @@ export default function PaymentsAutomationPage() {
     const total = group.reduce((s, o) => s + remainingOf(o), 0);
     return `Cubre ${group.length} cobros: ${joinSpanish(orderReceiptGroup(group).map(o => (o as any).period_label || o.concept))} · ${formatCurrency(total)}`;
   };
+  // «Corregir método de pago»: solo la administración, y solo en pagos pagados en
+  // efectivo/transferencia. La base valida el resto (factura, caja, mes cerrado).
+  const botonCorregirMetodo = (payment: PaymentTransaction, compact = false) =>
+    canManageCharges(currentUserRole) && metodoCorregible(payment) ? (
+      <Button
+        variant="ghost"
+        size="sm"
+        className={compact ? 'h-7 text-slate-600 hover:bg-slate-50 shrink-0' : 'h-8 text-slate-600 hover:bg-slate-50'}
+        onClick={() => setCorrigiendoMetodo(payment)}
+        title="Corregir método de pago (efectivo / transferencia)"
+        data-testid="corregir-metodo-btn"
+      >
+        <ArrowRightLeft className="h-3.5 w-3.5 mr-1" /> Corregir método
+      </Button>
+    ) : null;
+
+  // «Adjuntar soporte»: solo la administración, solo en pagos pagados SIN soporte por transferencia.
+  // En efectivo no se ofrece (primero «Corregir método»). La base valida el resto.
+  const botonAdjuntarSoporte = (payment: PaymentTransaction, compact = false) =>
+    ofreceBotonAdjuntarSoporte(currentUserRole, payment) ? (
+      <Button
+        variant="ghost"
+        size="sm"
+        className={compact ? 'h-7 text-blue-700 hover:bg-blue-50 shrink-0' : 'h-8 text-blue-700 hover:bg-blue-50'}
+        onClick={() => setAdjuntandoSoporte(payment)}
+        title="Adjuntar el soporte de la transferencia a este pago"
+        data-testid="adjuntar-soporte-btn"
+      >
+        <Paperclip className="h-3.5 w-3.5 mr-1" /> Adjuntar soporte
+      </Button>
+    ) : null;
+
   const handleShowProof = async (payment: PaymentTransaction) => {
     if (!payment.receipt_url) return;
     if (payment.receipt_url.startsWith('http')) {
@@ -1393,6 +1465,12 @@ export default function PaymentsAutomationPage() {
    */
   const reportedDate = (p: PaymentTransaction) =>
     p.payment_date ? formatBusinessDate(p.payment_date) : formatDate(p.created_at);
+
+  // En «Cobros por Aprobar» la fecha es la de cuando LLEGÓ el comprobante, no la de cuando
+  // se creó el cobro: un torneo creado el 26-nov y pagado hoy se leía como «26 de nov» y la
+  // lista parecía desordenada. Sin fecha de llegada (cobros viejos) cae a la de siempre.
+  const arrivalDate = (p: PaymentTransaction) =>
+    p.submitted_at ? formatDate(p.submitted_at) : reportedDate(p);
 
   // "Validación de Cobros" muestra SOLO transferencias manuales que requieren
   // que la escuela apruebe/rechace el comprobante. Los pagos de MercadoPago
@@ -1446,10 +1524,12 @@ export default function PaymentsAutomationPage() {
   // Conteo por tipo con la búsqueda aplicada y ANTES de filtrar por tipo, para
   // que elegir «Clínica» no esconda cuántas mensualidades quedan.
   const pendingTipoCounts = contarPorTipo(pendingSearched);
+  const pendingConvSedes = contarSedesDeConvocatoria(pendingSearched);
   const pendingPayments = keepReceiptGroupsTogether(sortReviewQueue(
     pendingTipoFilter === TODOS_LOS_TIPOS
       ? pendingSearched
-      : pendingSearched.filter(p => tipoDeCobro(p).clave === pendingTipoFilter),
+      : pendingSearched.filter(p => tipoDeCobro(p).clave === pendingTipoFilter
+        && (pendingConvSede === TODAS_LAS_SEDES || sedeDeConvocatoria(p) === pendingConvSede)),
   ));
   // «Aprobar todos los verdes» trabaja sobre TODA la cola, no sobre la búsqueda.
   const greenSelection = bulkGreenSelection(rawPendingPayments);
@@ -1508,9 +1588,11 @@ export default function PaymentsAutomationPage() {
   // Por tipo de cobro (lib/tipoDeCobro): separa la clínica de la clase extra y
   // la clase de prueba de la mensualidad, que con la categoría sola no se veía.
   const historyCategoryCounts = contarPorTipo(historyInRange);
+  const historyConvSedes = contarSedesDeConvocatoria(historyInRange);
 
   const historyBase = historyInRange.filter(p => {
     if (historyCategoryFilter !== TODOS_LOS_TIPOS && tipoDeCobro(p).clave !== historyCategoryFilter) return false;
+    if (historyConvSede !== TODAS_LAS_SEDES && sedeDeConvocatoria(p) !== historyConvSede) return false;
     const searchMatch = coincideBusqueda(p, historySearch);
     const teamMatch = historyTeamFilter === 'all' || p.team?.name === historyTeamFilter || p.team_id === historyTeamFilter;
     return searchMatch && teamMatch;
@@ -1753,9 +1835,16 @@ export default function PaymentsAutomationPage() {
         <div className="overflow-x-auto pb-1">
           <TabsList className="w-max min-w-full sm:w-auto">
             <TabsTrigger value="recurrent" className="text-xs sm:text-sm">Cobros</TabsTrigger>
+            {/* Comprobantes que llegaron por WhatsApp y el asistente no supo a qué cobro van: pestaña propia (antes eran una tarjeta arriba de «Cobros por Aprobar»). */}
+            <TabsTrigger value="clasificar" className="text-xs sm:text-sm" data-testid="tab-por-clasificar">
+              Por clasificar{porClasificarN > 0 ? ` (${porClasificarN})` : ''}
+            </TabsTrigger>
+            {/* Qué se vende (convocatorias, clínicas, torneos) y quién se inscribió, con el estado de su pago. */}
+            <TabsTrigger value="servicios" className="text-xs sm:text-sm" data-testid="tab-servicios">Servicios</TabsTrigger>
             <TabsTrigger value="teams" className="text-xs sm:text-sm">Equipos y Planes</TabsTrigger>
             <TabsTrigger value="glosas" className="text-xs sm:text-sm">Glosas</TabsTrigger>
             <TabsTrigger value="conciliacion" className="text-xs sm:text-sm">Conciliación</TabsTrigger>
+            <TabsTrigger value="saldos" className="text-xs sm:text-sm">Saldos a favor</TabsTrigger>
             {/* Antes decía «Historial» — chocaba con DOS pestañas de Finanzas:
                 "Historial de pagos" (grilla por atleta mes a mes) y la suya
                 propia "Transacciones" (TransactionsCard, más liviana). Esta es
@@ -1769,8 +1858,29 @@ export default function PaymentsAutomationPage() {
           </TabsList>
         </div>
 
+        {/* ── Tab: Por clasificar (comprobantes de WhatsApp sin cobro) ──── */}
+        <TabsContent value="clasificar">
+          {schoolId && <PorClasificarCard schoolId={schoolId} enPestana onCambio={() => { fetchPayments(); void contarPorClasificar(); }} />}
+        </TabsContent>
+
+        {/* ── Tab: Servicios (convocatorias, clínicas…) ──────────────────── */}
+        <TabsContent value="servicios">
+          {schoolId && <ServiciosResumen schoolId={schoolId} onVerPorClasificar={() => setSearchParams(prev => { const next = new URLSearchParams(prev); next.set('tab', 'clasificar'); return next; }, { replace: true })} />}
+        </TabsContent>
+
         {/* ── Tab: Validación de cobros ────────────────────────────────── */}
         <TabsContent value="recurrent">
+          {porClasificarN > 0 && (
+            <button
+              type="button"
+              onClick={() => setSearchParams(prev => { const next = new URLSearchParams(prev); next.set('tab', 'clasificar'); return next; }, { replace: true })}
+              className="mb-4 flex w-full items-center justify-between gap-2 rounded-lg border border-orange-300 bg-orange-50/40 px-4 py-3 text-left text-sm hover:bg-orange-50"
+              data-testid="aviso-por-clasificar"
+            >
+              <span><b>{porClasificarN}</b> {porClasificarN === 1 ? 'comprobante llegó' : 'comprobantes llegaron'} por WhatsApp y el asistente no supo a qué cobro van.</span>
+              <span className="shrink-0 font-medium text-orange-700">Ir a «Por clasificar» →</span>
+            </button>
+          )}
           <Card className="border-amber-200 bg-amber-50/10">
             <CardHeader className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
               <div>
@@ -1810,6 +1920,9 @@ export default function PaymentsAutomationPage() {
                   onChange={setPendingTipoFilter}
                 />
               )}
+              {!loading && pendingTipoFilter === 'convocatoria' && (
+                <FiltroSedeConvocatoria className="mx-4 mb-3 sm:mx-0" sedes={pendingConvSedes} valor={pendingConvSede} onChange={setPendingConvSede} />
+              )}
               {loading ? (
                 <div className="flex justify-center py-8"><Loader2 className="animate-spin h-8 w-8 text-muted-foreground" /></div>
               ) : pendingPayments.length === 0 ? (
@@ -1838,7 +1951,7 @@ export default function PaymentsAutomationPage() {
                           </div>
                           <div className="text-right shrink-0">
                             <p className="font-bold text-primary text-sm">{formatCurrency(payment.amount)}</p>
-                            <p className="text-xs text-muted-foreground whitespace-nowrap">{reportedDate(payment)}</p>
+                            <p className="text-xs text-muted-foreground whitespace-nowrap">{arrivalDate(payment)}</p>
                           </div>
                         </div>
                         <div className="flex flex-wrap items-start gap-1">
@@ -1894,10 +2007,17 @@ export default function PaymentsAutomationPage() {
                             <XCircle className="h-3.5 w-3.5 mr-1" />
                             Rechazar
                           </Button>
-                          <Button size="sm" variant="outline" className="h-9 w-full text-orange-600 border-orange-200 hover:bg-orange-50" onClick={() => setCreatingGlosaPayment(payment)}>
-                            <AlertTriangle className="h-3.5 w-3.5 mr-1" />
-                            Glosar
-                          </Button>
+                          {GLOSAS_HABILITADAS ? (
+                            <Button size="sm" variant="outline" className="h-9 w-full text-orange-600 border-orange-200 hover:bg-orange-50" onClick={() => setCreatingGlosaPayment(payment)}>
+                              <AlertTriangle className="h-3.5 w-3.5 mr-1" />
+                              Glosar
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="outline" className="h-9 w-full text-blue-700 border-blue-200 hover:bg-blue-50" disabled={!payment.receipt_url} onClick={() => setMovingPayment(payment)}>
+                              <ArrowRightLeft className="h-3.5 w-3.5 mr-1" />
+                              Otro cobro
+                            </Button>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -1922,7 +2042,7 @@ export default function PaymentsAutomationPage() {
                           <TableRow key={payment.id}>
                             <TableCell className="font-mono text-xs align-top">
                               <div className="flex flex-col gap-1 items-start">
-                                <span>{reportedDate(payment)}</span>
+                                <span>{arrivalDate(payment)}</span>
                                 {renderWaitingChip(payment)}
                               </div>
                             </TableCell>
@@ -2010,9 +2130,15 @@ export default function PaymentsAutomationPage() {
                                 <Button size="sm" variant="outline" className="text-red-600 border-red-200 hover:bg-red-50" disabled={!(payment.status === 'awaiting_approval' || ((payment.status === 'pending' || payment.status === 'overdue') && !!payment.receipt_url))} onClick={() => setRejectingPayment(payment)}>
                                   <XCircle className="h-3 w-3 mr-1" /> Rechazar
                                 </Button>
-                                <Button size="sm" variant="outline" className="text-orange-600 border-orange-200 hover:bg-orange-50" onClick={() => setCreatingGlosaPayment(payment)}>
-                                  <AlertTriangle className="h-3 w-3 mr-1" /> Glosar
-                                </Button>
+                                {GLOSAS_HABILITADAS ? (
+                                  <Button size="sm" variant="outline" className="text-orange-600 border-orange-200 hover:bg-orange-50" onClick={() => setCreatingGlosaPayment(payment)}>
+                                    <AlertTriangle className="h-3 w-3 mr-1" /> Glosar
+                                  </Button>
+                                ) : (
+                                  <Button size="sm" variant="outline" className="text-blue-700 border-blue-200 hover:bg-blue-50" disabled={!payment.receipt_url} onClick={() => setMovingPayment(payment)} title="Este comprobante es de otro cobro">
+                                    <ArrowRightLeft className="h-3 w-3 mr-1" /> Otro cobro
+                                  </Button>
+                                )}
                               </div>
                             </TableCell>
                           </TableRow>
@@ -2294,7 +2420,9 @@ export default function PaymentsAutomationPage() {
 
               {glosas.length === 0 ? (
                 <div className="py-10 text-center text-sm text-muted-foreground">
-                  No hay aclaraciones. Abre una desde un comprobante con el botón "Glosar".
+                  {GLOSAS_HABILITADAS
+                    ? 'No hay aclaraciones. Abre una desde un comprobante con el botón "Glosar".'
+                    : 'No hay aclaraciones abiertas. Las glosas nuevas están apagadas: si un comprobante es de otro cobro, usa «Otro cobro» en Por aprobar.'}
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -2343,6 +2471,10 @@ export default function PaymentsAutomationPage() {
           )}
         </TabsContent>
 
+        <TabsContent value="saldos">
+          {schoolId ? <SaldosAFavorTab schoolId={schoolId} /> : null}
+        </TabsContent>
+
         {/* ── Tab: Pagos recibidos ─────────────────────────────────────── */}
         <TabsContent value="history">
           <Card>
@@ -2379,8 +2511,13 @@ export default function PaymentsAutomationPage() {
                       aria-label="Pagos desde"
                       title="Desde — fecha en que entró el pago"
                       value={historyFrom}
-                      max={historyTo || todayColombia()}
-                      onChange={(e) => setHistoryFrom(e.target.value)}
+                      onChange={(e) => {
+                        // Sin tope en «Desde»: un pago con vencimiento/fecha de 2027 tiene que poder buscarse.
+                        // Si «Desde» pasa a «Hasta», «Hasta» lo acompaña (no deja el rango vacío).
+                        const v = e.target.value;
+                        setHistoryFrom(v);
+                        if (v && historyTo && v > historyTo) setHistoryTo(v);
+                      }}
                       className="h-9 w-full sm:w-36"
                     />
                     <span className="text-xs text-muted-foreground shrink-0">a</span>
@@ -2427,6 +2564,9 @@ export default function PaymentsAutomationPage() {
                   valor={historyCategoryFilter}
                   onChange={setHistoryCategoryFilter}
                 />
+                {historyCategoryFilter === 'convocatoria' && (
+                  <FiltroSedeConvocatoria sedes={historyConvSedes} valor={historyConvSede} onChange={setHistoryConvSede} />
+                )}
               </div>
             </CardHeader>
             <CardContent className="p-0 sm:p-6">
@@ -2484,6 +2624,7 @@ export default function PaymentsAutomationPage() {
                           )}
                           <div className="flex gap-1 flex-wrap items-start mt-0.5">
                             <TipoDeCobroBadge payment={payment} className="max-w-full" />
+                            {payment.payment_category === 'clase_prueba' && canManageCharges(currentUserRole) && <ClasePruebaFechaChip paymentId={payment.id} schoolId={schoolId} />}
                             {payment.team?.name && (
                               <Badge variant="outline" className={`${CHIP_QUE_SE_COBRA} bg-red-50 text-red-700 border-red-200`}>
                                 <Trophy className="h-2.5 w-2.5 mr-1 shrink-0" /> {payment.team.name}
@@ -2534,6 +2675,8 @@ export default function PaymentsAutomationPage() {
                             <Eye className="h-3.5 w-3.5 mr-1" /> Ver
                           </Button>
                         )}
+                        {botonAdjuntarSoporte(payment, true)}
+                        {botonCorregirMetodo(payment, true)}
                       </div>
                     </div>
                   );
@@ -2589,6 +2732,7 @@ export default function PaymentsAutomationPage() {
                             <div className="font-medium text-blue-600 mb-1">{payment.concept}</div>
                             <div className="flex flex-col gap-1">
                               <TipoDeCobroBadge payment={payment} />
+                              {payment.payment_category === 'clase_prueba' && canManageCharges(currentUserRole) && <ClasePruebaFechaChip paymentId={payment.id} schoolId={schoolId} />}
                               {payment.team?.name && (
                                 <Badge variant="outline" className="text-[10px] bg-red-50 text-red-700 border-red-200 w-fit">
                                   <Trophy className="h-3 w-3 mr-1" /> {payment.team.name}
@@ -2636,6 +2780,8 @@ export default function PaymentsAutomationPage() {
                                 <Eye className="h-4 w-4" />
                               </Button>
                             ) : <span className="text-xs text-muted-foreground">N/A</span>}
+                            {botonAdjuntarSoporte(payment)}
+                            {botonCorregirMetodo(payment)}
                           </TableCell>
                         </TableRow>
                       );
@@ -2920,7 +3066,7 @@ export default function PaymentsAutomationPage() {
                   <div className="flex items-center justify-between">
                     <div>
                       <Label className="font-medium">Habilitar mora</Label>
-                      <p className="text-xs text-muted-foreground">Recargo después del período de gracia</p>
+                      <p className="text-xs text-muted-foreground">Recargo por pago tardío (no es el recargo por pagar en línea)</p>
                     </div>
                     <Switch checked={billing.late_fee_enabled} onCheckedChange={v => updateBilling('late_fee_enabled', v)} />
                   </div>
@@ -2936,9 +3082,13 @@ export default function PaymentsAutomationPage() {
                         <span className="text-sm text-muted-foreground">% adicional</span>
                       </div>
                       <p className="text-[11px] text-muted-foreground leading-snug">
-                        Se aplica automáticamente una sola vez sobre el saldo pendiente cuando el pago
-                        supera la fecha de vencimiento más los {billing.payment_grace_days} días de gracia.
-                        El recargo se suma al monto a cobrar y el pago pasa a “Vencido”.
+                        El recargo se suma una sola vez, de madrugada, cuando pasan los días de gracia después
+                        del vencimiento (vencimiento + {billing.payment_grace_days} días de gracia). Solo en mensualidades;
+                        no en el primer cobro si está la exención. No se calcula al momento de pagar: si creas a mano
+                        un cobro que ya superó la gracia, nace con el recargo incluido.
+                      </p>
+                      <p className="text-[11px] text-muted-foreground leading-snug">
+                        Este recargo no es el «recargo por pagar en línea», que es otro valor y se configura aparte.
                       </p>
                     </div>
                   )}
@@ -3029,17 +3179,28 @@ export default function PaymentsAutomationPage() {
                       </p>
                     </div>
                   )}
-                  <Separator />
-                  <div className="flex items-center justify-between">
-                    <div className="pr-4">
-                      <Label className="font-medium">Abrir glosa automática</Label>
-                      <p className="text-xs text-muted-foreground">
-                        Si un comprobante tiene inconsistencias (monto/fecha/referencia), el sistema abre
-                        una aclaración al acudiente en vez de dejarlo en revisión manual.
-                      </p>
-                    </div>
-                    <Switch checked={billing.auto_glosa_enabled} onCheckedChange={v => updateBilling('auto_glosa_enabled', v)} />
-                  </div>
+                  {/* Glosas apagadas (2026-11-27): el interruptor existe con VITE_GLOSAS_HABILITADAS=true
+                      o, si la escuela lo tiene PRENDIDO, para poder apagarlo (si no, quedaba prendido sin salida). */}
+                  {mostrarInterruptorAutoGlosa(GLOSAS_HABILITADAS, billing.auto_glosa_enabled) && (
+                    <>
+                      <Separator />
+                      <div className="flex items-center justify-between">
+                        <div className="pr-4">
+                          <Label className="font-medium">Abrir glosa automática</Label>
+                          <p className="text-xs text-muted-foreground">
+                            Si un comprobante tiene inconsistencias (monto/fecha/referencia), el sistema abre
+                            una aclaración al acudiente en vez de dejarlo en revisión manual.
+                          </p>
+                          {!GLOSAS_HABILITADAS && (
+                            <p className="text-xs text-amber-700 mt-1" data-testid="auto-glosa-apagar">
+                              Las aclaraciones ya no se usan: apágalo. Para un comprobante de otro cobro usa «Otro cobro».
+                            </p>
+                          )}
+                        </div>
+                        <Switch checked={billing.auto_glosa_enabled} onCheckedChange={v => updateBilling('auto_glosa_enabled', v)} />
+                      </div>
+                    </>
+                  )}
                 </CardContent>
               </Card>
               <Card>
@@ -3405,11 +3566,48 @@ export default function PaymentsAutomationPage() {
         schoolId={schoolId}
         schoolName={schoolName}
       />
-      <CreateGlosaDialog
-        payment={creatingGlosaPayment}
-        open={!!creatingGlosaPayment}
-        onOpenChange={(o) => { if (!o) setCreatingGlosaPayment(null); }}
-        onSuccess={() => { fetchPayments(); fetchGlosas(); }}
+      {GLOSAS_HABILITADAS && (
+        <CreateGlosaDialog
+          payment={creatingGlosaPayment}
+          open={!!creatingGlosaPayment}
+          onOpenChange={(o) => { if (!o) setCreatingGlosaPayment(null); }}
+          onSuccess={() => { fetchPayments(); fetchGlosas(); }}
+        />
+      )}
+      <MoverComprobanteDialog
+        origen={movingPayment ? {
+          id: movingPayment.id,
+          concept: movingPayment.concept,
+          persona: movingPayment.athlete_name ?? movingPayment.child?.full_name ?? movingPayment.parent?.full_name ?? null,
+          ocr_amount: movingPayment.ocr_amount ?? null,
+        } : null}
+        open={!!movingPayment}
+        onOpenChange={(o) => { if (!o) setMovingPayment(null); }}
+        onSuccess={() => { setMovingPayment(null); fetchPayments(); fetchGlosas(); }}
+      />
+      <CorregirMetodoPagoDialog
+        pago={corrigiendoMetodo && metodoCorregible(corrigiendoMetodo) ? {
+          id: corrigiendoMetodo.id,
+          concept: corrigiendoMetodo.concept,
+          persona: corrigiendoMetodo.athlete_name ?? corrigiendoMetodo.child?.full_name ?? corrigiendoMetodo.parent?.full_name ?? null,
+          metodoActual: metodoCorregible(corrigiendoMetodo)!,
+        } : null}
+        open={!!corrigiendoMetodo}
+        onOpenChange={(o) => { if (!o) setCorrigiendoMetodo(null); }}
+        onSuccess={() => { setCorrigiendoMetodo(null); fetchPayments(); }}
+      />
+      <AdjuntarSoporteDialog
+        pago={adjuntandoSoporte ? {
+          id: adjuntandoSoporte.id,
+          concept: adjuntandoSoporte.concept,
+          persona: adjuntandoSoporte.athlete_name ?? adjuntandoSoporte.child?.full_name ?? adjuntandoSoporte.parent?.full_name ?? null,
+          pagado: adjuntandoSoporte.amount_paid ?? adjuntandoSoporte.amount ?? null,
+          elegibilidad: elegibilidadSoporte(adjuntandoSoporte),
+        } : null}
+        open={!!adjuntandoSoporte}
+        onOpenChange={(o) => { if (!o) setAdjuntandoSoporte(null); }}
+        schoolId={schoolId}
+        onSuccess={() => { setAdjuntandoSoporte(null); fetchPayments(); }}
       />
       <GlosaConciliationDialog
         glosa={conciliatingGlosa}

@@ -20,16 +20,18 @@
 import { supabase } from '../config/supabase';
 import { MOTIVO, type Motivo } from './motivos-de-cobro';
 import { esMigracionPendiente } from './ventas-servicios.service';
+import { sinServiciosSoloDeLaEscuela } from './servicio-solo-escuela';
 import { categoriaDelCobro } from './tipo-de-cobro';
 import { buildVerdictContext } from './receipt-context.service';
 import { normalizeDestination, classifyDestinationMatch } from './receipt-verdict';
-import type { PagoPendiente } from './whatsapp-receipt-matching.service';
+import { montoCubreElCobro, type PagoPendiente } from './whatsapp-receipt-matching.service';
 import type { ConceptoEsperado } from './wa-concepto-esperado.service';
 import type { OpcionGuiada } from './whatsapp-comprobante-guiado.service';
 import { esAfiliado } from './wa-afiliado.service';
 import { normalizarFrase } from './whatsapp-reglas-turno';
 import type { DatosDeRegistro } from './whatsapp-datos-de-registro';
 import { camposDeRegistro, hayRegistro, mismaPersona } from './wa-registro-de-venta.service';
+import { codigoDelLibro } from './libro-comprobantes-errores';
 
 // ─── Tipos ───────────────────────────────────────────────────────────────────
 
@@ -256,7 +258,7 @@ export function decidirConEsperado(
 ): DecisionEsperado {
     const delMotivo = pendientes.filter((p) =>
         categoriaDelCobro({ payment_category: p.categoria ?? null, concept: p.concept }) === esperado.motivo);
-    const existente = monto === null ? undefined : delMotivo.find((p) => igual(Number(p.amount), monto));
+    const existente = monto === null ? undefined : delMotivo.find((p) => montoCubreElCobro(p, monto));
     const montoOk = monto !== null && esperado.monto !== null && igual(esperado.monto, monto);
 
     if (esperado.leadId) {
@@ -267,8 +269,30 @@ export function decidirConEsperado(
         return montoOk ? { tipo: 'crear' } : { tipo: 'a_la_escuela', razon: 'monto' };
     }
     if (existente) return { tipo: 'aplicar_existente', pago: existente };
+    // (Monster 2026-11: una mensualidad de $145.000 se leyó como abono de la clínica y se creó un cobro falso;
+    // torneo + mensualidad = $250.000 creó una clínica de $250.000.) Si el monto es lo que la familia ya debe en OTRO
+    // cobro abierto (uno solo, o la suma de 2–3), no se crea nada: es de ese cobro. Sigue el camino de familia.
+    if (monto !== null && montoEsDeCobrosAbiertos(monto, pendientes.filter((p) => !delMotivo.includes(p)))) return { tipo: 'seguir' };
     if (montoOk && delMotivo.length === 0) return { tipo: 'crear' };
     return { tipo: 'seguir' };
+}
+
+/**
+ * ¿`monto` es lo que se debe en UN cobro abierto (con pronto pago si lo tiene), o la suma de 2–3 de ellos? Es la
+ * barrera contra tomar el pago de lo de siempre (mensualidad, torneo) por un servicio. Pura.
+ */
+export function montoEsDeCobrosAbiertos(
+    monto: number | null, cobros: Pick<PagoPendiente, 'amount' | 'descuento'>[],
+): boolean {
+    if (monto === null || !(monto > 0) || !cobros.length) return false;
+    if (cobros.some((c) => montoCubreElCobro(c, monto))) return true;
+    const montos = cobros.map((c) => Number(c.amount)).filter((m) => m > 0).slice(0, 8);
+    const buscar = (i: number, resto: number, n: number): boolean => {
+        if (Math.abs(resto) <= TOLERANCIA && n >= 2) return true;
+        if (resto < -TOLERANCIA || i >= montos.length || n >= 3) return false;
+        return buscar(i + 1, resto - montos[i], n + 1) || buscar(i + 1, resto, n);
+    };
+    return buscar(0, monto, 0);
 }
 
 /**
@@ -429,6 +453,8 @@ export interface OpcionDeServicio {
     etiqueta: string;
     precio: number | null;
     precio_afiliado?: number | null;
+    /** 'YYYY-MM-DD': último día en que se vende esta opción (opcional; sin él se deduce de las semanas y `ends_at`). */
+    hasta?: string | null;
 }
 
 /** Una fila de `school_tournament_items` (servicio: torneo, viaje, clínica, vacacional…). */
@@ -470,9 +496,51 @@ export function opcionesDelItem(item: Pick<ItemDeServicio, 'opciones'>): OpcionD
             etiqueta: typeof o.etiqueta === 'string' && o.etiqueta.trim() ? o.etiqueta.trim() : o.clave,
             precio: num(o.precio),
             precio_afiliado: num(o.precio_afiliado),
+            hasta: typeof o.hasta === 'string' && /^\d{4}-\d{2}-\d{2}/.test(o.hasta) ? o.hasta.slice(0, 10) : null,
         });
     }
     return out;
+}
+
+const NUMERO_EN_LETRAS: Record<string, number> = { una: 1, un: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6 };
+
+/** Las semanas que dice la opción («3 semanas», «dos semanas»), o null si no habla de semanas. Pura. */
+export function semanasDeOpcion(op: Pick<OpcionDeServicio, 'clave' | 'etiqueta'>): number | null {
+    const t = `${op.etiqueta} ${op.clave}`.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[_-]+/g, ' ');
+    const m = t.match(/\b(\d{1,2}|una|un|dos|tres|cuatro|cinco|seis)\s+semanas?\b/);
+    if (!m) return null;
+    const n = /^\d/.test(m[1]) ? Number(m[1]) : NUMERO_EN_LETRAS[m[1]];
+    return n > 0 ? n : null;
+}
+
+const sumarDias = (ymd: string, dias: number): string =>
+    new Date(Date.UTC(Number(ymd.slice(0, 4)), Number(ymd.slice(5, 7)) - 1, Number(ymd.slice(8, 10)) + dias)).toISOString().slice(0, 10);
+
+/**
+ * ¿Esta opción todavía se puede comprar HOY? (Auditoría F1-01/F1-02/F10-03.) Pura.
+ *  · Con `hasta` ('YYYY-MM-DD'): hasta ese día.
+ *  · Sin `hasta` y con semanas («3 semanas») y `ends_at` del servicio: caben si, empezando hoy (o en `starts_at`, lo
+ *    que sea más tarde), la última semana aún empieza antes del fin: hoy + 7·(N−1) días ≤ ends_at. Conservadora:
+ *    solo oculta lo que claramente ya no cabe.
+ *  · Sin ninguna de las dos señales: vigente (no se inventa un cierre).
+ */
+export function opcionVigente(
+    item: Pick<ItemDeServicio, 'starts_at' | 'ends_at'>, op: OpcionDeServicio, hoy: string,
+): boolean {
+    if (op.hasta) return op.hasta >= hoy;
+    const n = semanasDeOpcion(op);
+    const fin = typeof item.ends_at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(item.ends_at) ? item.ends_at.slice(0, 10) : null;
+    if (n === null || !fin) return true;
+    const ini = typeof item.starts_at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(item.starts_at) && item.starts_at.slice(0, 10) > hoy
+        ? item.starts_at.slice(0, 10) : hoy;
+    return sumarDias(ini, 7 * (n - 1)) <= fin;
+}
+
+/** Las opciones que hoy se pueden comprar (para cotizar y ofrecer). Los cobros ya hechos siguen usando `opcionesDelItem`. Pura. */
+export function opcionesVigentes(
+    item: Pick<ItemDeServicio, 'opciones' | 'starts_at' | 'ends_at'>, hoy: string,
+): OpcionDeServicio[] {
+    return opcionesDelItem(item).filter((op) => opcionVigente(item, op, hoy));
 }
 
 /** Los tramos de precio por fecha, ordenados (jsonb sin esquema garantizado). Pura. */
@@ -576,7 +644,8 @@ export async function itemsDeServicio(schoolId: string): Promise<ItemDeServicio[
         if (error && esMigracionPendiente(error)) ({ data, error } = await leer(COLUMNAS_SERVICIO_M2));
         if (error && esMigracionPendiente(error)) ({ data, error } = await leer(COLUMNAS_SERVICIO));
         if (error || !Array.isArray(data)) return [];
-        return data as unknown as ItemDeServicio[];
+        // Los ítems solo de la escuela (convocatorias) no se cotizan ni se reconocen por el monto (servicio-solo-escuela).
+        return sinServiciosSoloDeLaEscuela(data as unknown as ItemDeServicio[]);
     } catch {
         return [];
     }
@@ -637,6 +706,46 @@ export type CobroDesdeComprobante =
      */
     | { ok: false; codigo: string; paymentId?: string; precio?: number | null; abonoMinimo?: number | null };
 
+/** Días hacia atrás en los que un cobro abierto del mismo servicio cuenta como «el mismo» al crear uno nuevo. */
+const DIAS_COBRO_EQUIVALENTE = 60;
+
+/**
+ * El id de un cobro ABIERTO (pendiente, vencido, en revisión o abonado) del mismo dueño y la misma categoría que ya
+ * es lo que este comprobante iba a crear: por el mismo monto (±$1). Descarta el cobro que creó ESTA misma fila de
+ * la cola (la RPC es idempotente y responde `ya_existia`) y, si ambos traen la fuente, los de otro ítem del mismo
+ * precio (dos torneos de $85.000). Nunca lanza (ante el error, null: decide la RPC).
+ */
+export async function cobroAbiertoEquivalente(i: CrearCobroDesdeComprobanteInput): Promise<string | null> {
+    try {
+        let q = supabase.from('payments').select('id, amount, amount_paid')
+            .eq('school_id', i.schoolId).eq('payment_category', i.categoria)
+            .in('status', ['pending', 'overdue', 'awaiting_approval', 'partial'])
+            .gte('created_at', new Date(Date.now() - DIAS_COBRO_EQUIVALENTE * 86_400_000).toISOString());
+        if (i.childId) q = q.eq('child_id', i.childId);
+        else if (i.unregisteredId) q = q.eq('unregistered_athlete_id', i.unregisteredId);
+        else if (i.userId) q = q.eq('user_id', i.userId);
+        else if (i.leadId) q = q.eq('signup_lead_id', i.leadId);
+        else return null;
+        const { data, error } = await q.limit(20);
+        if (error || !Array.isArray(data) || !data.length) return null;
+        const candidatos = (data as any[]).filter((p) => igual(Number(p.amount), i.monto));
+        if (!candidatos.length) return null;
+        const { data: marcas } = await supabase.from('wa_cobros_desde_comprobante')
+            .select('payment_id, queue_id, fuente, fuente_id').in('payment_id', candidatos.map((p) => p.id));
+        const filas = Array.isArray(marcas) ? (marcas as any[]) : [];
+        // La fila de la cola ya creó uno de ellos: que responda la RPC (idempotente).
+        if (filas.some((m) => m.queue_id === i.queueId)) return null;
+        const elegido = candidatos.find((p) => {
+            const m = filas.find((x) => x.payment_id === p.id);
+            // Con la fuente conocida en ambos lados, otro ítem no es «el mismo».
+            return !(m && i.fuenteId && m.fuente_id && m.fuente === i.fuente && m.fuente_id !== i.fuenteId);
+        });
+        return elegido ? String(elegido.id) : null;
+    } catch {
+        return null;
+    }
+}
+
 /**
  * Crea el cobro con la RPC (idempotente por fila de la cola + fuente). El
  * precio del cobro es el de la base: si no coincide con el comprobante (±$1),
@@ -645,6 +754,10 @@ export type CobroDesdeComprobante =
 export async function crearCobroDesdeComprobante(i: CrearCobroDesdeComprobanteInput): Promise<CobroDesdeComprobante> {
     const duenos = [i.childId, i.unregisteredId, i.leadId, i.userId].filter(Boolean).length;
     if (!i.schoolId || !i.queueId || duenos !== 1 || !(i.monto > 0)) return { ok: false, codigo: 'datos_invalidos' };
+    // (Monster 2026-11: dos cobros de $85.000 del mismo torneo; un $135.000 duplicado aunque la familia ya había pagado.)
+    // Si ya hay un cobro abierto equivalente, no se crea otro: se devuelve ESE (la cola lo trata como `ya_tiene_cobro`).
+    const equivalente = await cobroAbiertoEquivalente(i);
+    if (equivalente) return { ok: false, codigo: 'ya_tiene_cobro', paymentId: equivalente };
     try {
         const { data, error } = await supabase.rpc('wa_crear_cobro_desde_comprobante', {
             p_school_id: i.schoolId,
@@ -665,6 +778,9 @@ export async function crearCobroDesdeComprobante(i: CrearCobroDesdeComprobanteIn
         });
         if (error) {
             if (esMigracionPendiente(error)) return { ok: false, codigo: 'migracion_pendiente' };
+            // (Libro de comprobantes, 20261127130504) La base se negó a acreditar: no se reintenta, va a la bandeja.
+            const libro = codigoDelLibro(error);
+            if (libro) return { ok: false, codigo: libro };
             console.warn('[wa-cobro-comprobante] la RPC falló', { schoolId: i.schoolId, code: error.code, msg: error.message });
             return { ok: false, codigo: 'error' };
         }
@@ -831,7 +947,18 @@ export type MontoDeVenta =
     | { tipo: 'tramo_anterior'; fecha: string; precioDeEseDia: number; precioHoy: number | null; esAbono: boolean }
     /** Dos opciones del servicio valen eso (semanas del vacacional con el mismo precio). */
     | { tipo: 'ambiguo'; precios: PrecioDeMotivo[] }
-    | { tipo: 'no_cuadra'; precios: number[]; minimo: number | null };
+    /**
+     * `afiliadoCoincide`: el monto es el precio de AFILIADO de una opción/servicio pero el número no figura como afiliado
+     * (la RPC cobraría el de lista): se reconoce la venta, y la escuela solo confirma la afiliación.
+     */
+    | {
+        tipo: 'no_cuadra'; precios: number[]; minimo: number | null; afiliadoCoincide?: { etiqueta: string; monto: number };
+        /**
+         * El monto es lo que la familia ya debe en sus cobros abiertos (mensualidad, torneo…) y solo «calzaba» como
+         * abono del servicio: NO se crea el cobro del servicio; lo decide una persona (o sigue el camino de familia).
+         */
+        esDeCobroAbierto?: true;
+    };
 
 /** Hasta cuántos días atrás cuenta la fecha del pago para el precio del tramo. */
 export const DIAS_TRAMO_POR_FECHA_DE_PAGO = 30;
@@ -860,6 +987,21 @@ function preciosDeVentaEn(item: ItemDeServicio, ahora: number, afiliado: boolean
     const total = sinOpciones && completos.length === 1 ? completos[0].monto : null;
     const minimo = total !== null ? precios.find((p) => p.esAbono)?.monto ?? null : null;
     return { completos, total, minimo };
+}
+
+/**
+ * ¿`monto` es el valor de AFILIADO (completo, ±$1) de alguna opción o del servicio? (2026-11-18: vacacional, 2 semanas
+ * $120.000 de afiliado vs $140.000 de lista.) Solo para reconocer la venta y explicarla: el precio del cobro lo sigue
+ * poniendo la RPC. null si el ítem no tiene valor de afiliado o ninguno coincide. Pura.
+ */
+export function valorDeAfiliadoQueCoincide(
+    item: ItemDeServicio, monto: number, ahora = Date.now(),
+): { etiqueta: string; monto: number } | null {
+    if (!(monto > 0) || !hayPrecioDeAfiliado([item])) return null;
+    const deAfiliado = preciosDeVentaEn(item, ahora, true).completos.filter((p) => igual(p.monto, monto));
+    if (!deAfiliado.length) return null;
+    const etiquetas = [...new Set(deAfiliado.map((p) => String(p.etiqueta ?? '')).filter(Boolean))].join(' / ');
+    return { etiqueta: etiquetas || String(item.name), monto: deAfiliado[0].monto };
 }
 
 /** El precio y el abono mínimo de un servicio para un tipo de persona en una fecha. */
@@ -911,7 +1053,11 @@ const esAbonoValido = (monto: number, total: number | null, minimo: number | nul
 export function decidirMontoDeVenta(
     monto: number | null,
     item: ItemDeServicio,
-    o: { ahora?: number; afiliado?: boolean; fechaPago?: string | null; previo?: CobroPrevioDeServicio | null } = {},
+    o: {
+        ahora?: number; afiliado?: boolean; fechaPago?: string | null; previo?: CobroPrevioDeServicio | null;
+        /** Los cobros abiertos de la familia (pendientes y saldos de parciales): un monto igual a uno de ellos no es un abono del servicio. */
+        abiertos?: Pick<PagoPendiente, 'amount' | 'descuento'>[];
+    } = {},
 ): MontoDeVenta {
     const ahora = o.ahora ?? Date.now();
     const afiliado = o.afiliado === true;
@@ -950,8 +1096,17 @@ export function decidirMontoDeVenta(
     } else if (pagoDia && eseDia && esAbonoValido(monto, eseDia.total, eseDia.minimo)) {
         r = { tipo: 'tramo_anterior', fecha: pagoDia, precioDeEseDia: eseDia.total as number, precioHoy: hoy.total, esAbono: true };
     }
-    if (!r) return noCuadra;
+    if (!r) {
+        // El monto es el valor de afiliado de la misma venta y el número no es afiliado: no se crea el cobro (la RPC
+        // decide el precio y pondría el de lista); se reconoce para explicarlo y que la escuela verifique la afiliación.
+        const coincide = afiliado ? null : valorDeAfiliadoQueCoincide(item, monto, ahora);
+        return coincide ? { ...noCuadra, afiliadoCoincide: coincide } : noCuadra;
+    }
     if (previo) return { tipo: 'ya_tiene_cobro', previo };
+    // Un ABONO (o el abono de un precio anterior) por un valor que es justo lo que la familia debe en otro cobro es
+    // casi seguro el pago de ESE cobro; el precio completo del servicio sí se respeta.
+    const esAbonoAdivinado = r.tipo === 'abono' || (r.tipo === 'tramo_anterior' && r.esAbono);
+    if (esAbonoAdivinado && montoEsDeCobrosAbiertos(monto, o.abiertos ?? [])) return { ...noCuadra, esDeCobroAbierto: true };
     return r;
 }
 

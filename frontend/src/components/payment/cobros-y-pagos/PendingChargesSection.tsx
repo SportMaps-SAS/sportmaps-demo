@@ -19,6 +19,7 @@ import {
     type PendingDraft,
 } from '@/lib/cobrosYPagos';
 import type { OpenCharge, ReasonCode } from '@/lib/api/chargeBatches';
+import { puedeOfrecerAplicarConHermanas, type SaldoDisponibleInfo } from '@/lib/payments/aplicarSaldoAFavor';
 import { DiscountControl } from './DiscountControl';
 import { DiscountTags } from './DiscountTags';
 
@@ -39,6 +40,13 @@ interface PendingChargesSectionProps {
     /** Sugerencia «varios meses» cuando se marcan ≥ N mensualidades (Q-D3). */
     severalMonthsMin?: number | null;
     onUseSeveralMonths?: () => void;
+    /** Rediseño: cada pendiente en una línea (sin etiqueta repetida ni «Saldo»). */
+    compact?: boolean;
+    /** Saldo a favor de la persona (lectura puntual). Con interruptor y saldo, los cobros que no son mensualidad ofrecen «Aplicar saldo a favor». */
+    saldoAFavor?: SaldoDisponibleInfo | null;
+    /** Suma del saldo a favor de las OTRAS hermanas (también habilita «Aplicar saldo a favor»). */
+    saldoHermanas?: number;
+    onAplicarSaldo?: (c: OpenCharge) => void;
 }
 
 /**
@@ -47,7 +55,7 @@ interface PendingChargesSectionProps {
  * revisión o pago en línea en curso sale deshabilitado con su motivo (Q22).
  */
 export function PendingChargesSection({
-    charges, drafts, calcByRef, paymentOn, canDiscount, loading, error, onChange, severalMonthsMin, onUseSeveralMonths,
+    charges, drafts, calcByRef, paymentOn, canDiscount, loading, error, onChange, severalMonthsMin, onUseSeveralMonths, compact = false, saldoAFavor, saldoHermanas = 0, onAplicarSaldo,
 }: PendingChargesSectionProps) {
     const [openDiscount, setOpenDiscount] = useState<Record<string, boolean>>({});
 
@@ -81,7 +89,7 @@ export function PendingChargesSection({
                 return (
                     <div
                         key={c.id}
-                        className={cn('rounded-xl border p-3 space-y-2', d.selected && !blocked ? 'border-primary/50 bg-primary/5' : 'bg-background', blocked && 'opacity-70')}
+                        className={cn('rounded-xl border space-y-2', compact ? 'px-3 py-2' : 'p-3', d.selected && !blocked ? 'border-primary/50 bg-primary/5' : 'bg-background', blocked && 'opacity-70')}
                         data-testid={`cyp-pending-${c.id}`}
                     >
                         <div className="flex items-start gap-3">
@@ -102,16 +110,16 @@ export function PendingChargesSection({
                                         </span>
                                     </Label>
                                     <span className="text-sm tabular-nums">
-                                        Saldo <b>{formatPesos(d.selected && calc ? calc.balance : balanceNow)}</b>
+                                        {!compact && 'Saldo '}<b>{formatPesos(d.selected && calc ? calc.balance : balanceNow)}</b>
                                         {d.selected && calc && calc.balance !== balanceNow && (
                                             <span className="ml-1 text-xs text-muted-foreground line-through">{formatPesos(balanceNow)}</span>
                                         )}
                                     </span>
                                 </div>
                                 <p className="text-xs text-muted-foreground">
-                                    <Badge variant="outline" className="mr-1.5 text-[10px] py-0">{mensual ? 'Mensualidad' : `Pago único · ${tipoDeCobro(c).etiqueta}`}</Badge>
-                                    {c.due_date ? `Vence ${formatDayCO(c.due_date)} · ` : ''}
-                                    Valor {formatPesos(list)}
+                                    {(!compact || !mensual) && <Badge variant="outline" className="mr-1.5 text-[10px] py-0">{mensual ? 'Mensualidad' : `Pago único · ${tipoDeCobro(c).etiqueta}`}</Badge>}
+                                    {c.due_date ? `Vence ${formatDayCO(c.due_date)}${compact && !(Number(c.discount_amount) > 0 || late > 0 || paid > 0) ? '' : ' · '}` : ''}
+                                    {(!compact || Number(c.discount_amount) > 0 || late > 0 || paid > 0) && <>Valor {formatPesos(list)}</>}
                                     {Number(c.discount_amount) > 0 ? ` − descuentos ${formatPesos(Number(c.discount_amount))}` : ''}
                                     {late > 0 ? ` + recargo ${formatPesos(late)}` : ''}
                                     {paid > 0 ? ` · abonado ${formatPesos(paid)}` : ''}
@@ -138,6 +146,15 @@ export function PendingChargesSection({
                                     <p className="text-xs text-amber-700 dark:text-amber-400">Un intento con tarjeta fue rechazado; al registrar el pago aquí el cobro se destraba.</p>
                                 )}
                                 <DiscountTags tags={calc?.tags ?? []} ratio={calc?.discountRatio} over50={d.selected && calc?.over50} />
+                                {onAplicarSaldo && !blocked && puedeOfrecerAplicarConHermanas(saldoAFavor, c, saldoHermanas) && (
+                                    <Button
+                                        type="button" variant="outline" size="sm" className="h-8 text-xs border-emerald-300 text-emerald-800 dark:text-emerald-300"
+                                        onClick={() => onAplicarSaldo(c)}
+                                        data-testid={`cyp-aplicar-saldo-${c.id}`}
+                                    >
+                                        Aplicar saldo a favor
+                                    </Button>
+                                )}
                             </div>
                         </div>
 

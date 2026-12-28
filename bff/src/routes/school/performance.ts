@@ -16,6 +16,10 @@ import {
   trainingRows,
 } from '../../services/metric-catalog.service';
 
+import { resolverDeportista } from '../../services/mapi-agente/deportistas';
+import { equiposDelCoach } from '../../services/mapi-agente/alcance';
+import { RechazoHerramienta } from '../../services/mapi-agente/tipos';
+
 const router = Router();
 
 const STAFF_ROLES = ['owner', 'super_admin', 'admin', 'school_admin', 'coach', 'staff'] as const;
@@ -533,6 +537,21 @@ router.get(
       const { schoolId } = req;
       const { subjectType, subjectId } = req.params;
       const days = parseInt((req.query.days as string) ?? '365', 10);
+
+      // Un entrenador solo lee la evolución de deportistas de SUS equipos (el BFF salta la RLS).
+      if (req.role === 'coach') {
+        const tipo = ({ child: 'child', profile: 'adult', unregistered: 'unregistered' } as const)[subjectType as 'child'];
+        if (!schoolId || !req.user?.id || !tipo) return res.status(404).json({ error: 'No encontramos a ese deportista en tus equipos.' });
+        try {
+          await resolverDeportista({
+            schoolId, userId: req.user.id, rol: 'coach', teamIds: await equiposDelCoach(req.user.id, schoolId),
+            ajustes: { coachMapiAttendance: false, coachMapiNotices: false, coachHideFinancialInfo: false }, hoy: '',
+          }, `${tipo}:${subjectId}`);
+        } catch (e) {
+          if (e instanceof RechazoHerramienta) return res.status(404).json({ error: 'No encontramos a ese deportista en tus equipos.' });
+          throw e;
+        }
+      }
 
       const since = new Date();
       since.setDate(since.getDate() - days);

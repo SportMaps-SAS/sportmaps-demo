@@ -13,6 +13,12 @@ import {
     normalizeDestination,
     maskedDestinationSuffix,
     destinationMatchesRegistered,
+    normalizeReference,
+    formasGuardadasDeReferencia,
+    filtroDeReferenciaGuardada,
+    regexDeReferenciaGuardada,
+    mismaReferencia,
+    evaluarEvidenciaAutoAprobacion,
 } from './receipt-verdict';
 
 const BESSER_DAVIVIENDA = normalizeDestination('478170006942')!;
@@ -229,5 +235,75 @@ describe('celular con indicativo (Monster 2026-10-30)', () => {
     it('12 dígitos seguidos que empiezan por 573 pueden ser una cuenta: no se tocan', () => {
         expect(normalizeDestination('573194505150')).toBe('573194505150');
         expect(normalizeDestination('+57 601 234 5678')).toBe('+576012345678');
+    });
+});
+
+describe('(auditoría 7 / base v7) referencia normalizada igual que el libro (_libro_ref)', () => {
+    it('solo letras y dígitos ASCII, en mayúsculas; menos de 6 = sin referencia', () => {
+        expect(normalizeReference('A71.REF/445-566')).toBe('A71REF445566');
+        expect(normalizeReference(' m09 743-655 ')).toBe('M09743655');
+        expect(normalizeReference('#12.345/6')).toBe('123456');
+        expect(normalizeReference('ñ1234é5')).toBeNull();          // las letras con tilde salen: quedan 5
+        expect(normalizeReference('ñ1234é56')).toBe('123456');
+        expect(normalizeReference('AB-12')).toBeNull();
+        expect(normalizeReference('ABC123')).toBe('ABC123');
+        expect(normalizeReference('')).toBeNull();
+        expect(normalizeReference(null)).toBeNull();
+    });
+
+    it('formasGuardadasDeReferencia: la del libro y la vieja (para comparar contra la norm YA guardada); vacía sin referencia', () => {
+        expect(formasGuardadasDeReferencia('A71.REF/445-566')).toEqual(['A71REF445566', 'A71.REF/445566']);
+        expect(formasGuardadasDeReferencia('M 0974-3655')).toEqual(['M09743655']);
+        expect(formasGuardadasDeReferencia('AB-1')).toEqual([]);
+        expect(formasGuardadasDeReferencia(null)).toEqual([]);
+    });
+
+    it('(E4, auditoría 8) filtroDeReferenciaGuardada: normaliza también lo GUARDADO (exactamente normalizeReference de los dos lados)', () => {
+        expect(filtroDeReferenciaGuardada(null)).toBeNull();
+        expect(filtroDeReferenciaGuardada('AB-1')).toBeNull();
+        expect(filtroDeReferenciaGuardada('M-123456')).toBe(`receipt_reference_norm.imatch."${regexDeReferenciaGuardada('M-123456')}"`);
+        expect(filtroDeReferenciaGuardada('M-123456', 'ocr_reference')).toMatch(/^ocr_reference\.imatch\."/);
+        // Sin caracteres reservados de PostgREST (coma, punto, dos puntos, paréntesis) dentro del valor.
+        expect(regexDeReferenciaGuardada('A,1(2)3:4.5"6')).not.toMatch(/[,.:()"]/);
+        const re = new RegExp(regexDeReferenciaGuardada('M-123456')!, 'i');
+        const guardadas = ['M123456', 'M123.456', 'M-123.456', 'm 123/456', 'M#123_456', '.M123456.', 'M1234567', 'XM123456', 'M12345', 'M123457', 'M1234X56'];
+        for (const g of guardadas) expect(re.test(g), g).toBe(normalizeReference(g) === 'M123456');
+    });
+
+    it('(M5, auditoría 9) la norma se recorta a 64 dentro del filtro; con más, compara el PREFIJO (ya usada de más, nunca no usada de más)', () => {
+        const corta = 'M' + '1'.repeat(63);
+        expect(regexDeReferenciaGuardada(corta)!.endsWith('$')).toBe(true);
+        const larga = 'AB' + '7'.repeat(998);
+        const re = regexDeReferenciaGuardada(larga)!;
+        expect(re.endsWith('$')).toBe(false);
+        expect(re.replace(/\[\^a-z0-9\]\*/g, '')).toBe('^' + larga.slice(0, 64).toLowerCase());
+        expect(filtroDeReferenciaGuardada(larga)!.length).toBeLessThan(800);
+        // La misma lectura larga guardada sigue apareciendo.
+        expect(new RegExp(re, 'i').test(larga)).toBe(true);
+        expect(new RegExp(regexDeReferenciaGuardada(corta)!, 'i').test(corta + '9')).toBe(false);
+    });
+
+    it('(M5, auditoría 9) referenceCheckFailed → amarillo REFERENCIA_NO_VERIFICADA (nunca verde); con referencia ya usada manda el rojo', () => {
+        const o = { amount: 100000, reference: 'M123456', isReceipt: true, isTransactionList: false, missingFields: [], date: '2026-11-30' } as any;
+        const v = evaluateVerdict(o, { today: '2026-11-30', expectedAmount: 100000, referenceCheckFailed: true });
+        expect(v.verdict).toBe('amarillo');
+        expect(v.reasons.map((r) => r.code)).toContain('REFERENCIA_NO_VERIFICADA');
+        const d = evaluateVerdict(o, { today: '2026-11-30', expectedAmount: 100000, referenceCheckFailed: true, referenceAlreadyUsed: true });
+        expect(d.verdict).toBe('rojo');
+        expect(d.reasons.map((r) => r.code)).not.toContain('REFERENCIA_NO_VERIFICADA');
+        expect(evaluateVerdict(o, { today: '2026-11-30', expectedAmount: 100000 }).reasons.map((r) => r.code)).not.toContain('REFERENCIA_NO_VERIFICADA');
+    });
+
+    it('mismaReferencia: las dos presentes y normalizadas; sin referencia nunca es «la misma»', () => {
+        expect(mismaReferencia('A71.REF/445-566', 'a71 ref 445566')).toBe(true);
+        expect(mismaReferencia('12345', '54321')).toBe(false);
+        expect(mismaReferencia(null, null)).toBe(false);
+        expect(mismaReferencia('ABC123', 'ABC124')).toBe(false);
+    });
+
+    it('el segundo lector: dos referencias cortas (sin referencia) no cuentan como coincidentes', () => {
+        const o = (reference: string) => ({ amount: 100000, reference, isReceipt: true, isTransactionList: false, missingFields: [] } as any);
+        const ev = evaluarEvidenciaAutoAprobacion(o('12345'), o('99999'), { today: '2026-11-30', expectedAmount: 100000 } as any, '10:00');
+        expect(ev.faltas).toContain('referencia_no_coincide');
     });
 });

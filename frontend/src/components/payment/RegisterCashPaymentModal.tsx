@@ -23,6 +23,14 @@ import { FileUpload } from '@/components/common/FileUpload';
 import type { ReceiptValidationResult } from '@/hooks/useReceiptValidator';
 import { buildReceiptOcrFields, isDuplicateReceiptError } from '@/lib/receiptOcrFields';
 import {
+  camposConfirmacionComprobante,
+  excesoSobreComprobante,
+  lecturaEnPesos,
+  mensajeErrorRegistroPago,
+  mostrarConfirmacionOtroMedio,
+  notaValida,
+} from '@/lib/payments/excesoComprobante';
+import {
   type PaymentPeriod,
   formatPeriodLabel,
   currentPeriodBogota,
@@ -30,9 +38,18 @@ import {
   periodKey,
   parsePeriodKey,
   isDuplicatePeriodError,
+  type PeriodBlocker,
+  ACTIVE_PERIOD_STATUSES,
+  nextPeriodOf,
+  findPeriodBlocker,
+  nextMonthUnavailableReason,
+  nextMonthSummary,
+  partialFailureMessage,
 } from '@/lib/paymentPeriod';
 import { chargeCategoryOf, type PaymentChargeCategory } from '@/lib/payment-accounts';
 import { todayColombia } from '@/lib/dateUtils';
+import { SiblingFamilySection, parseSiblingFamily } from '@/components/students/siblings';
+import { repartirExcedente, excedenteDeGrupo, recibidoMenorQueSuma, recibidoPorDefecto, avisoReparto, MENSAJE_RECIBIDO_MENOR } from '@/lib/payments/pagoFamilia';
 import { errorDeRecibido, notasConRecibido, lineaRecibido, type RecibidoSinComprobante } from '@/lib/payments/constanciaDeRecibido';
 import { RecibidoSinComprobanteCampos } from '@/components/payment/RecibidoSinComprobanteCampos';
 import {
@@ -166,6 +183,13 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
   // Pagar varios cobros pendientes del mismo deportista en una sola operación.
   const [multiMode, setMultiMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  // Hermanas vinculadas con cobros abiertos: un comprobante puede cubrir a varias
+  // (spec docs/specs/pago-hermanas-un-comprobante.md).
+  const [hermanas, setHermanas] = useState<{ child_id: string; full_name: string }[]>([]);
+  const [hermanasPending, setHermanasPending] = useState<any[]>([]);
+  const [hermanasKey, setHermanasKey] = useState(0);
+  const [showVincular, setShowVincular] = useState(false);
+  const [recibidoManual, setRecibidoManual] = useState<number | ''>('');
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'transfer'>('cash');
   const [concept, setConcept] = useState('Mensualidad');
   // Tipo de cobro del cobro NUEVO. null = se deduce del concepto (ver
@@ -277,6 +301,34 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
     }
   }, [open, schoolId]);
 
+  // Hermanas vinculadas (get_sibling_family) y sus cobros abiertos, en UNA lectura
+  // con .in(). Solo para menores: el saldo a favor de la RPC familiar es por child_id.
+  useEffect(() => {
+    setHermanas([]);
+    setHermanasPending([]);
+    const student = athletes.find(a => a.id === selectedAthleteId);
+    if (!selectedAthleteId || !schoolId || !student || student.athlete_type !== 'child') return;
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await (supabase as any).rpc('get_sibling_family', { p_school_id: schoolId, p_child_id: selectedAthleteId });
+      if (cancelled || error) return;
+      const otras = parseSiblingFamily(data)
+        .filter(m => m.via !== 'self')
+        .map(m => ({ child_id: m.child_id, full_name: m.full_name }));
+      if (otras.length === 0) return;
+      const { data: pend } = await (supabase.from('payments') as any)
+        .select('id, child_id, concept, amount, amount_paid, late_fee_amount, due_date, status, discount_pct')
+        .eq('school_id', schoolId)
+        .in('child_id', otras.map(o => o.child_id))
+        .in('status', ['pending', 'overdue'])
+        .order('due_date', { ascending: true });
+      if (cancelled) return;
+      setHermanas(otras);
+      setHermanasPending(pend || []);
+    })();
+    return () => { cancelled = true; };
+  }, [selectedAthleteId, schoolId, athletes, hermanasKey]);
+
   useEffect(() => {
     if (selectedAthleteId) {
       fetchPendingPayments(selectedAthleteId);
@@ -329,7 +381,7 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
 
       // `as any`: discount_pct / list_amount aún no están en los tipos generados de Supabase.
       let q = (supabase.from('payments') as any)
-        .select('id, concept, amount, amount_paid, late_fee_amount, early_payment_discount_applied, due_date, status, requires_review, last_failure_at, last_failure_reason, payment_category, payment_type, discount_pct, list_amount')
+        .select('id, concept, amount, amount_paid, late_fee_amount, early_payment_discount_applied, due_date, status, requires_review, last_failure_at, last_failure_reason, payment_category, payment_type, discount_pct, list_amount, period_year, period_month, period_uniqueness_exempt')
         .eq('school_id', schoolId)
         // 'partial' también: un abono deja saldo y aquí es donde se completa.
         .in('status', OPEN_STATUSES)
@@ -496,18 +548,113 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
   // ('partial') quedan fuera: register_manual_payments salda el valor completo
   // de cada cobro y a esos solo les falta el saldo — se pagan de a uno.
   const multiCandidates = pendingPayments.filter(p => p.status !== 'partial');
-  const selectedMulti = multiCandidates.filter(p => selectedIds.includes(p.id));
+  // Cobros de hermanas vinculadas: se pueden marcar junto a los de la deportista.
+  const todosCandidatos = [...multiCandidates, ...hermanasPending];
+  const selectedMulti = todosCandidatos.filter(p => selectedIds.includes(p.id));
   const multiTotal = selectedMulti.reduce((s, p) => s + (Number(p.amount) || 0), 0);
   const multiLateFee = selectedMulti.reduce((s, p) => s + (Number(p.late_fee_amount) || 0), 0);
   const toggleSelected = (id: string) =>
     setSelectedIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
   const allSelected = multiCandidates.length > 0 && selectedIds.length === multiCandidates.length;
   const [confirmAmountChange, setConfirmAmountChange] = useState(false);
+
+  // ── Hermanas y monto recibido (solo menores) ──────────────────────────────
+  const esMenor = selectedAthleteForPayer?.athlete_type === 'child';
+  const ownSelected = selectedMulti.some(p => !p.child_id);
+  const hermanasSelected = selectedMulti.filter(p => !!p.child_id);
+  const usaFamilia = hermanasSelected.length > 0;
+  const grupoChildIds: string[] = Array.from(new Set([
+    ...(ownSelected && selectedAthleteId ? [selectedAthleteId] : []),
+    ...hermanasSelected.map(p => p.child_id as string),
+  ]));
+  const anclaChild: string = ownSelected && selectedAthleteId ? selectedAthleteId : (grupoChildIds[0] ?? '');
+  const ocrMonto = paymentMethod === 'transfer' && receiptUrl ? (ocrResult?.extractedAmount ?? null) : null;
+  const recibidoSugerido = recibidoPorDefecto(multiTotal, ocrMonto);
+  const recibido = recibidoManual === '' ? recibidoSugerido : Number(recibidoManual);
+  const excedenteGrupo = esMenor && selectedMulti.length > 0 ? excedenteDeGrupo(recibido, multiTotal) : 0;
+  const recibidoMenor = esMenor && selectedMulti.length > 0 && recibidoMenorQueSuma(recibido, multiTotal);
+  const partesSaldo = repartirExcedente(excedenteGrupo, grupoChildIds, anclaChild);
+  const nombresGrupo: Record<string, string> = {
+    ...(selectedAthleteId ? { [selectedAthleteId]: selectedAthleteForPayer?.full_name || 'la deportista' } : {}),
+    ...Object.fromEntries(hermanas.map(h => [h.child_id, h.full_name])),
+  };
+  const avisoSaldo = avisoReparto(partesSaldo, nombresGrupo, excedenteGrupo);
+  // Libro de comprobantes (v5): si se registra MÁS de lo que dice el comprobante
+  // (dos transferencias y se adjuntó una, o el resto en efectivo), la escuela lo
+  // confirma con una nota; sin eso la base no lo acredita.
+  const lecturaComprobante = paymentMethod === 'transfer' && receiptUrl
+    ? lecturaEnPesos(ocrResult?.extractedAmount ?? null, ocrResult?.extractedCurrency ?? null)
+    : null;
+  const montoARegistrar = multiMode ? multiTotal : receivedAmount;
+  const excesoComprobante = excesoSobreComprobante(montoARegistrar, lecturaComprobante);
+  const [confirmaOtroMedio, setConfirmaOtroMedio] = useState(false);
+  const [notaOtroMedio, setNotaOtroMedio] = useState('');
+  // La base dijo «supera_comprobante» aunque el navegador no veía exceso (el
+  // comprobante ya acreditó una parte en este u otro cobro): la casilla se
+  // muestra para poder confirmar el resto (sexta auditoría, UX).
+  const [excesoForzado, setExcesoForzado] = useState(false);
+  const mostrarConfirmacion = mostrarConfirmacionOtroMedio(excesoComprobante, lecturaComprobante, excesoForzado);
+  const faltaConfirmarExceso = mostrarConfirmacion && !(confirmaOtroMedio && notaValida(notaOtroMedio));
+  useEffect(() => { setConfirmaOtroMedio(false); setExcesoForzado(false); }, [montoARegistrar, lecturaComprobante, receiptUrl, paymentMethod]);
+  // Si cambia la selección o el total, el monto recibido vuelve a su sugerencia.
+  useEffect(() => { setRecibidoManual(''); }, [multiTotal, paymentMethod, receiptUrl]);
   useEffect(() => { setConfirmAmountChange(false); }, [selectedPaymentId, amount]);
   // El cobro cambió en la base entre que se abrió el formulario y el clic
   // (típico: la mora de la noche). Se avisa y se pide confirmar de nuevo.
   const [staleNotice, setStaleNotice] = useState<string | null>(null);
   useEffect(() => { setStaleNotice(null); }, [selectedPaymentId, selectedAthleteId]);
+
+  // ── «También pagar el mes siguiente» ──────────────────────────────────────
+  // Segundo cobro Mensualidad (paid) con «Mes que cubre» = mes siguiente al del
+  // primer pago, por el mismo camino de INSERT que «Nuevo cobro». Sin comprobante
+  // (el soporte solo se liga a un pago) y sin tocar RPC.
+  const [alsoNext, setAlsoNext] = useState(false);
+  const [nextAmount, setNextAmount] = useState<number | ''>('');
+  const [nextBlocker, setNextBlocker] = useState<PeriodBlocker | null>(null);
+  const nextBase: PaymentPeriod | null = multiMode ? null
+    : (periodApplies && period) ? period
+    : (selectedPending && pendingIsMensualidad && selectedPending.period_year && selectedPending.period_month)
+      ? { year: Number(selectedPending.period_year), month: Number(selectedPending.period_month) }
+      : null;
+  const nextPeriod = nextBase ? nextPeriodOf(nextBase) : null;
+  const nextKey = nextPeriod ? periodKey(nextPeriod) : '';
+  useEffect(() => {
+    setNextBlocker(null);
+    if (!nextPeriod || !schoolId || !selectedAthleteId) return;
+    const student = athletes.find(a => a.id === selectedAthleteId);
+    if (!student) return;
+    let cancelled = false;
+    (async () => {
+      let q = (supabase.from('payments') as any)
+        .select('status, period_year, period_month, period_uniqueness_exempt')
+        .eq('school_id', schoolId)
+        .eq('period_year', nextPeriod.year)
+        .eq('period_month', nextPeriod.month)
+        .in('status', [...ACTIVE_PERIOD_STATUSES]);
+      if (student.athlete_type === 'child') q = q.eq('child_id', student.id);
+      else if (student.athlete_type === 'adult') q = q.eq('user_id', student.id);
+      else q = q.eq('unregistered_athlete_id', student.id);
+      const { data, error } = await q;
+      // Sin lectura no se bloquea: los indices unicos siguen siendo la red.
+      if (cancelled || error) return;
+      setNextBlocker(findPeriodBlocker(data, nextPeriod));
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nextKey, schoolId, selectedAthleteId, athletes]);
+  const nextUnavailable = nextMonthUnavailableReason({
+    base: nextBase,
+    firstIsPartial: isPartialReceipt,
+    receiptAttached: paymentMethod === 'transfer' && !!receiptUrl,
+    blocker: nextBlocker,
+  });
+  const extraOn = alsoNext && !nextUnavailable && nextPeriod !== null;
+  const nextAmountNum = typeof nextAmount === 'number' ? nextAmount : 0;
+  const extraInvalid = extraOn && nextAmountNum <= 0;
+  // Sugerido: el valor del primer cobro (el modal no conoce el precio del plan).
+  const nextSuggested = selectedPending ? Math.round(pendingBase ?? 0) : (typeof amount === 'number' ? amount : 0);
+  useEffect(() => { setAlsoNext(false); setNextAmount(''); }, [selectedAthleteId, selectedPaymentId, multiMode]);
+  useEffect(() => { if (alsoNext && nextUnavailable) setAlsoNext(false); }, [alsoNext, nextUnavailable]);
 
   const handlePendingSelect = (value: string) => {
     setSelectedPaymentId(value);
@@ -556,14 +703,20 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
       toast({ title: 'Falta la constancia del pago', description: receivedError, variant: 'destructive' });
       return;
     }
+    if (recibidoMenor) {
+      toast({ title: 'Monto recibido menor', description: MENSAJE_RECIBIDO_MENOR, variant: 'destructive' });
+      return;
+    }
 
     setLoading(true);
     try {
       const prefix = paymentMethod === 'cash' ? 'CASH' : 'TRF';
       const reference = `${prefix}-${Date.now().toString(36).toUpperCase()}`;
       const isTransfer = paymentMethod === 'transfer';
+      // RPC familiar: hermanas marcadas o excedente que queda como saldo a favor.
+      const usarFamilia = esMenor && (usaFamilia || excedenteGrupo > 0);
 
-      const { data, error } = await (supabase as any).rpc('register_manual_payments', {
+      const { data, error } = await (supabase as any).rpc(usarFamilia ? 'register_manual_payments_familia' : 'register_manual_payments', {
         p_school_id: schoolId,
         p_payment_ids: selectedMulti.map(p => p.id),
         p_method: paymentMethod,
@@ -571,6 +724,9 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
         p_reference_base: reference,
         p_receipt_url: isTransfer ? receiptUrl : null,
         p_receipt_fields: isTransfer && receiptUrl ? buildReceiptOcrFields(ocrResult) : null,
+        ...(usarFamilia ? { p_monto_recibido: recibido, p_ancla_child: anclaChild } : {}),
+        ...(mostrarConfirmacion && confirmaOtroMedio && notaValida(notaOtroMedio)
+          ? { p_nota_otro_medio: notaOtroMedio.trim() } : {}),
       });
       if (error) throw error;
 
@@ -628,6 +784,7 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
       toast({
         title: 'Pagos registrados',
         description: `${selectedMulti.length} cobro(s) por ${formatCurrency(total)} quedaron como pagados.${
+          Number(data?.excedente) > 0 ? ` ${avisoSaldo ?? `Saldo a favor: ${formatCurrency(Number(data.excedente))}.`}` : ''}${
           constanciaFallo ? ' No se pudo guardar quién recibió el pago: anótalo en las notas de cada cobro.' : ''
         }`,
         variant: constanciaFallo ? 'destructive' : undefined,
@@ -637,12 +794,17 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
       resetForm();
     } catch (err: any) {
       console.error(err);
+      // Varios cobros: la RPC recibe la nota, la casilla se puede mostrar siempre.
+      const libro = mensajeErrorRegistroPago(err, { casillaVisible: mostrarConfirmacion, puedeConfirmar: true });
+      if (libro?.pideConfirmar && !mostrarConfirmacion) setExcesoForzado(true);
       if (isDuplicateReceiptError(err)) {
         toast({
           title: 'Comprobante ya registrado',
           description: 'Este soporte ya está vinculado a otro pago de la escuela. Revísalo en Validación de Cobros antes de volver a registrarlo.',
           variant: 'destructive',
         });
+      } else if (libro) {
+        toast({ title: libro.titulo, description: libro.descripcion, variant: 'destructive' });
       } else {
         const msg: string = err?.message || 'Ocurrió un error inesperado';
         toast({
@@ -685,7 +847,14 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
       // uq_payments_school_receipt_hash), asi que registrar dos veces el mismo
       // soporte de WhatsApp revienta con 23505 en vez de duplicar el ingreso.
       const receiptFields = paymentMethod === 'transfer' && receiptUrl
-        ? { receipt_url: receiptUrl, ...buildReceiptOcrFields(ocrResult) }
+        ? {
+            receipt_url: receiptUrl,
+            ...buildReceiptOcrFields(ocrResult),
+            // Libro v5: lo que pasa del comprobante entra como «otro medio» con la nota.
+            ...(mostrarConfirmacion && lecturaComprobante !== null && confirmaOtroMedio && notaValida(notaOtroMedio)
+              ? camposConfirmacionComprobante(lecturaComprobante, notaOtroMedio, user.id, new Date().toISOString())
+              : {}),
+          }
         : {};
 
       // Registrar el pago a mano CIERRA la revision de la pasarela: el rechazo
@@ -711,6 +880,43 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
 
       // Abono (menos que el saldo): cambia el aviso a la familia y el toast.
       let abonoInfo: { saldo: number } | null = null;
+
+      // Fila de un cobro NUEVO ya pagado. La usan «Nuevo cobro» y el segundo pago
+      // de «También pagar el mes siguiente»: un solo camino de inserción.
+      const newChargeRow = (
+        cat: PaymentChargeCategory | null, rowConcept: string, rowAmount: number, rowRef: string,
+        rowPeriod: PaymentPeriod | null, extra: Record<string, unknown>,
+      ) => ({
+        school_id: schoolId,
+        child_id: childId,
+        user_id: userId,
+        unregistered_athlete_id: unregisteredId,
+        parent_id: selectedStudent.parent_id || null,
+        // Bloqueador B (docs/specs/vigencia-cobranza-y-sesiones-unificado.md
+        // §3.2): sin esto, trg_extend_enrollment_on_payment_paid nunca
+        // extiende expires_at para un pago registrado directo como 'paid'.
+        // Un cobro único va SIN plan (no extiende vigencia), con su
+        // categoría y exento del índice de período (lib/manualPaymentCharge).
+        ...manualChargeInsertFields(cat, selectedStudent.offering_plan_id || null),
+        amount: rowAmount,
+        concept: rowConcept,
+        status: 'paid',
+        payment_method: paymentMethod === 'cash' ? 'cash' : 'transfer',
+        payment_channel: paymentMethod === 'cash' ? 'cash' : 'transfer',
+        payment_type: 'one_time',
+        payment_date: pickedDay(),
+        due_date: pickedDay(),
+        approved_by: user.id,
+        approved_at: new Date().toISOString(),
+        reference: rowRef,
+        ...(c ? { notes: lineaRecibido(c) } : {}),
+        amount_paid: rowAmount,
+        // Periodo solo en INSERT. En el UPDATE se respeta el que ya trae el
+        // cobro pendiente: pisarlo colisiona con uniq_payment_active_period_*.
+        period_year: rowPeriod ? rowPeriod.year : null,
+        period_month: rowPeriod ? rowPeriod.month : null,
+        ...extra,
+      });
 
       // Apply only to the selected pending payment, or create a new one.
       if (selectedPaymentId !== 'new') {
@@ -784,38 +990,10 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
         if (isAbono) abonoInfo = { saldo };
       } else {
         // No pending payment found — create a new one
-        const chargeFields = manualChargeInsertFields(newChargeCategory, selectedStudent.offering_plan_id || null);
-        const { error: insertError } = await supabase.from('payments').insert({
-          school_id: schoolId,
-          child_id: childId,
-          user_id: userId,
-          unregistered_athlete_id: unregisteredId,
-          parent_id: selectedStudent.parent_id || null,
-          // Bloqueador B (docs/specs/vigencia-cobranza-y-sesiones-unificado.md
-          // §3.2): sin esto, trg_extend_enrollment_on_payment_paid nunca
-          // extiende expires_at para un pago registrado directo como 'paid'.
-          // Un cobro único va SIN plan (no extiende vigencia), con su
-          // categoría y exento del índice de período (lib/manualPaymentCharge).
-          ...chargeFields,
-          amount: numericAmount,
-          concept,
-          status: 'paid',
-          payment_method: paymentMethod === 'cash' ? 'cash' : 'transfer',
-          payment_channel: paymentMethod === 'cash' ? 'cash' : 'transfer',
-          payment_type: 'one_time',
-          payment_date: pickedDay(),
-          due_date: pickedDay(),
-          approved_by: user.id,
-          approved_at: new Date().toISOString(),
-          reference,
-          ...(c ? { notes: lineaRecibido(c) } : {}),
-          amount_paid: numericAmount,
-          // Periodo solo en INSERT. En el UPDATE se respeta el que ya trae el
-          // cobro pendiente: pisarlo colisiona con uniq_payment_active_period_*.
-          period_year: periodApplies && period ? period.year : null,
-          period_month: periodApplies && period ? period.month : null,
-          ...receiptFields,
-        } as any);
+        const { error: insertError } = await supabase.from('payments').insert(newChargeRow(
+          newChargeCategory, concept, numericAmount, reference,
+          periodApplies && period ? period : null, receiptFields,
+        ) as any);
 
         if (insertError) {
           // 23505: ya existe un cobro para este atleta+período (el finder de
@@ -893,6 +1071,24 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
         }
       }
 
+      // «También pagar el mes siguiente»: el primer pago ya quedó escrito. Si este
+      // falla NO se oculta: se avisa cuál quedó hecho y cuál no.
+      let nextDone = false;
+      let nextFailure: { title: string; description: string } | null = null;
+      const nextLabel = nextPeriod ? formatPeriodLabel(nextPeriod.year, nextPeriod.month) : '';
+      const firstLabel = nextBase ? formatPeriodLabel(nextBase.year, nextBase.month) : '';
+      if (extraOn && nextPeriod && nextBase) {
+        const { error: secondErr } = await supabase.from('payments').insert(newChargeRow(
+          'mensualidad', `Mensualidad ${nextLabel}`, nextAmountNum, `${reference}-2`, nextPeriod, {},
+        ) as any);
+        if (secondErr) {
+          console.error(secondErr);
+          nextFailure = partialFailureMessage(firstLabel, nextLabel, secondErr as any);
+        } else {
+          nextDone = true;
+        }
+      }
+
       // Notificar al padre o al atleta (si tienen cuenta)
       const recipientId = selectedStudent.parent_id || userId;
       if (recipientId) {
@@ -903,7 +1099,7 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
             : paymentMethod === 'cash' ? '✅ Pago en efectivo registrado' : '✅ Transferencia registrada',
           p_message: abonoInfo
             ? `${schoolName || 'La escuela'} registró un abono de ${formatCurrency(numericAmount)} por ${concept}. Saldo pendiente: ${formatCurrency(abonoInfo.saldo)}.`
-            : `${schoolName || 'La escuela'} registró tu pago de ${formatCurrency(numericAmount)} por ${concept}.`,
+            : `${schoolName || 'La escuela'} registró tu pago de ${formatCurrency(numericAmount)} por ${concept}${nextDone ? ` y de ${formatCurrency(nextAmountNum)} por Mensualidad ${nextLabel}` : ''}.`,
           p_type: abonoInfo ? 'payment' : 'success',
           p_link: '/my-payments'
         });
@@ -925,7 +1121,11 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
       }
 
       const methodLabel = paymentMethod === 'cash' ? 'en efectivo' : 'por transferencia';
-      toast(abonoInfo
+      if (nextFailure) {
+        toast({ ...nextFailure, variant: 'destructive' });
+      } else if (nextDone) {
+        toast({ title: 'Se registraron 2 pagos', description: `${firstLabel}: ${formatCurrency(numericAmount)} y ${nextLabel}: ${formatCurrency(nextAmountNum)}.` });
+      } else toast(abonoInfo
         ? {
             title: 'Abono registrado',
             description: `Se registró un abono ${methodLabel} de ${formatCurrency(numericAmount)}. Queda un saldo de ${formatCurrency(abonoInfo.saldo)}.`,
@@ -948,6 +1148,11 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
           description: 'Este soporte ya está vinculado a otro pago de la escuela. Revísalo en Validación de Cobros antes de volver a registrarlo.',
           variant: 'destructive',
         });
+      } else if (mensajeErrorRegistroPago(err)) {
+        // Un cobro: confirmar el resto necesita la lectura del comprobante.
+        const libro = mensajeErrorRegistroPago(err, { casillaVisible: mostrarConfirmacion, puedeConfirmar: lecturaComprobante !== null })!;
+        if (libro.pideConfirmar && !mostrarConfirmacion) setExcesoForzado(true);
+        toast({ title: libro.titulo, description: libro.descripcion, variant: 'destructive' });
       } else {
         toast({ title: 'Error al reportar', description: err.message, variant: 'destructive' });
       }
@@ -973,6 +1178,8 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
     setAthletePopoverOpen(false);
     setPeriod(null);
     setPeriodSuggested(null);
+    setAlsoNext(false);
+    setNextAmount('');
     setWantsEInvoice(false);
     setPayerDianState(null);
     clearReceipt();
@@ -1226,7 +1433,7 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
               )}
 
               {/* Pagar varios cobros a la vez. */}
-              {multiCandidates.length > 1 && (
+              {(multiCandidates.length > 1 || hermanasPending.length > 0) && (
                 <button
                   type="button"
                   className="text-[11px] font-bold text-primary underline-offset-2 hover:underline"
@@ -1238,6 +1445,27 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
                 >
                   {multiMode ? 'Volver a pagar un solo cobro' : 'Pagar varios cobros a la vez'}
                 </button>
+              )}
+
+              {/* Hermana sin vincular: se vincula aquí mismo (link_siblings) y la lista se recarga. */}
+              {esMenor && selectedAthleteId && schoolId && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="cyp-vincular-hermana"
+                    className="block text-[11px] font-bold text-primary underline-offset-2 hover:underline"
+                    onClick={() => setShowVincular(v => !v)}
+                  >
+                    {showVincular ? 'Ocultar vínculo de hermanas' : '¿Falta una hermana? Vincúlala'}
+                  </button>
+                  {showVincular && (
+                    <SiblingFamilySection
+                      schoolId={schoolId}
+                      childId={selectedAthleteId}
+                      onChanged={() => setHermanasKey(k => k + 1)}
+                    />
+                  )}
+                </>
               )}
 
               {multiMode && (
@@ -1272,6 +1500,34 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
                       </label>
                     ))}
                   </div>
+                  {hermanasPending.length > 0 && (
+                    <div className="space-y-1 border-t border-border/40 pt-2" data-testid="cyp-hermanas">
+                      <p className="text-[11px] font-bold">¿Este pago también es de sus hermanas?</p>
+                      {hermanas.filter(h => hermanasPending.some(p => p.child_id === h.child_id)).map(h => (
+                        <div key={h.child_id} className="space-y-1">
+                          <p className="text-[11px] font-black text-muted-foreground">{h.full_name}</p>
+                          {hermanasPending.filter(p => p.child_id === h.child_id).map(p => (
+                            <label key={p.id} className="flex items-start gap-2 rounded-lg p-1.5 text-xs cursor-pointer hover:bg-muted/40">
+                              <input
+                                type="checkbox"
+                                className="mt-0.5 h-4 w-4"
+                                data-testid={`cyp-hermana-cobro-${p.id}`}
+                                checked={selectedIds.includes(p.id)}
+                                onChange={() => toggleSelected(p.id)}
+                              />
+                              <span className="flex-1">
+                                <span className="block font-medium">{p.concept}</span>
+                                <span className="block text-muted-foreground">
+                                  {formatCurrency(Number(p.amount) || 0)} · Vence {format(new Date(p.due_date), 'd MMM yyyy', { locale: es })}
+                                  {p.status === 'overdue' ? ' · atrasado' : ''}
+                                </span>
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div className="flex items-center justify-between border-t border-border/40 pt-2 text-sm font-black">
                     <span>Total a registrar ({selectedMulti.length})</span>
                     <span>{formatCurrency(multiTotal)}</span>
@@ -1280,6 +1536,30 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
                     <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400">
                       Incluye recargo por mora: {formatCurrency(multiLateFee)}
                     </p>
+                  )}
+                  {esMenor && selectedMulti.length > 0 && (
+                    <div className="space-y-1 border-t border-border/40 pt-2" data-testid="cyp-monto-recibido">
+                      <Label htmlFor="monto-recibido" className="text-[11px] font-bold">Monto recibido ($ COP)</Label>
+                      <NumberStepper
+                        value={recibidoManual === '' ? recibidoSugerido : recibidoManual}
+                        onChange={setRecibidoManual}
+                        step={500}
+                        min={0}
+                        unit="COP"
+                        className="h-10"
+                      />
+                      {ocrMonto != null && Math.round(ocrMonto) !== Math.round(multiTotal) && (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-400" data-testid="cyp-recibido-ocr">
+                          El comprobante dice {formatCurrency(Math.round(ocrMonto))} y los cobros suman {formatCurrency(multiTotal)}. Revisa que el monto recibido sea el correcto.
+                        </p>
+                      )}
+                      {recibidoMenor && (
+                        <p className="text-[11px] font-bold text-destructive" data-testid="cyp-recibido-menor">{MENSAJE_RECIBIDO_MENOR}</p>
+                      )}
+                      {avisoSaldo && (
+                        <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400" data-testid="cyp-aviso-reparto">{avisoSaldo}</p>
+                      )}
+                    </div>
                   )}
                   <p className="text-[10px] text-muted-foreground">
                     Cada cobro se registra por su propio valor (ya con descuento y mora). Si alguno falla, no se registra ninguno.
@@ -1587,6 +1867,48 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
             </div>
           </div>
 
+          {/* Pagar también el mes siguiente (segundo cobro Mensualidad, mismo diálogo). */}
+          {!multiMode && nextBase && (
+            <div className="space-y-2 rounded-xl border border-border/40 bg-muted/20 p-3" data-testid="pagar-mes-siguiente">
+              <label className={cn('flex items-start gap-2', nextUnavailable ? 'opacity-60' : 'cursor-pointer')}>
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4"
+                  checked={alsoNext}
+                  disabled={!!nextUnavailable || loading}
+                  onChange={(e) => {
+                    setAlsoNext(e.target.checked);
+                    if (e.target.checked && nextAmount === '' && nextSuggested > 0) setNextAmount(nextSuggested);
+                  }}
+                />
+                <span className="text-[11px]">
+                  <span className="font-bold block">
+                    También pagar el mes siguiente{nextPeriod ? ` (${formatPeriodLabel(nextPeriod.year, nextPeriod.month)})` : ''}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {nextUnavailable ?? 'Registra además una Mensualidad del mes siguiente, con su propio monto.'}
+                  </span>
+                </span>
+              </label>
+              {extraOn && nextPeriod && (
+                <>
+                  <NumberStepper value={nextAmount} onChange={setNextAmount} step={10000} min={0} unit="COP" className="h-12" />
+                  {extraInvalid ? (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">Escribe el monto del mes siguiente.</p>
+                  ) : (
+                    <p className="text-[11px] font-bold" data-testid="resumen-dos-pagos">
+                      {nextMonthSummary(
+                        { period: nextBase, amount: receivedAmount },
+                        { period: nextPeriod, amount: nextAmountNum },
+                        formatCurrency,
+                      )}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
           {/* Sin comprobante: quién del equipo recibió la plata (cómo y cuándo ya están arriba). */}
           {needsReceivedBy && (
             <RecibidoSinComprobanteCampos
@@ -1642,6 +1964,46 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
             </label>
           )}
 
+          {/* Libro de comprobantes: se registra más de lo que dice el comprobante. */}
+          {mostrarConfirmacion && (
+            <div className="space-y-2 rounded-lg border border-amber-400/40 bg-amber-500/10 p-3" data-testid="confirmar-otro-medio">
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4"
+                  checked={confirmaOtroMedio}
+                  onChange={(e) => setConfirmaOtroMedio(e.target.checked)}
+                />
+                <span className="text-[11px] text-amber-700 dark:text-amber-400">
+                  <span className="font-bold block">
+                    {excesoComprobante > 0 && lecturaComprobante !== null
+                      ? <>El comprobante dice {formatCurrency(lecturaComprobante)} y vas a registrar {formatCurrency(montoARegistrar)}</>
+                      : <>Ese comprobante ya acreditó una parte en este u otro cobro: lo que queda no alcanza para {formatCurrency(montoARegistrar)}</>}
+                  </span>
+                  {excesoComprobante > 0
+                    ? <>Confirmo que el resto ({formatCurrency(excesoComprobante)}) llegó por otro medio: otra transferencia o efectivo.</>
+                    : <>Confirmo que el resto llegó por otro medio: otra transferencia o efectivo.</>}
+                  El comprobante cuenta solo por lo que dice; el resto queda registrado como «otro medio» con tu nota.
+                </span>
+              </label>
+              {confirmaOtroMedio && (
+                <>
+                  <Input
+                    value={notaOtroMedio}
+                    onChange={(e) => setNotaOtroMedio(e.target.value)}
+                    maxLength={300}
+                    placeholder="¿Cómo llegó el resto? Ej.: dos transferencias, el resto en efectivo"
+                    className="h-10 text-sm"
+                    aria-label="Cómo llegó el resto"
+                  />
+                  {!notaValida(notaOtroMedio) && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">Escribe cómo llegó el resto (mínimo 5 caracteres).</p>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
           <Button
             className={cn(
               "w-full h-14 mt-4 font-black uppercase tracking-widest text-sm shadow-xl transition-all gap-3",
@@ -1649,7 +2011,7 @@ export function RegisterCashPaymentModal({ open, onOpenChange, onSuccess, initia
                 ? "bg-emerald-500 hover:bg-emerald-600 shadow-emerald-500/20"
                 : "bg-blue-500 hover:bg-blue-600 shadow-blue-500/20"
             )}
-            disabled={loading || (multiMode && selectedMulti.length === 0) || (amountDiffersFromCharge && !confirmAmountChange)}
+            disabled={loading || (multiMode && selectedMulti.length === 0) || (multiMode && recibidoMenor) || (amountDiffersFromCharge && !confirmAmountChange) || faltaConfirmarExceso || extraInvalid}
             onClick={multiMode ? handleSaveMulti : handleSave}
           >
             {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <CheckCircle2 className="h-5 w-5" />}

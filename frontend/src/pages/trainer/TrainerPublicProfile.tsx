@@ -82,8 +82,8 @@ export default function TrainerPublicProfile() {
       <div className="min-h-screen flex flex-col items-center justify-center bg-background p-4 text-center">
         <p className="text-2xl font-bold mb-2">Perfil no encontrado</p>
         <p className="text-muted-foreground mb-6">Este entrenador aún no ha publicado su perfil.</p>
-        <Link to="/explore">
-          <Button variant="outline">Explorar SportMaps</Button>
+        <Link to="/">
+          <Button variant="outline">Conocer SportMaps</Button>
         </Link>
       </div>
     );
@@ -100,10 +100,10 @@ export default function TrainerPublicProfile() {
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-background/80 to-transparent" />
         <div className="absolute top-4 left-4">
-          <Link to="/explore">
+          <Link to="/">
             <Button size="sm" variant="outline" className="gap-2 bg-background/80 backdrop-blur">
               <ChevronLeft className="h-4 w-4" />
-              Volver
+              SportMaps
             </Button>
           </Link>
         </div>
@@ -176,11 +176,14 @@ export default function TrainerPublicProfile() {
                     Horarios disponibles
                   </h2>
                   <div className="space-y-3">
-                    {['Domingo','Lunes','Martes','Miércoles','Jueves','Viernes','Sábado'].map((day, idx) => {
-                      const slots = availability.filter((a: any) => a.day_of_week === idx);
+                    {/* day_of_week es ISO (1=Lunes … 7=Domingo), igual que el BFF (trainer/availability.ts).
+                        Antes se leía 0-6 y los domingos (7) no salían nunca. 0 se acepta como domingo por datos viejos. */}
+                    {['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo'].map((day, i) => {
+                      const iso = i + 1;
+                      const slots = availability.filter((a: any) => a.day_of_week === iso || (iso === 7 && a.day_of_week === 0));
                       if (slots.length === 0) return null;
                       return (
-                        <div key={idx} className="flex items-start gap-3">
+                        <div key={iso} className="flex items-start gap-3">
                           <span className="text-xs font-semibold w-24 text-muted-foreground pt-1 shrink-0">
                             {day}
                           </span>
