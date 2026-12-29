@@ -145,6 +145,7 @@ const ResultsPage = lazy(() => import("./pages/ResultsPage"));
 const PartidoPage = lazy(() => import("./pages/PartidoPage"));
 const PartidoEnVivoPage = lazy(() => import("./pages/PartidoEnVivoPage"));
 const CoachReportsPage = lazy(() => import("./pages/CoachReportsPage"));
+const HerramientasPage = lazy(() => import("./pages/HerramientasPage"));
 const CoachTeamPostTrainingReportPage = lazy(() => import("./pages/CoachTeamPostTrainingReportPage"));
 const CoachEvaluationsPage = lazy(() => import("./pages/CoachEvaluationsPage"));
 const AnnouncementsPage = lazy(() => import("./pages/AnnouncementsPage"));
@@ -761,6 +762,8 @@ const App = () => (
                           </ModuleGate>
                         } />
                       )}
+                      <Route path="herramientas" element={<HerramientasPage />} />
+                      <Route path="herramientas/:slug" element={<HerramientasPage />} />
                       <Route path="coach-reports" element={<CoachReportsPage />} />
                       <Route path="coach-reports/entreno-equipo" element={<CoachTeamPostTrainingReportPage />} />
                       <Route path="evaluations" element={<RutaRetirada><CoachEvaluationsPage /></RutaRetirada>} />

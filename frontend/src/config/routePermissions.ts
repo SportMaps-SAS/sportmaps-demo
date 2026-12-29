@@ -103,6 +103,7 @@ export const ROLE_ROUTES: Record<string, RoutePermission> = {
     '/partido-en-vivo/:matchId': { allowedRoles: ['coach', 'school', 'admin', 'school_admin', 'super_admin'], description: 'Partido en vivo: pantalla de cancha (flag live_match_enabled)' },
     '/partidos/:matchId': { allowedRoles: ['coach', 'school', 'admin', 'school_admin', 'super_admin'], description: 'Pantalla del partido: programar, convocar, resultado, evaluar y reporte' },
     '/training-plans': { allowedRoles: ['coach', 'school', 'admin', 'school_admin', 'super_admin'], description: 'Métricas y rendimiento' },
+    '/herramientas': { allowedRoles: ['coach', 'school', 'admin', 'school_admin', 'super_admin', 'personal_trainer'], description: 'Herramientas: calculadoras de entrenamiento y costos' },
     '/coach-reports': { allowedRoles: ['coach'], requiredPermission: 'reports:create', description: 'Reportes (coach)' },
     '/evaluations': { allowedRoles: ['coach'], description: 'Evaluaciones' },
     '/announcements': { allowedRoles: ['coach', 'community_manager'], description: 'Anuncios a familias (coach y community manager)' },

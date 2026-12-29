@@ -54,7 +54,7 @@ const ENTRADAS: readonly EntradaV2[] = [
     titulo: 'Entrenadores', icono: ClipboardCheck,
     hijos: [
       '/seguimiento-deportivo', '/seguimiento-deportivo?calificar=1', '/teams', '/school-sports',
-      '/training-plans', '/school/routines', '/informe-mensual',
+      '/training-plans', '/school/routines', '/herramientas', '/informe-mensual',
     ],
   },
   {
