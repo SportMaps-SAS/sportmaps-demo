@@ -4,6 +4,7 @@ import {
     PREVIEW_DEBOUNCE_MS,
     rateLimitRetryDelayMs,
     shouldRequestPreview,
+    vencimientoInvalido,
     adjustmentLabel,
     buildMultiRequest,
     buildSingleRequest,
@@ -579,5 +580,32 @@ describe('horas adicionales vendidas por adelantado', () => {
         const calc = computeSingle({ pending: [], lines, global: null, paymentOn: false });
         const body = buildSingleRequest({ athlete: { type: 'child', id: 'a' }, newAthlete: null, pending: [], lines, global: null, payment: null, calc });
         expect(body.lines[0]).not.toHaveProperty('extra_hours');
+    });
+});
+
+
+describe('recargo por mora opcional al crear una mensualidad vencida', () => {
+    const hoy = '2026-12-28';
+    it('la mensualidad admite un vencimiento ya pasado; los demás cobros no', () => {
+        expect(vencimientoInvalido({ category: 'mensualidad', due_date: '2026-12-01' }, hoy)).toBe(false);
+        expect(vencimientoInvalido({ category: 'torneo', due_date: '2026-12-01' }, hoy)).toBe(true);
+        expect(vencimientoInvalido({ category: 'torneo', due_date: hoy }, hoy)).toBe(false);
+        expect(vencimientoInvalido({ category: 'mensualidad', due_date: '' }, hoy)).toBe(true);
+    });
+    it('la mensualidad no puede vencer hace más de 366 días', () => {
+        expect(vencimientoInvalido({ category: 'mensualidad', due_date: '2025-12-27' }, hoy)).toBe(false);
+        expect(vencimientoInvalido({ category: 'mensualidad', due_date: '2025-12-01' }, hoy)).toBe(true);
+    });
+    it('por defecto se cobra: el payload no manda cobrar_mora', () => {
+        const l = newLineDraft({ category: 'mensualidad', due_date: '2026-12-01', amount: 100_000, period: { year: 2026, month: 12 } });
+        expect(l.cobrar_mora).toBe(true);
+        expect(buildMultiRequest({ target: { kind: 'list', ids: [] }, athletes: [], lines: [l], global: null }).lines[0].cobrar_mora).toBeUndefined();
+    });
+    it('desmarcado viaja cobrar_mora=false, solo en mensualidad', () => {
+        const m = newLineDraft({ category: 'mensualidad', due_date: '2026-12-01', amount: 100_000, period: { year: 2026, month: 12 }, cobrar_mora: false });
+        const t = newLineDraft({ category: 'torneo', due_date: '2026-12-30', amount: 50_000, cobrar_mora: false });
+        const b = buildMultiRequest({ target: { kind: 'list', ids: [] }, athletes: [], lines: [m, t], global: null });
+        expect(b.lines[0].cobrar_mora).toBe(false);
+        expect(b.lines[1].cobrar_mora).toBeUndefined();
     });
 });

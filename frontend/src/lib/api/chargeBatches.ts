@@ -78,6 +78,8 @@ export interface ChargeLinePayload {
     extra_hours?: number;
     discount?: DiscountPayload;
     exonerate?: { reason_text: string };
+    /** `false` = no cobrar el recargo por mora con el que nacería esta mensualidad vencida. */
+    cobrar_mora?: boolean;
     /**
      * Supuesto de contrato: §7.3 paso 9d dice «cada línea con pay_amount > 0»
      * pero el zod de §9.2 solo lo declara en PendienteSel. Se manda también en
@@ -221,6 +223,10 @@ export interface PreviewLine {
     pay_amount?: number;
     /** Mora con la que NACE una mensualidad nueva (vencimiento ya pasado y mora activa en la escuela). */
     late_fee?: number;
+    /** Lo que valdría la mora aunque la escuela decida no cobrarla (para mostrar el renglón con su interruptor). */
+    late_fee_potential?: number;
+    /** La escuela desmarcó «Cobrar recargo»: la línea nace sin mora. */
+    late_fee_omitted?: boolean;
     resulting_status?: 'pending' | 'paid' | 'partial' | 'cancelled';
     tags?: AdjustmentTag[];
     warnings?: string[];
@@ -851,6 +857,8 @@ export function normalizePreview(r: any): ChargeBatchPreview {
             amount_after: num(it.amount_after ?? it.amount),
             pay_amount: num(it.pay_amount),
             late_fee: num(it.late_initial),
+            late_fee_potential: num(it.late_potential),
+            late_fee_omitted: it.mora_omitida === true,
             resulting_status: it.resulting_status ?? it.status,
             warnings: Array.isArray(it.warnings) ? it.warnings : [],
         })),

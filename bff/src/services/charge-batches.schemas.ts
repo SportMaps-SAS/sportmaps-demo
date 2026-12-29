@@ -83,6 +83,12 @@ export const Linea = z.object({
     discount: Descuento.optional(),
     exonerate: Exoneracion.optional(),
     /**
+     * Mensualidad vencida: `false` = la escuela decide NO cobrar el recargo por mora
+     * con el que nacería (queda anotado para que el job nocturno tampoco lo sume).
+     * Ausente = se cobra si la escuela tiene la mora activa.
+     */
+    cobrar_mora: z.boolean().optional(),
+    /**
      * Solo modo un atleta con «Ya lo pagaron»: cuánto se recibió de ESTA línea
      * nueva (§7.3 paso 9d, caso mixto T20 «torneo pagado + mensualidad sin
      * pagar»). Ausente o 0 = la línea nace pendiente. §9.2 no lo nombra en
