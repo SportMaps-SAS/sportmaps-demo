@@ -37,6 +37,7 @@ function fakeDb(fuente: () => Record<string, Fila[]>, registrar?: (t: string) =>
                     return b;
                 },
                 order() { return b; },
+                limit() { return b; },
                 maybeSingle() { return Promise.resolve({ data: filas[0] ?? null, error: null }); },
                 then(ok: any, ko: any) { return Promise.resolve({ data: filas, error: null }).then(ok, ko); },
             };
@@ -215,3 +216,46 @@ describe('GET /fichas/periodo/:periodoId/tablero (U4)', () => {
     });
 });
 
+describe('GET /fichas/pendientes (U4)', () => {
+    const rutaP = (esc = ESCUELA) => `/pendientes?school_id=${esc}`;
+    const abierto = () => {
+        h.tablas.ficha_jugador_periodos = [{
+            id: PER, school_id: ESCUELA, team_id: EQUIPO, nombre: 'T3', califica: true, estado: 'abierto',
+            ventana_abre: '2000-01-01', ventana_cierra: '2999-01-01',
+        }];
+        h.tablas.ficha_jugador_evaluaciones = [];
+    };
+
+    it('sin sesión → 401; sin school_id → 400', async () => {
+        expect((await pedir(rutaP(), null)).status).toBe(401);
+        expect((await pedir('/pendientes')).status).toBe(400);
+    });
+
+    it('flag apagado → lista vacía y NADA leído con service_role', async () => {
+        h.flag = false;
+        abierto();
+        const r = await pedir(rutaP());
+        expect(r.status).toBe(200);
+        expect(r.json.pendientes).toEqual([]);
+        expect(h.lecturas).toEqual([]);
+    });
+
+    it('periodo abierto con ventana abierta → conteos por equipo, sin caché y sin datos del deportista', async () => {
+        abierto();
+        h.tablas.teams = [{ id: EQUIPO, school_id: ESCUELA, name: 'Sub-14', sport: 'voleibol' }];
+        const r = await pedir(rutaP());
+        expect(r.status).toBe(200);
+        expect(r.cache).toContain('no-store');
+        expect(r.json.pendientes).toHaveLength(1);
+        expect(r.json.pendientes[0]).toMatchObject({ equipo: 'Sub-14', total: 1, firmadas: 0, faltan: 1, vencido: false });
+        expect(JSON.stringify(r.json)).not.toMatch(/Valentina|1020304050|asma|date_of_birth/);
+    });
+
+    it('si la RLS no deja ver ningún periodo → lista vacía', async () => {
+        abierto();
+        h.periodoVisible = false;
+        const r = await pedir(rutaP());
+        expect(r.json.pendientes).toEqual([]);
+        h.periodoVisible = true;
+    });
+});

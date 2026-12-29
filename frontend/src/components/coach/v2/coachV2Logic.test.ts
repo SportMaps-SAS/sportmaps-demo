@@ -137,6 +137,24 @@ describe('pendientes', () => {
     expect(p[2].detalle).toBe('Sub 11 contra Club Los Andes · 10:30 a. m.');
   });
 
+  it('la ficha por calificar va primero, con plazo y enlace directo al equipo y periodo', () => {
+    const ficha = { periodoId: 'p1', periodo: 'Trimestre 4', teamId: 't11', equipo: 'Sub 11', ventanaCierra: '2026-10-20', vencido: false, total: 19, faltan: 7 };
+    const p = construirPendientes({ ...base, puedePublicar: false, fichas: [ficha] });
+    expect(p[0]).toMatchObject({
+      id: 'ficha:p1',
+      titulo: 'Califica el progreso de Sub 11',
+      detalle: 'Trimestre 4 · faltan 7 de 19 · cierra el 20 de octubre',
+      cta: 'Calificar',
+      href: '/calificar-progreso?equipo=t11&periodo=p1',
+    });
+    const tarde = construirPendientes({ ...base, puedePublicar: false, fichas: [{ ...ficha, vencido: true }] })[0];
+    expect(tarde.titulo).toBe('Te falta calificar el progreso de Sub 11');
+    expect(tarde.detalle).toBe('Trimestre 4 · faltan 7 de 19 · ya pasó el plazo');
+    expect(construirPendientes({ ...base, puedePublicar: false, fichas: [{ ...ficha, faltan: 0 }] }).some((x) => x.id.startsWith('ficha:'))).toBe(false);
+    expect(construirPendientes({ ...base, puedePublicar: false }).some((x) => x.id.startsWith('ficha:'))).toBe(false);
+    expect(construirPendientes({ ...base, puedePublicar: false, fichas: [ficha], ocultos: ['ficha:p1'] }).some((x) => x.id === 'ficha:p1')).toBe(false);
+  });
+
   it('si la escuela no deja publicar al profe, no aparece el informe', () => {
     expect(construirPendientes({ ...base, puedePublicar: false }).some((x) => x.id.startsWith('inf:'))).toBe(false);
   });

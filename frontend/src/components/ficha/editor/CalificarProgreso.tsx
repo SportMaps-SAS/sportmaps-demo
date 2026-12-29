@@ -4,6 +4,7 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { CalendarPlus, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -37,10 +38,15 @@ export function CalificarProgreso() {
     [esAdmin, teams, equiposCoach.data],
   );
 
+  // Desde una tarjeta del Hoy llega /calificar-progreso?equipo=…&periodo=…: abre directo ahí.
+  const [params] = useSearchParams();
+  const equipoPedido = params.get('equipo');
+  const periodoPedido = params.get('periodo');
   const [teamId, setTeamId] = useState<string>('');
   useEffect(() => {
-    if (!teamId && equipos.length) setTeamId(equipos[0].id);
-  }, [equipos, teamId]);
+    if (teamId || !equipos.length) return;
+    setTeamId(equipos.some((e) => e.id === equipoPedido) ? (equipoPedido as string) : equipos[0].id);
+  }, [equipos, teamId, equipoPedido]);
 
   const qc = useQueryClient();
   const periodos = useQuery({
@@ -52,8 +58,11 @@ export function CalificarProgreso() {
   useEffect(() => {
     const lista = periodos.data ?? [];
     if (!lista.length) { setPeriodoId(''); return; }
-    if (!lista.some((p) => p.id === periodoId)) setPeriodoId(periodoPorDefecto(lista, new Date().toISOString().slice(0, 10))?.id ?? '');
-  }, [periodos.data, periodoId]);
+    if (!lista.some((p) => p.id === periodoId)) {
+      const pedido = teamId === equipoPedido ? lista.find((p) => p.id === periodoPedido) : undefined;
+      setPeriodoId(pedido?.id ?? periodoPorDefecto(lista, new Date().toISOString().slice(0, 10))?.id ?? '');
+    }
+  }, [periodos.data, periodoId, teamId, equipoPedido, periodoPedido]);
 
   if (!schoolId) return <SectionSkeleton rows={2} label="Cargando tu escuela" />;
   if (!esAdmin && equiposCoach.isLoading) return <SectionSkeleton rows={2} label="Cargando tus equipos" />;

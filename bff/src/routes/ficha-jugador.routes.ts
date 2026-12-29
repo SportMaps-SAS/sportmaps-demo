@@ -22,6 +22,7 @@ import { optionalAuth } from '../middlewares/authMiddleware';
 import { userClient } from '../utils/userClient';
 import { armarFicha, type NivelFicha, type SubjectType } from '../services/ficha-jugador.service';
 import { armarTablero } from '../services/ficha-tablero.service';
+import { armarPendientes } from '../services/ficha-pendientes.service';
 
 const router = Router();
 
@@ -68,6 +69,39 @@ router.get('/periodo/:periodoId/tablero', requireSesion, async (req: Request, re
         const tablero = await armarTablero(supabase, { schoolId: school.data, periodo: fila as any });
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.json(tablero);
+    } catch (err) {
+        next(err);
+    }
+});
+
+/**
+ * U4 — «Qué me falta calificar» (tarjetas del Hoy del entrenador):
+ *   GET /api/v1/fichas/pendientes?school_id=<uuid>
+ * Los periodos se leen con la RLS del USUARIO (el entrenador solo ve los de sus equipos; la
+ * administración, los de la escuela). Devuelve solo conteos por equipo y periodo.
+ */
+router.get('/pendientes', requireSesion, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const school = Id.safeParse(req.query.school_id);
+        if (!school.success) return res.status(400).json({ error: 'school_id_requerido' });
+
+        const uc = userClient(req);
+        const { data: ajustes } = await uc.from('school_settings')
+            .select('ficha_tecnica_enabled').eq('school_id', school.data).maybeSingle();
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        if (!(ajustes as any)?.ficha_tecnica_enabled) return res.json({ pendientes: [] });
+
+        const hoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+        const { data: periodos, error } = await uc.from('ficha_jugador_periodos')
+            .select('id, school_id, team_id, nombre, ventana_abre, ventana_cierra')
+            .eq('school_id', school.data).eq('califica', true).eq('estado', 'abierto')
+            .lte('ventana_abre', hoy).order('ventana_cierra', { ascending: true }).limit(24);
+        if (error) {
+            req.log?.error({ err: error }, 'lectura de periodos pendientes falló');
+            return res.status(500).json({ error: 'no_se_pudo_autorizar' });
+        }
+        const pendientes = await armarPendientes(supabase, { schoolId: school.data, periodos: (periodos ?? []) as any[], hoy });
+        res.json({ pendientes });
     } catch (err) {
         next(err);
     }

@@ -42,6 +42,27 @@ export async function firmarEvaluacion(evaluacionId: string, version: number): P
   if (error) throw error;
 }
 
+/** Un periodo de un equipo con deportistas por calificar (solo conteos; viene del BFF). */
+export interface PendienteFicha {
+  periodo_id: string;
+  periodo_nombre: string;
+  team_id: string;
+  equipo: string;
+  ventana_cierra: string;
+  vencido: boolean;
+  total: number;
+  firmadas: number;
+  borradores: number;
+  faltan: number;
+}
+
+/** «Qué me falta calificar» (tarjetas del Hoy). El BFF filtra por lo que el usuario puede ver. */
+export async function obtenerPendientes(schoolId: string): Promise<PendienteFicha[]> {
+  const q = new URLSearchParams({ school_id: schoolId });
+  const r = await bffClient.get<{ pendientes?: PendienteFicha[] }>(`/api/v1/fichas/pendientes?${q.toString()}`);
+  return r?.pendientes ?? [];
+}
+
 export async function guardarPosicion(
   schoolId: string, subjectType: SubjectType, subjectId: string, sportKey: string, positionKey: string,
 ): Promise<void> {
