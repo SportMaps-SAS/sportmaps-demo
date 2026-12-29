@@ -50,6 +50,7 @@ vi.mock('./useCoachV2Data', () => ({
   usePlanesDeHoy: () => ({ data: [], isLoading: false }),
   useInformesDelMes: () => st.informes,
   usePartidosProximos: () => ({ data: [], isLoading: false }),
+  useFichasPorCalificar: () => ({ data: [], isLoading: false }),
   useCitasDeHoy: () => ({ data: [] }),
   usePartidosEquipo: () => st.partidos,
   useConvocatoria: (matchId: string | null) => (matchId === 'm1' ? st.conv : { data: null, isLoading: false }),

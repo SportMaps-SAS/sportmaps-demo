@@ -35,6 +35,17 @@
 
 set -u
 
+# Salida de emergencia: FORZAR_BUILD=1 deja pasar el build SIEMPRE.
+#   Para qué sirve: un redeploy del mismo commit (por ejemplo, tras cambiar una variable
+#   VITE_* como VITE_TURNSTILE_SITE_KEY) no toca frontend/, así que el filtro 3 lo cancelaba
+#   y la variable nunca llegaba al bundle. Detectado 2026-12-29.
+#   Cómo se usa: ponerla en el proyecto (Settings -> Environment Variables), hacer el
+#   redeploy y QUITARLA después: con ella puesta se desactiva todo el ahorro de despliegues.
+if [ "${FORZAR_BUILD:-}" = "1" ]; then
+  echo "FORZAR_BUILD=1: se construye sin filtros."
+  exit 1
+fi
+
 case "${VERCEL_GIT_COMMIT_REF:-}" in
   main|staging|production|develop)
     ;;

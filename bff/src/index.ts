@@ -127,6 +127,7 @@ import bateriaRouter from './routes/bateria.routes';
 import fichaJugadorRouter from './routes/ficha-jugador.routes';
 import bateriaEnviosRouter from './routes/bateria-envios.routes';
 import bateriaIaRouter from './routes/bateria-ia.routes';
+import jerseyNumbersRouter from './routes/jersey-numbers.routes';
 import equipmentActaRouter from './routes/equipment.route';
 import joinQrRouter from './routes/join-qr';
 import { assertMpEnvCoherente } from './services/mercadopago.service';
@@ -599,6 +600,8 @@ app.use('/api/v1/certificates', generalLimiter, certificatesRouter);
 app.use('/api/v1/athlete-reports', generalLimiter, athleteReportsPdfRouter);
 // Batería F6: documentos e IA (spec bateria-de-pruebas §9b). Antes del de PDFs: prefijo más específico.
 app.use('/api/v1/bateria/ia', generalLimiter, bateriaIaRouter);
+// Dorsales por pool (spec numeros-de-dorsal): la autorización la hacen las RPC con la identidad del usuario.
+app.use('/api/v1/jersey-numbers', generalLimiter, jerseyNumbersRouter);
 // Informe por WhatsApp a quien no tiene cuenta (aspirantes).
 app.use('/api/v1/bateria', generalLimiter, bateriaEnviosRouter);
 app.use('/api/v1/bateria', generalLimiter, bateriaRouter);

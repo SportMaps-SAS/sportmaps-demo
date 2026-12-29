@@ -57,6 +57,7 @@ import {
   useInformesDelMes,
   usePartidosProximos,
   usePlanesDeHoy,
+  useFichasPorCalificar,
   usePresentesSesion,
   useSesionesRecientes,
   useUltimaJugada,
@@ -83,6 +84,7 @@ export function CoachHomeV2({ nombreProfe, rutas: rutasProp, hoy }: Props) {
   const planes = usePlanesDeHoy(teamIds, ahora);
   const informes = useInformesDelMes(schoolId, ahora.getFullYear(), ahora.getMonth() + 1);
   const partidos = usePartidosProximos(teamIds, ahora);
+  const fichas = useFichasPorCalificar(schoolId, teamIds);
   const citas = useCitasDeHoy(user?.id, ahora);
   const hoyIso = isoDia(ahora);
   const libre = useMemo(
@@ -149,7 +151,8 @@ export function CoachHomeV2({ nombreProfe, rutas: rutasProp, hoy }: Props) {
           <Pendientes
             ahora={ahora}
             rutas={rutas}
-            listo={!sesiones.isLoading && !informes.isLoading && !partidos.isLoading}
+            listo={!sesiones.isLoading && !informes.isLoading && !partidos.isLoading && !fichas.isLoading}
+            fichas={fichas.data ?? []}
             sinEvaluar={(sesiones.data ?? [])
               .filter((s) => s.cerrada && !s.evaluada)
               .map((s) => ({ ...s, equipo: (equipos.data ?? []).find((e) => e.id === s.teamId)?.nombre ?? 'Equipo' }))}
@@ -366,6 +369,7 @@ function Pendientes(props: {
   informes: Parameters<typeof construirPendientes>[0]['informes'];
   puedePublicar: boolean;
   partidos: Parameters<typeof construirPendientes>[0]['partidos'];
+  fichas: NonNullable<Parameters<typeof construirPendientes>[0]['fichas']>;
 }) {
   const { ahora, rutas } = props;
   const [ocultos, setOcultos] = useState<string[]>(() => leerMasTarde(ahora));
@@ -375,6 +379,7 @@ function Pendientes(props: {
     puedePublicar: props.puedePublicar,
     mes: ahora.getMonth() + 1,
     partidos: props.partidos,
+    fichas: props.fichas,
     ocultos,
     hoy: ahora,
     rutas,

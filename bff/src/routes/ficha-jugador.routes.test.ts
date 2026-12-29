@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
     nivel: 'admin' as string,
     verMedia: true,
     flag: true,
+    periodoVisible: true,
     errorNivel: null as any,
     lecturas: [] as string[],
     rpcs: [] as { fn: string; args: any }[],
@@ -29,7 +30,14 @@ function fakeDb(fuente: () => Record<string, Fila[]>, registrar?: (t: string) =>
                 in(c: string, vs: any[]) { filas = filas.filter((f) => vs.includes(f[c])); return b; },
                 gte(c: string, v: any) { filas = filas.filter((f) => f[c] >= v); return b; },
                 lte(c: string, v: any) { filas = filas.filter((f) => f[c] <= v); return b; },
+                lt(c: string, v: any) { filas = filas.filter((f) => f[c] < v); return b; },
+                or(expr: string) {
+                    const partes = expr.split(',').map((x) => x.split('.'));
+                    filas = filas.filter((f) => partes.some(([c, op, v]) => (op === 'is' ? f[c] === null || f[c] === undefined : f[c] === v)));
+                    return b;
+                },
                 order() { return b; },
+                limit() { return b; },
                 maybeSingle() { return Promise.resolve({ data: filas[0] ?? null, error: null }); },
                 then(ok: any, ko: any) { return Promise.resolve({ data: filas, error: null }).then(ok, ko); },
             };
@@ -43,7 +51,9 @@ vi.mock('../utils/userClient', () => ({
     userClient: () => ({
         from: (t: string) => (t === 'school_settings'
             ? fakeDb(() => ({ school_settings: [{ school_id: ESCUELA, ficha_tecnica_enabled: h.flag }] })).from(t)
-            : fakeDb(() => ({})).from(t)),
+            : t === 'ficha_jugador_periodos'
+                ? fakeDb(() => ({ ficha_jugador_periodos: h.periodoVisible ? h.tablas.ficha_jugador_periodos : [] })).from(t)
+                : fakeDb(() => ({})).from(t)),
         rpc: (fn: string, args: any) => {
             h.rpcs.push({ fn, args });
             if (fn === 'ficha_jugador_puede_ver') return Promise.resolve(h.errorNivel ? { data: null, error: h.errorNivel } : { data: h.nivel, error: null });
@@ -85,6 +95,7 @@ let url: string;
 beforeAll(async () => {
     const app = express();
     app.use('/api/v1/fichas', router);
+    app.use((err: any, _req: any, res: any, _next: any) => res.status(500).json({ error: String(err?.message ?? err) }));
     server = http.createServer(app);
     await new Promise<void>((r) => server.listen(0, r));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/fichas`;
@@ -163,5 +174,88 @@ describe('GET /fichas/:subjectType/:subjectId', () => {
 
     it('periodo inexistente → 404', async () => {
         expect((await pedir(ruta('&periodo=b0000000-0000-4000-8000-0000000000ff'))).status).toBe(404);
+    });
+});
+
+describe('GET /fichas/periodo/:periodoId/tablero (U4)', () => {
+    const rutaT = (id = PER, esc = ESCUELA) => `/periodo/${id}/tablero?school_id=${esc}`;
+
+    it('sin sesión → 401; periodo con id malo → 404; falta school_id → 400', async () => {
+        expect((await pedir(rutaT(), null)).status).toBe(401);
+        expect((await pedir(rutaT('no-uuid'))).status).toBe(404);
+        expect((await pedir(`/periodo/${PER}/tablero`)).status).toBe(400);
+    });
+
+    it('periodo que la RLS del usuario no deja ver → 404 y NADA leído con service_role', async () => {
+        h.periodoVisible = false;
+        const r = await pedir(rutaT());
+        expect(r.status).toBe(404);
+        expect(h.lecturas).toEqual([]);
+        h.periodoVisible = true;
+    });
+
+    it('flag apagado → 404 ficha_no_habilitada, sin leer nada', async () => {
+        h.flag = false;
+        const r = await pedir(rutaT());
+        expect(r.status).toBe(404);
+        expect(r.json.error).toBe('ficha_no_habilitada');
+        expect(h.lecturas).toEqual([]);
+    });
+
+    it('entrenador del equipo → 200 sin caché con el tablero del equipo', async () => {
+        h.tablas.ficha_jugador_perfiles = [{ school_id: ESCUELA, subject_type: 'child', subject_id: NINO, sport_key: 'generico', position_key: 'general' }];
+        h.tablas.ficha_jugador_atributos = [];
+        h.tablas.teams = [{ id: EQUIPO, school_id: ESCUELA, name: 'Sub-14', sport: 'voleibol' }];
+        const r = await pedir(rutaT());
+        expect(r.status).toBe(200);
+        expect(r.cache).toContain('no-store');
+        expect(r.json.periodo.id).toBe(PER);
+        expect(r.json.equipo.name).toBe('Sub-14');
+        expect(r.json.deportistas.map((d: any) => d.nombre)).toEqual(['Valentina Ejemplo']);
+        expect(JSON.stringify(r.json)).not.toMatch(/1020304050|asma|date_of_birth/);
+    });
+});
+
+describe('GET /fichas/pendientes (U4)', () => {
+    const rutaP = (esc = ESCUELA) => `/pendientes?school_id=${esc}`;
+    const abierto = () => {
+        h.tablas.ficha_jugador_periodos = [{
+            id: PER, school_id: ESCUELA, team_id: EQUIPO, nombre: 'T3', califica: true, estado: 'abierto',
+            ventana_abre: '2000-01-01', ventana_cierra: '2999-01-01',
+        }];
+        h.tablas.ficha_jugador_evaluaciones = [];
+    };
+
+    it('sin sesión → 401; sin school_id → 400', async () => {
+        expect((await pedir(rutaP(), null)).status).toBe(401);
+        expect((await pedir('/pendientes')).status).toBe(400);
+    });
+
+    it('flag apagado → lista vacía y NADA leído con service_role', async () => {
+        h.flag = false;
+        abierto();
+        const r = await pedir(rutaP());
+        expect(r.status).toBe(200);
+        expect(r.json.pendientes).toEqual([]);
+        expect(h.lecturas).toEqual([]);
+    });
+
+    it('periodo abierto con ventana abierta → conteos por equipo, sin caché y sin datos del deportista', async () => {
+        abierto();
+        h.tablas.teams = [{ id: EQUIPO, school_id: ESCUELA, name: 'Sub-14', sport: 'voleibol' }];
+        const r = await pedir(rutaP());
+        expect(r.status).toBe(200);
+        expect(r.cache).toContain('no-store');
+        expect(r.json.pendientes).toHaveLength(1);
+        expect(r.json.pendientes[0]).toMatchObject({ equipo: 'Sub-14', total: 1, firmadas: 0, faltan: 1, vencido: false });
+        expect(JSON.stringify(r.json)).not.toMatch(/Valentina|1020304050|asma|date_of_birth/);
+    });
+
+    it('si la RLS no deja ver ningún periodo → lista vacía', async () => {
+        abierto();
+        h.periodoVisible = false;
+        const r = await pedir(rutaP());
+        expect(r.json.pendientes).toEqual([]);
+        h.periodoVisible = true;
     });
 });

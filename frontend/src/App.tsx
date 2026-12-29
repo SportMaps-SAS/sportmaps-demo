@@ -145,6 +145,7 @@ const ResultsPage = lazy(() => import("./pages/ResultsPage"));
 const PartidoPage = lazy(() => import("./pages/PartidoPage"));
 const PartidoEnVivoPage = lazy(() => import("./pages/PartidoEnVivoPage"));
 const CoachReportsPage = lazy(() => import("./pages/CoachReportsPage"));
+const HerramientasPage = lazy(() => import("./pages/HerramientasPage"));
 const CoachTeamPostTrainingReportPage = lazy(() => import("./pages/CoachTeamPostTrainingReportPage"));
 const CoachEvaluationsPage = lazy(() => import("./pages/CoachEvaluationsPage"));
 const AnnouncementsPage = lazy(() => import("./pages/AnnouncementsPage"));
@@ -159,6 +160,7 @@ const AttendanceSupervisionPage = lazy(() => import("./pages/AttendanceSupervisi
 const AttendanceHistoryPage = lazy(() => import("./pages/AttendanceHistoryPage"));
 const CoachActivityPage = lazy(() => import("./pages/CoachActivityPage"));
 const CoachMyEvaluationsPage = lazy(() => import("./pages/CoachMyEvaluationsPage"));
+const CoachFichaPage = lazy(() => import("./pages/CoachFichaPage"));
 const ResultsOverviewPage = lazy(() => import("./pages/ResultsOverviewPage"));
 const FinancesPage = lazy(() => import("./pages/FinancesPage"));
 const AccountingPage = lazy(() => import("./pages/AccountingPage"));
@@ -286,6 +288,7 @@ const OrganizerEventRedirect = lazy(() => import("@/components/organizer/Organiz
 const OrganizerOnboardingPage = lazy(() => import("./pages/organizer/OrganizerOnboardingPage"));
 const SchoolTournamentsPage = lazy(() => import("./pages/school/SchoolTournamentsPage"));
 const SchoolEquipmentPage = lazy(() => import("./pages/school/SchoolEquipmentPage"));
+const SchoolDorsalesPage = lazy(() => import("./pages/school/SchoolDorsalesPage"));
 const CoachEquipmentPage = lazy(() => import("./pages/coach/CoachEquipmentPage"));
 const SchoolTournamentDetailPage = lazy(() => import("./pages/school/SchoolTournamentDetailPage"));
 const CreateTournamentPage = lazy(() => import("./pages/school/CreateTournamentPage"));
@@ -761,6 +764,8 @@ const App = () => (
                           </ModuleGate>
                         } />
                       )}
+                      <Route path="herramientas" element={<HerramientasPage />} />
+                      <Route path="herramientas/:slug" element={<HerramientasPage />} />
                       <Route path="coach-reports" element={<CoachReportsPage />} />
                       <Route path="coach-reports/entreno-equipo" element={<CoachTeamPostTrainingReportPage />} />
                       <Route path="evaluations" element={<RutaRetirada><CoachEvaluationsPage /></RutaRetirada>} />
@@ -810,6 +815,11 @@ const App = () => (
                       <Route path="school/equipment" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin']}>
                           <SchoolEquipmentPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="school/dorsales" element={
+                        <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin']}>
+                          <SchoolDorsalesPage />
                         </ProtectedRoute>
                       } />
                       <Route path="school/dotacion" element={
@@ -919,6 +929,12 @@ const App = () => (
                         </ProtectedRoute>
                       } />
                       {/* Evaluación de entrenadores (D5): el coach ve solo las publicadas */}
+                      {/* Ficha del deportista (U4): el entrenador califica el progreso por periodo y firma */}
+                      <Route path="calificar-progreso" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'admin', 'school_admin', 'super_admin']}>
+                          <CoachFichaPage />
+                        </ProtectedRoute>
+                      } />
                       <Route path="mis-evaluaciones" element={
                         <ProtectedRoute allowedRoles={['coach']}>
                           <CoachMyEvaluationsPage />
