@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import sharp from 'sharp';
 import type { InformeBateria, ResumenJornada } from '../services/bateria-informe.service';
 import {
-    colorTextoSobre, crearDocBateria, dibujarInformeIndividual, dibujarResumenJornada, fechaLarga, nombreCorto, numero, pct,
+    colorTextoSobre, crearDocBateria, diasJuntos, dibujarInformeIndividual, dibujarResumenJornada, fechaLarga, nombreCorto, numero, pct,
     type MarcaBateriaPdf,
 } from './bateriaPdf';
 
@@ -83,6 +83,16 @@ describe('utilidades', () => {
         expect(fechaLarga('2026-12-04T02:30:00Z')).toBe('3 de diciembre de 2026');
     });
 
+    it('varios días en una frase', () => {
+        expect(diasJuntos([])).toBe('');
+        expect(diasJuntos(['2026-12-16'])).toBe('16 de diciembre de 2026');
+        expect(diasJuntos(['2026-12-17', '2026-12-16', '2026-12-16'])).toBe('16 y 17 de diciembre de 2026');
+        expect(diasJuntos(['2026-12-16', '2026-12-17', '2026-12-18'])).toBe('16, 17 y 18 de diciembre de 2026');
+        expect(diasJuntos(['2026-11-30', '2026-12-01'])).toBe('30 de noviembre y 1 de diciembre de 2026');
+        expect(diasJuntos(['2026-12-30', '2027-01-02'])).toBe('30 de diciembre de 2026 y 2 de enero de 2027');
+        expect(diasJuntos(['no-es-fecha'])).toBe('');
+    });
+
     it('contraste del texto sobre la banda', () => {
         expect(colorTextoSobre('#111111')).toBe('#ffffff');
         expect(colorTextoSobre('#F0E000')).toBe('#111111');
@@ -133,6 +143,19 @@ describe('informe individual', () => {
         }), MONSTER_LIKE));
         expect(esPdf(pdf)).toBe(true);
         expect(paginas(pdf)).toBe(1);
+    });
+
+    it('con asistencia marcada (asistió / no asistió) y la página llena → sigue en una página', async () => {
+        for (const asistio of [true, false]) {
+            const pdf = await renderizar((doc) => dibujarInformeIndividual(doc, informe({
+                asistencia: { asistio },
+                dias_de_prueba: ['2026-12-16', '2026-12-17', '2026-12-18'],
+                asistencia_dias: asistio ? Array.from({ length: 12 }, (_, i) => ({ fecha: `2026-12-${String(i + 1).padStart(2, '0')}`, asistio: i % 3 !== 0 })) : undefined,
+                observacion_general: 'Observación larga con tildes y eñes: ñandú, acción, pingüino. '.repeat(17).slice(0, 1000),
+            }), MONSTER_LIKE));
+            expect(esPdf(pdf)).toBe(true);
+            expect(paginas(pdf)).toBe(1);
+        }
     });
 
     it('vacío (sin mediciones) también dibuja', async () => {

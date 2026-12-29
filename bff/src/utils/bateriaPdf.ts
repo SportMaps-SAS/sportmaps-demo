@@ -68,6 +68,26 @@ export function fechaLarga(valor: string | null | undefined): string {
     return `${d} de ${MESES[m - 1]} de ${a}`;
 }
 
+/**
+ * Varios días en una frase: «16 y 17 de diciembre de 2026», «30 de noviembre y 1 de diciembre de 2026».
+ * Entra AAAA-MM-DD; lo que no sea fecha se ignora.
+ */
+export function diasJuntos(fechas: string[] | null | undefined): string {
+    const ds = [...new Set((fechas ?? []).map((f) => String(f).slice(0, 10)).filter((f) => /^\d{4}-\d{2}-\d{2}$/.test(f)))].sort()
+        .map((f) => { const [a, m, d] = f.split('-').map(Number); return { a, m, d }; });
+    if (!ds.length) return '';
+    const unir = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} y ${xs[xs.length - 1]}` : xs[0]);
+    // Se agrupa por mes: dentro de un mes solo van los números.
+    const grupos: { a: number; m: number; dias: number[] }[] = [];
+    for (const x of ds) {
+        const g = grupos[grupos.length - 1];
+        if (g && g.a === x.a && g.m === x.m) g.dias.push(x.d); else grupos.push({ a: x.a, m: x.m, dias: [x.d] });
+    }
+    const unAnio = grupos.every((g) => g.a === grupos[0].a);
+    const partes = grupos.map((g) => `${unir(g.dias.map(String))} de ${MESES[g.m - 1]}${unAnio ? '' : ` de ${g.a}`}`);
+    return unAnio ? `${unir(partes)} de ${grupos[0].a}` : unir(partes);
+}
+
 function hex(c: string, fallback: string): string {
     return HEX_RE.test(c) ? c : fallback;
 }
@@ -301,6 +321,43 @@ export function dibujarInformeIndividual(doc: PDFKit.PDFDocument, inf: InformeBa
         `Prueba del ${fechaLarga(inf.jornada.fecha_prueba)}`,
     ].filter(Boolean).join('   ·   ');
     doc.fillColor(MUTED).font('Helvetica').fontSize(10).text(meta, M, y, { width: W, lineBreak: false, ellipsis: true });
+    // Días en que presentó pruebas (una convocatoria dura varios días).
+    const dias = diasJuntos(inf.dias_de_prueba);
+    if (dias) {
+        y += 15;
+        const n = (inf.dias_de_prueba ?? []).length;
+        doc.fillColor(INK).font('Helvetica-Bold').fontSize(9.5)
+            .text(n > 1 ? `Presentó pruebas en ${n} jornadas: ` : 'Presentó pruebas el ', M, y, { continued: true, lineBreak: false })
+            .font('Helvetica').text(dias, { width: W, lineBreak: false, ellipsis: true });
+    }
+    // Asistencia día por día: una pastilla por jornada (verde asistió, roja no asistió).
+    const porDia = [...(inf.asistencia_dias ?? [])].filter((a) => /^\d{4}-\d{2}-\d{2}/.test(String(a?.fecha)))
+        .sort((a, b) => a.fecha.localeCompare(b.fecha));
+    if (porDia.length) {
+        y += 16;
+        const fueron = porDia.filter((a) => a.asistio).length;
+        const titulo = `Asistencia a las jornadas: ${fueron} de ${porDia.length}`;
+        doc.fillColor(INK).font('Helvetica-Bold').fontSize(9.5).text(titulo, M, y, { lineBreak: false });
+        let x = M + doc.widthOfString(titulo) + 10;
+        const MAX = 9;
+        for (const a of porDia.slice(0, MAX)) {
+            const [, m, d] = a.fecha.slice(0, 10).split('-').map(Number);
+            const txt = `${d} ${MESES[m - 1].slice(0, 3)} · ${a.asistio ? 'Sí' : 'No'}`;
+            doc.font('Helvetica-Bold').fontSize(8);
+            const w = doc.widthOfString(txt) + 12;
+            if (x + w > M + W) break;
+            doc.roundedRect(x, y - 3, w, 14, 7).fill(a.asistio ? SEMAFORO.alto : SEMAFORO.bajo);
+            doc.fillColor('#ffffff').text(txt, x + 6, y + 0.5, { lineBreak: false });
+            x += w + 5;
+        }
+    }
+    // Asistencia a la jornada, en su propia línea (solo si el personal la marcó y no hay detalle por día).
+    if (inf.asistencia && !porDia.length) {
+        y += 15;
+        const asistio = inf.asistencia.asistio;
+        doc.fillColor(INK).font('Helvetica-Bold').fontSize(9.5).text('Asistencia a la jornada: ', M, y, { continued: true, lineBreak: false })
+            .fillColor(asistio ? SEMAFORO.alto : SEMAFORO.bajo).text(asistio ? 'Asistió' : 'No asistió', { lineBreak: false });
+    }
     y += 22;
 
     // ── Las dos cajas grandes ──
