@@ -21,6 +21,7 @@ import { supabase } from '../config/supabase';
 import { optionalAuth } from '../middlewares/authMiddleware';
 import { userClient } from '../utils/userClient';
 import { armarFicha, type NivelFicha, type SubjectType } from '../services/ficha-jugador.service';
+import { armarTablero } from '../services/ficha-tablero.service';
 
 const router = Router();
 
@@ -35,6 +36,42 @@ function requireSesion(req: Request, res: Response, next: NextFunction) {
 }
 
 const noEncontrado = (res: Response, error = 'no_encontrado') => res.status(404).json({ error });
+
+/**
+ * U4 — Tablero del periodo para el entrenador:
+ *   GET /api/v1/fichas/periodo/:periodoId/tablero?school_id=<uuid>
+ * Autoriza leyendo el periodo con la RLS del USUARIO (solo lo ven el admin de la escuela y los
+ * entrenadores del equipo): sin fila = 404. Después lee con service_role. Solo lectura: guardar y
+ * firmar van por las RPC con la sesión del navegador.
+ */
+router.get('/periodo/:periodoId/tablero', requireSesion, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const periodo = Id.safeParse(req.params.periodoId);
+        const school = Id.safeParse(req.query.school_id);
+        if (!periodo.success) return noEncontrado(res);
+        if (!school.success) return res.status(400).json({ error: 'school_id_requerido' });
+
+        const uc = userClient(req);
+        const { data: fila, error: errPeriodo } = await uc.from('ficha_jugador_periodos')
+            .select('id, school_id, team_id, nombre, tipo, inicio, fin, ventana_abre, ventana_cierra, califica, estado, attr_keys')
+            .eq('id', periodo.data).eq('school_id', school.data).maybeSingle();
+        if (errPeriodo) {
+            req.log?.error({ err: errPeriodo }, 'lectura del periodo falló');
+            return res.status(500).json({ error: 'no_se_pudo_autorizar' });
+        }
+        if (!fila) return noEncontrado(res);
+
+        const { data: ajustes } = await uc.from('school_settings')
+            .select('ficha_tecnica_enabled').eq('school_id', school.data).maybeSingle();
+        if (!(ajustes as any)?.ficha_tecnica_enabled) return noEncontrado(res, 'ficha_no_habilitada');
+
+        const tablero = await armarTablero(supabase, { schoolId: school.data, periodo: fila as any });
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.json(tablero);
+    } catch (err) {
+        next(err);
+    }
+});
 
 router.get('/:subjectType/:subjectId', requireSesion, async (req: Request, res: Response, next: NextFunction) => {
     try {

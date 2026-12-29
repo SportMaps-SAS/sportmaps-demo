@@ -127,6 +127,7 @@ export const ROLE_ROUTES: Record<string, RoutePermission> = {
     '/attendance-history': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], description: 'Histórico de asistencias' },
     '/seguimiento-deportivo': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], description: 'Seguimiento deportivo (actividad de entrenadores)' },
     '/mis-evaluaciones': { allowedRoles: ['coach'], description: 'Evaluaciones publicadas del entrenador' },
+    '/calificar-progreso': { allowedRoles: ['coach', 'school', 'admin', 'school_admin', 'super_admin'], description: 'Calificar el progreso de los deportistas por periodo (ficha)' },
     '/results-overview': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], description: 'Resumen de resultados' },
     '/finances': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin'], requiredPermission: 'finances:view', description: 'Finanzas' },
     '/dinero': { allowedRoles: ['school', 'admin', 'school_admin', 'super_admin', 'accountant'], requiredPermission: 'finances:view', description: 'Dinero (hub de finanzas V2)' },

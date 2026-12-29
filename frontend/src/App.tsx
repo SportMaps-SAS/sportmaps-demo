@@ -160,6 +160,7 @@ const AttendanceSupervisionPage = lazy(() => import("./pages/AttendanceSupervisi
 const AttendanceHistoryPage = lazy(() => import("./pages/AttendanceHistoryPage"));
 const CoachActivityPage = lazy(() => import("./pages/CoachActivityPage"));
 const CoachMyEvaluationsPage = lazy(() => import("./pages/CoachMyEvaluationsPage"));
+const CoachFichaPage = lazy(() => import("./pages/CoachFichaPage"));
 const ResultsOverviewPage = lazy(() => import("./pages/ResultsOverviewPage"));
 const FinancesPage = lazy(() => import("./pages/FinancesPage"));
 const AccountingPage = lazy(() => import("./pages/AccountingPage"));
@@ -928,6 +929,12 @@ const App = () => (
                         </ProtectedRoute>
                       } />
                       {/* Evaluación de entrenadores (D5): el coach ve solo las publicadas */}
+                      {/* Ficha del deportista (U4): el entrenador califica el progreso por periodo y firma */}
+                      <Route path="calificar-progreso" element={
+                        <ProtectedRoute allowedRoles={['coach', 'school', 'admin', 'school_admin', 'super_admin']}>
+                          <CoachFichaPage />
+                        </ProtectedRoute>
+                      } />
                       <Route path="mis-evaluaciones" element={
                         <ProtectedRoute allowedRoles={['coach']}>
                           <CoachMyEvaluationsPage />

@@ -54,6 +54,13 @@ export function rangoCorto(inicio: string, fin: string): string {
   return a.y === b.y ? `${dia(a)} – ${dia(b)} ${b.y}` : `${dia(a)} ${a.y} – ${dia(b)} ${b.y}`;
 }
 
+/** «15 jul» */
+export function fechaCorta(iso: string): string {
+  const MES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+  const [, m, d] = iso.split('-').map(Number);
+  return `${d} ${MES[m - 1]}`;
+}
+
 /** Periodos del selector: los que califican primero y más recientes arriba. */
 export function periodosParaSelector(periodos: PeriodoFicha[]): PeriodoFicha[] {
   return [...periodos].sort((x, y) => (x.inicio < y.inicio ? 1 : x.inicio > y.inicio ? -1 : 0));
