@@ -18,7 +18,7 @@ const h = vi.hoisted(() => {
     function builder(table: string) {
         const ops: string[] = [];
         const b: any = {};
-        for (const m of ['select', 'is', 'limit', 'in']) b[m] = () => { ops.push(m); return b; };
+        for (const m of ['select', 'is', 'limit', 'in', 'gte']) b[m] = () => { ops.push(m); return b; };
         b.eq = (c: string, v: unknown) => { ops.push('eq'); state.filtros.push(`${table}.${c}=${v}`); return b; };
         b.order = (_c: string, o: any) => { ops.push('order'); state.orden = o; return b; };
         b.update = (row: any) => { state.updates.push({ table, row }); return b; };
@@ -27,6 +27,8 @@ const h = vi.hoisted(() => {
             if (table === 'support_messages' && ops.includes('order')) return { data: state.historial, error: null };
             if (table === 'support_messages') return { count: 0, error: null };
             if (table === 'support_tickets' && state.statusTicket) return { data: { status: state.statusTicket }, error: null };
+            // Tope mensual de Mapi (H-20): sin uso del mes, nunca lo alcanza.
+            if (table === 'llm_usage') return { count: 0, error: null };
             return { data: null, error: null };
         };
         b.maybeSingle = async () => resolver();
@@ -39,7 +41,11 @@ const h = vi.hoisted(() => {
 vi.mock('../config/supabase', () => ({ supabase: h.supabase }));
 vi.mock('./llm.service', () => ({ chatWithTools: h.chat }));
 vi.mock('./support-diagnosis.service', () => ({ buildUserState: vi.fn(async () => ({})) }));
-vi.mock('./avisos-correo.service', () => ({ avisarTicketSoportePorCorreo: vi.fn(async () => undefined) }));
+vi.mock('./avisos-correo.service', () => ({
+    avisarTicketSoportePorCorreo: vi.fn(async () => undefined),
+    // Tope mensual (H-20): mismo cálculo que el real, sin importar el módulo completo.
+    fechaColombia: (ahora: Date | number = Date.now()) => new Date(new Date(ahora).getTime() - 5 * 3600_000).toISOString().slice(0, 10),
+}));
 vi.mock('./mapi-contexto.service', () => ({
     construirContextoMapi: vi.fn(async () => ({
         nombre: 'Carlos', roles: ['coach'], rolesVisibles: ['entrenador (coach)'],

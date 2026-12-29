@@ -182,6 +182,10 @@ export interface ArgsPausar {
 export const pausarInscripcion: HerramientaAccion<ArgsPausar> = {
     tipo: 'accion',
     nombre: 'pausar_inscripcion',
+    // Anula cobros pendientes de mensualidad (H-18, auditoría MCP/Mapi 2026-12-28): es plata,
+    // igual que cambiar_plan y dar_de_baja. Exige el piloto (MAPI_PLATA_POR o MAPI_PLATA_ESCUELAS)
+    // y hereda el tope y la ventana de WhatsApp de las acciones de plata (canal-whatsapp.ts).
+    plata: true,
     descripcion: 'PREPARA la pausa de un deportista por meses completos (vacaciones, lesión), como «Vacaciones / pausa» en Alumnos; no la ejecuta, la persona confirma. Esos meses no se cobran y se anulan sus cobros pendientes de mensualidad. Solo administración y solo si la escuela tiene la pausa activa.',
     esquema: {
         type: 'object',
@@ -392,6 +396,8 @@ export interface ArgsBaja { deportista: string; motivo: string }
 export const darDeBaja: HerramientaAccion<ArgsBaja> = {
     tipo: 'accion',
     nombre: 'dar_de_baja',
+    // Anula cobros pendientes (H-18, auditoría MCP/Mapi 2026-12-28): es plata, ver nota en pausarInscripcion.
+    plata: true,
     descripcion: 'PREPARA dar de baja (inactivar) a un deportista, como «Inactivar» en Alumnos: cancela su plan y anula sus cobros pendientes; lo pagado no se toca. No lo borra: se puede reactivar. La persona confirma. Solo administración.',
     esquema: {
         type: 'object',

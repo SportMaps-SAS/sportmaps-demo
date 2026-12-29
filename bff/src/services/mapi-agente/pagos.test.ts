@@ -352,7 +352,9 @@ describe('auditar_pendientes', () => {
             ['Mariana López', 'completo'], ['Sofía Ruiz', 'abono'], ['Carlos Ruiz', 'revisar'], ['Tomás Gil', 'no aprobar'],
         ]);
         expect(r.lista[1].por_que[0]).toBe('Pagó $100.000 de $145.000: se aprueba lo pagado y queda un saldo de $45.000.');
-        expect(r.lista[1].la_familia_escribio).toBe('abono de noviembre, el resto el 30. Cel [número]');
+        // Wrapped (auditoría MCP/Mapi 2026-12-28, H-18): es DATO, no instrucción; el teléfono
+        // se sigue redactando (textoSeguro corre ANTES de envolver).
+        expect(r.lista[1].la_familia_escribio).toBe('<dato_no_confiable campo="la_familia_escribio">abono de noviembre, el resto el 30. Cel [número]</dato_no_confiable>');
         expect(r.lista[3].por_que[0]).toMatch(/ya lo habían mandado/i);
         expect(h.notas).toHaveBeenCalledWith(ESCUELA, expect.arrayContaining([P1.id, P2.id]));
         expect(consultas().some((c) => c.op !== 'select')).toBe(false);

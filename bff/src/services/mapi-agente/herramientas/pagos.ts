@@ -54,6 +54,7 @@ import { columnaDe, normalizar, resolverDeportista, type Deportista } from '../d
 import { motivoDeLaPor, rpcPor } from '../rpc-por';
 import { fechaCorta, fechaLarga, sumarDias } from '../fechas';
 import { RechazoHerramienta, plataPermitida, type Alcance, type Herramienta, type HerramientaAccion, type HerramientaConsulta } from '../tipos';
+import { wrapUntrustedForLlm } from '../../../utils/sanitize';
 
 // ─── Comunes ────────────────────────────────────────────────────────────────
 
@@ -656,7 +657,9 @@ export const auditarPendientes: HerramientaConsulta<Record<string, never>> = {
                     comprobante: p.ocr_amount == null ? 'sin leer' : cop(p.ocr_amount),
                     propuesta,
                     por_que: porque.slice(0, 2),
-                    ...(nota ? { la_familia_escribio: textoSeguro(nota) } : {}),
+                    // textoSeguro primero: redacta números largos (teléfonos, cuentas) ANTES de envolver
+                    // como dato no confiable (H-18); wrapUntrustedForLlm por sí solo no los quita.
+                    ...(nota ? { la_familia_escribio: wrapUntrustedForLlm('la_familia_escribio', textoSeguro(nota, 160), 160) } : {}),
                 },
             };
         });

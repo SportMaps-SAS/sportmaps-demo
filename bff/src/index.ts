@@ -40,6 +40,7 @@ import reservationsAdminRouter from './routes/reservations-admin.routes';
 import reservationsCheckoutRouter from './routes/reservations-checkout.routes';
 import reservationsBatchRouter from './routes/reservations-batch.routes';
 import { reservationsJsonBody, RESERVATIONS_BATCH_BODY_LIMIT_BYTES } from './middlewares/reservationsInput';
+import { whatsappWebhookJsonBody, limitadorWebhookWhatsapp } from './middlewares/whatsappWebhookInput';
 import reservationsRouter from './routes/reservations.routes';
 import publicReservationsRouter from './routes/public-reservations.routes';
 import paymentsRouter from './routes/payments.routes';
@@ -340,6 +341,12 @@ app.use('/', admsRouter);
 app.use('/api/v1/reservations/batch', reservationsJsonBody(RESERVATIONS_BATCH_BODY_LIMIT_BYTES));
 app.use(['/api/v1/reservations', '/api/v1/reservations-admin', '/api/v1/public/reservations'], reservationsJsonBody());
 
+// Webhook de WhatsApp: cuerpo acotado a 256 KB (auditoría MCP/Mapi 2026-12-28, H-19).
+// Antes dependía del parser global de 5 MB: cualquiera podía gastar CPU parseando
+// cuerpos grandes ANTES de que el router comprobara la firma HMAC. El límite de tasa
+// va en el propio montaje de la ruta (abajo), no aquí.
+app.use('/api/v1/webhooks/whatsapp', whatsappWebhookJsonBody());
+
 app.use(express.json({
     limit: '5mb',
     verify: (req, _res, buf) => {
@@ -392,9 +399,12 @@ app.use('/api/v1/enrollments', generalLimiter, enrollmentsRouter);
 app.use('/api/v1/invitations', generalLimiter, invitationsRouter);
 app.use('/api/v1/reports', generalLimiter, reportsRouter);
 app.use('/api/v1/webhooks/wompi', wompiRouter);
-// Webhook único multi-tenant de WhatsApp Cloud API (Bloque 6). Sin generalLimiter:
-// Meta puede ráfagar; el control real es la firma HMAC + idempotencia por wa_message_id.
-app.use('/api/v1/webhooks/whatsapp', whatsappWebhookRouter);
+// Webhook único multi-tenant de WhatsApp Cloud API (Bloque 6). Sin generalLimiter
+// (Meta puede ráfagar legítimo desde sus propias IP), pero sí con un tope por IP más
+// generoso (300/min) desde la auditoría MCP/Mapi 2026-12-28 (H-19): antes cualquiera
+// podía mandar peticiones sin firma sin ningún tope. El control de fondo sigue siendo
+// la firma HMAC + idempotencia por wa_message_id; esto es defensa en profundidad.
+app.use('/api/v1/webhooks/whatsapp', limitadorWebhookWhatsapp, whatsappWebhookRouter);
 // Avisos del banco reenviados por la escuela (Resend Inbound). Sin limiter: el
 // control es la firma Svix + DKIM + idempotencia (docs/specs/conciliacion-correo-banco-dkim.md).
 app.use('/api/v1/webhooks/resend-inbound', resendInboundRouter);

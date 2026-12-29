@@ -166,7 +166,8 @@ describe('turnoAgente', () => {
         const ultimo = segunda.messages[segunda.messages.length - 1];
         expect(ultimo.role).toBe('user');
         expect(ultimo.content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 't1' });
-        expect(JSON.parse(ultimo.content[0].content).datos_del_sistema.deportistas[0]).toMatchObject({ id: `child:${NINA}`, nombre: 'Mariana López' });
+        // Wrapped (auditoría MCP/Mapi 2026-12-28, H-18): es DATO, no instrucción.
+        expect(JSON.parse(ultimo.content[0].content).datos_del_sistema.deportistas[0]).toMatchObject({ id: `child:${NINA}`, nombre: '<dato_no_confiable campo="nombre">Mariana López</dato_no_confiable>' });
         // El asistente se reenvía con sus bloques originales (no aplanado a texto).
         expect(segunda.messages[segunda.messages.length - 2]).toMatchObject({ role: 'assistant', content: [expect.objectContaining({ type: 'tool_use', id: 't1' })] });
     });

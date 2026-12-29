@@ -78,8 +78,10 @@ describe('CATALOGO', () => {
     it('las acciones que mueven plata llevan la marca (WhatsApp: vence a 10 min y tope por hora)', () => {
         const conMarca = CATALOGO.filter((h) => h.tipo === 'accion' && h.plata).map((h) => h.nombre).sort();
         expect(conMarca).toEqual([
+            // dar_de_baja y pausar_inscripcion suman la marca desde la auditoría MCP/Mapi
+            // 2026-12-28 (H-18): también anulan cobros pendientes de mensualidad.
             'ajustar_stock', 'aprobar_pago', 'aprobar_verdes', 'cambiar_plan', 'cancelar_reserva',
-            'crear_cobro_unico', 'inscribir_a_torneo', 'registrar_pago_efectivo',
+            'crear_cobro_unico', 'dar_de_baja', 'inscribir_a_torneo', 'pausar_inscripcion', 'registrar_pago_efectivo',
         ]);
         // Nada de consulta con la marca: no tendría efecto y confundiría.
         expect(CATALOGO.filter((h) => h.tipo === 'consulta' && (h as any).plata)).toEqual([]);
