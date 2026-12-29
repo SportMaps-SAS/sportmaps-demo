@@ -287,6 +287,7 @@ const OrganizerEventRedirect = lazy(() => import("@/components/organizer/Organiz
 const OrganizerOnboardingPage = lazy(() => import("./pages/organizer/OrganizerOnboardingPage"));
 const SchoolTournamentsPage = lazy(() => import("./pages/school/SchoolTournamentsPage"));
 const SchoolEquipmentPage = lazy(() => import("./pages/school/SchoolEquipmentPage"));
+const SchoolDorsalesPage = lazy(() => import("./pages/school/SchoolDorsalesPage"));
 const CoachEquipmentPage = lazy(() => import("./pages/coach/CoachEquipmentPage"));
 const SchoolTournamentDetailPage = lazy(() => import("./pages/school/SchoolTournamentDetailPage"));
 const CreateTournamentPage = lazy(() => import("./pages/school/CreateTournamentPage"));
@@ -813,6 +814,11 @@ const App = () => (
                       <Route path="school/equipment" element={
                         <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin']}>
                           <SchoolEquipmentPage />
+                        </ProtectedRoute>
+                      } />
+                      <Route path="school/dorsales" element={
+                        <ProtectedRoute allowedRoles={['school', 'admin', 'school_admin']}>
+                          <SchoolDorsalesPage />
                         </ProtectedRoute>
                       } />
                       <Route path="school/dotacion" element={

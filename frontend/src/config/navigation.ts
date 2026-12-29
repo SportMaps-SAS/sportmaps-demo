@@ -44,7 +44,8 @@ import {
   ClipboardCheck,
   Tag,
   MoreHorizontal,
-  Calculator
+  Calculator,
+  Shirt
 } from 'lucide-react';
 import { UserRole } from '@/types/dashboard';
 import { SHOW_EXPLORE, ACUDIENTE_V2, ENTRENADOR_V2, DEPORTISTA_V2, FINANZAS_V2 } from '@/lib/feature-flags';
@@ -230,6 +231,7 @@ const GESTION_DEPORTIVA_ESCUELA: NavItem[] = [
     ],
   },
   { title: 'Dotación', href: '/school/equipment', icon: Dumbbell },
+  { title: 'Dorsales', href: '/school/dorsales', icon: Shirt },
   // Solo disponibilidad (disponible / restringido / no disponible) que el
   // profesional de salud y la familia autorizaron compartir; nunca diagnóstico.
   { title: 'Disponibilidad médica', href: '/disponibilidad-medica', icon: Heart },

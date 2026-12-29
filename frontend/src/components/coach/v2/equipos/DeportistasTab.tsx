@@ -39,6 +39,8 @@ import type { ObjetivoFelicitar } from '../felicitar';
 import { BotonesAltaDeportista } from './AltasDelProfe';
 import { HistorialDeportista } from './HistorialDeportista';
 import { FichaViva } from '@/components/ficha/FichaViva';
+import { ElegirDorsal } from '@/components/dorsales/ElegirDorsal';
+import { DorsalDeAdulto } from '@/components/dorsales/DorsalDeAdulto';
 import { useEntidadParaMapi } from '@/lib/mapiPantalla';
 import { LesionesDeportista } from '@/components/lesiones/LesionesDeportista';
 import { useLesionesEquipo } from '@/hooks/useLesionesClub';
@@ -204,6 +206,11 @@ export function DeportistasTab({ schoolId, teamId, nombreProfe, puedeFelicitar, 
                           <Star className="mr-1.5 h-4 w-4" aria-hidden /> Felicitar
                         </Button>
                       )
+                    )}
+                    {d.tipo === 'adult' ? (
+                      <DorsalDeAdulto schoolId={schoolId} profileId={d.userId ?? d.id} teamId={teamId} nombre={d.nombre} grupo={equipo?.nombre} className="min-h-touch rounded-xl text-sm" />
+                    ) : (
+                      <ElegirDorsal teamId={teamId} kind={d.tipo === 'child' ? 'child' : 'unregistered'} athleteId={d.id} nombre={d.nombre} grupo={equipo?.nombre} className="min-h-touch rounded-xl text-sm" />
                     )}
                     <Button variant="outline" className="min-h-touch rounded-xl text-sm" onClick={() => setFicha(d)}>
                       <IdCard className="mr-1.5 h-4 w-4" aria-hidden /> Ver ficha

@@ -82,7 +82,7 @@ const ENTRADAS: readonly EntradaV2[] = [
     titulo: 'Escuela', icono: Building,
     hijos: [
       ['/staff', 'Personal'], '/branches', '/facilities', '/school/access-control', '/school/public-profile',
-      '/school/equipment', '/disponibilidad-medica', '/school-reports', '/reporter-dashboard', '/mi-plan',
+      '/school/equipment', '/school/dorsales', '/disponibilidad-medica', '/school-reports', '/reporter-dashboard', '/mi-plan',
     ],
   },
   { titulo: 'Configuración', icono: Settings, hijos: [['/settings', 'Configuración']] },
