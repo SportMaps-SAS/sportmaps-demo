@@ -32,6 +32,8 @@ interface NewChargeLinesProps {
     noMonthly?: boolean;
     /** Líneas que la vista previa omitió (índice → motivo en texto), p. ej. «ya tiene la mensualidad de ese mes». */
     skippedByLine?: Map<number, string>;
+    /** Recargo por mora con el que nacería cada mensualidad vencida (índice de línea → valor y si la escuela lo desmarcó). */
+    moraPorLinea?: Map<number, { potencial: number; omitida: boolean }>;
     /** Ítems activos del catálogo de Artículos Deportivos: se ofrecen en las líneas «Artículos / uniformes». */
     articulos?: readonly ArticuloDeCatalogo[];
     /** Rediseño: en celular la línea se apila (tipo + quitar / detalle / valor + fecha) y nada desborda. */
@@ -52,7 +54,7 @@ function monthOptions() {
  * apila (tipo / detalle / valor+vence / descuento / nota).
  */
 export function NewChargeLines({
-    mode, lines, onChange, calcByRef, paymentOn, canDiscount, canOverage, suggestions, defaultDue, minDue, noMonthly, skippedByLine, articulos = [], compact = false,
+    mode, lines, onChange, calcByRef, paymentOn, canDiscount, canOverage, suggestions, defaultDue, minDue, noMonthly, skippedByLine, moraPorLinea, articulos = [], compact = false,
 }: NewChargeLinesProps) {
     const [openDiscount, setOpenDiscount] = useState<Record<string, boolean>>({});
     // La nota interna se esconde tras un botón (rara vez se usa) y se muestra sola si ya trae texto.
@@ -180,7 +182,7 @@ export function NewChargeLines({
                                 aria-label="Vence"
                                 type="date"
                                 className={compact ? 'h-9 w-full min-w-0 max-w-full appearance-none text-sm py-0 leading-none [&::-webkit-date-and-time-value]:min-h-0 [&::-webkit-date-and-time-value]:text-left order-5 md:order-none md:w-[8.5rem] md:shrink-0' : 'h-9 text-sm md:w-[8.5rem] md:shrink-0'}
-                                min={minDue}
+                                min={isMonthly ? undefined : minDue}
                                 value={l.due_date}
                                 onChange={(e) => update(idx, { due_date: e.target.value })}
                             />
@@ -329,7 +331,7 @@ export function NewChargeLines({
                             <p className="text-xs font-medium text-destructive" role="alert" data-testid={`cyp-line-skipped-${idx}`}>
                                 No se creará: {skippedByLine.get(idx)}. Elige otro mes o quita esta línea.
                             </p>
-                        ) : pastMonth && <p className="text-[11px] text-amber-700 dark:text-amber-400">Ese mes ya pasó: se crea solo si no existe, y vence desde hoy.</p>}
+                        ) : pastMonth && <p className="text-[11px] text-amber-700 dark:text-amber-400">Ese mes ya pasó: se crea solo si no existe. Pon el vencimiento real (puede ser una fecha pasada) y, si la escuela tiene recargo por mora, lo verás abajo para decidir si lo cobras.</p>}
                         {l.category === 'excedente' && mode === 'single' && (
                             <HorasAdicionalesLine line={l} suggestions={suggestions} onPatch={(patch) => update(idx, patch)} />
                         )}
@@ -352,6 +354,21 @@ export function NewChargeLines({
                                 </div>
                             )}
                         </div>
+                        {isMonthly && moraPorLinea?.has(idx) && (
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-300/60 bg-amber-50 px-2.5 py-1.5 dark:border-amber-500/30 dark:bg-amber-950/20" data-testid={`cyp-mora-${idx}`}>
+                                <Checkbox
+                                    id={`mora-${l.key}`}
+                                    checked={l.cobrar_mora !== false}
+                                    onCheckedChange={(v) => update(idx, { cobrar_mora: v === true })}
+                                />
+                                <Label htmlFor={`mora-${l.key}`} className="text-xs font-normal">
+                                    Cobrar recargo por mora <b className="tabular-nums">{formatPesos(moraPorLinea.get(idx)!.potencial)}</b>
+                                </Label>
+                                <span className="text-[11px] text-muted-foreground">
+                                    {l.cobrar_mora !== false ? 'Se suma al cobro.' : 'No se cobra: el cobro nace sin recargo.'}
+                                </span>
+                            </div>
+                        )}
                         <DiscountTags tags={single?.tags ?? multi?.tags ?? []} ratio={single?.discountRatio} over50={single?.over50 ?? multi?.over50} />
 
                         <div className="flex flex-wrap gap-1.5">

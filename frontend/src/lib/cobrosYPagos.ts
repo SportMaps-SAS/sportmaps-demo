@@ -259,6 +259,8 @@ export interface NewLineDraft {
     pay: boolean;
     /** Entra al descuento general. */
     inGlobal: boolean;
+    /** Mensualidad vencida: false = la escuela decide NO cobrar el recargo por mora (se cobra por defecto). */
+    cobrar_mora: boolean;
 }
 
 export interface PendingDraft {
@@ -308,6 +310,7 @@ export function newLineDraft(partial: Partial<NewLineDraft> & Pick<NewLineDraft,
         exonerate: null,
         pay: true,
         inGlobal: true,
+        cobrar_mora: true,
         ...partial,
     };
 }
@@ -881,6 +884,7 @@ function linePayload(l: NewLineDraft, mode: 'single' | 'multi', calc?: LineCalc)
         const d = discountPayload(l.discount);
         if (d) p.discount = d;
     }
+    if (l.category === 'mensualidad' && l.cobrar_mora === false) p.cobrar_mora = false;
     if (mode === 'single') p.pay_amount = calc?.payAmount ?? 0;
     return p;
 }
@@ -1063,6 +1067,20 @@ export function addDays(ymd: string, days: number): string {
     const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1, 12));
     dt.setUTCDate(dt.getUTCDate() + days);
     return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * Vencimiento no válido: vacío o anterior a hoy. La MENSUALIDAD admite una fecha ya vencida
+ * (hasta 366 días atrás, igual que la RPC) para registrar a mano lo que la familia debe y que
+ * nazca con su recargo por mora; los demás cobros siguen pidiendo hoy o después.
+ */
+export function vencimientoInvalido(l: Pick<NewLineDraft, 'category' | 'due_date'>, today: string): boolean {
+    if (!l.due_date) return true;
+    if (l.due_date >= today) return false;
+    if (l.category !== 'mensualidad') return true;
+    const limite = new Date(`${today}T00:00:00Z`);
+    limite.setUTCDate(limite.getUTCDate() - 366);
+    return l.due_date < limite.toISOString().slice(0, 10);
 }
 
 /** Meses entre el período y hoy (positivo = futuro). Q4: hasta 3 adelante, hasta 12 atrás. */
