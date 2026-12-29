@@ -64,6 +64,59 @@ export interface InformeBateria {
     cierre: { por: string | null; en: string } | null;
     /** Jornada contra la que se calcularon las flechas. */
     anterior: { jornada: string; fecha_prueba: string } | null;
+    /**
+     * Asistencia a ESTA jornada (`bateria_asistencias`, la marca el personal). null = nadie la marcó.
+     * La tabla no la lee la familia por RLS: llega solo dentro del informe ya cerrado.
+     */
+    asistencia?: { asistio: boolean } | null;
+    /**
+     * Días (AAAA-MM-DD, en orden) en que se le tomó al menos una prueba en esta jornada
+     * (`bateria_mediciones.fecha`). Una convocatoria dura varios días: aquí se ve a cuáles vino a presentar.
+     */
+    dias_de_prueba?: string[];
+    /**
+     * Asistencia día por día a las jornadas de la convocatoria. Hoy NADIE la llena: `bateria_asistencias`
+     * guarda una sola marca por persona y jornada. El PDF ya la sabe dibujar; falta el modelo por día.
+     */
+    asistencia_dias?: { fecha: string; asistio: boolean }[];
+}
+
+/** Los días con pruebas anotadas de un resultado. Nunca tumba el informe. */
+async function diasDePrueba(db: Db, resultadoId: string): Promise<string[]> {
+    try {
+        const { data } = await db.from('bateria_mediciones').select('fecha').eq('resultado_id', resultadoId).limit(200);
+        const dias = new Set<string>();
+        for (const m of (data ?? []) as any[]) {
+            const f = typeof m?.fecha === 'string' ? m.fecha.slice(0, 10) : '';
+            if (/^\d{4}-\d{2}-\d{2}$/.test(f)) dias.add(f);
+        }
+        return [...dias].sort();
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * ¿Asistió a la jornada? Se busca por el sujeto del resultado y, si fue admitido desde una
+ * convocatoria, por el aspirante que era ese día (la asistencia se marcó a nombre del aspirante).
+ * Nunca tumba el informe: ante cualquier error devuelve null.
+ */
+async function asistenciaDe(db: Db, r: { jornada_id: string; subject_type: string; subject_id: string }): Promise<{ asistio: boolean } | null> {
+    try {
+        const leer = async (st: string, sid: string) => {
+            const { data } = await db.from('bateria_asistencias').select('asistio')
+                .eq('jornada_id', r.jornada_id).eq('subject_type', st).eq('subject_id', sid).maybeSingle();
+            return data ? { asistio: (data as any).asistio === true } : null;
+        };
+        const propia = await leer(r.subject_type, r.subject_id);
+        if (propia || r.subject_type === 'aspirante') return propia;
+        const { data: asp } = await db.from('bateria_aspirantes').select('id')
+            .eq('jornada_id', r.jornada_id).eq('convertido_a->>subject_id', r.subject_id).limit(1);
+        const aspId = ((asp ?? []) as any[])[0]?.id;
+        return aspId ? await leer('aspirante', String(aspId)) : null;
+    } catch {
+        return null;
+    }
 }
 
 export interface FilaResumen {
@@ -292,6 +345,9 @@ export async function armarInformeResultado(
     ]);
     if ((cerrador as any).error) throw (cerrador as any).error;
 
+    const dias_de_prueba = await diasDePrueba(db, String(r.id));
+    const asistencia = await asistenciaDe(db, { jornada_id: String(r.jornada_id), subject_type: String(r.subject_type), subject_id: String(r.subject_id) });
+
     const posicion: string | null = r.posicion_key ?? null;
     const linea = (p: PruebaDef): LineaPrueba => {
         const m = actuales.get(p.clave);
@@ -328,6 +384,8 @@ export async function armarInformeResultado(
             ? { por: ((cerrador as any).data?.full_name as string | undefined)?.trim() || null, en: String(r.cerrado_en) }
             : null,
         anterior: anterior ? { jornada: anterior.jornada, fecha_prueba: anterior.fecha_prueba } : null,
+        asistencia,
+        dias_de_prueba,
     };
 }
 

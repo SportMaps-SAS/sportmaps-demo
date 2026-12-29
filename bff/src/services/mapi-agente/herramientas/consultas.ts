@@ -63,7 +63,7 @@ export const buscarDeportista: HerramientaConsulta<{ texto: string }> = {
             encontrados: todos.length,
             deportistas: primeros.map((d) => ({
                 id: d.clave,
-                nombre: d.nombre,
+                nombre: wrapUntrustedForLlm('nombre', d.nombre, 80),
                 tipo: TIPO_LEGIBLE[d.tipo],
                 equipos: d.equipos.map((e) => e.nombre).filter(Boolean),
                 activo: d.activo,
@@ -132,7 +132,7 @@ export const resumenDeportista: HerramientaConsulta<{ deportista: string; mes?: 
         }
 
         const salida: Record<string, unknown> = {
-            nombre: d.nombre,
+            nombre: wrapUntrustedForLlm('nombre', d.nombre, 80),
             mes: nombreDelMes(mes),
             activo: d.activo,
             equipos: d.equipos.map((e) => e.nombre).filter(Boolean),

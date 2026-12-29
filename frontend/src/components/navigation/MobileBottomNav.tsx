@@ -4,6 +4,7 @@ import { SHOW_EXPLORE, ACUDIENTE_V2, ENTRENADOR_V2, DEPORTISTA_V2 } from '@/lib/
 import { PESTANAS_ACUDIENTE, PESTANAS_ENTRENADOR, PESTANAS_DEPORTISTA, pestanasDeRol } from '@/lib/acudienteTabs';
 import { useAuth } from '@/contexts/AuthContext';
 import { useRolActivo } from '@/hooks/useRolActivo';
+import { useEscuelaV2 } from '@/hooks/useEscuelaV2';
 import { cn } from '@/lib/utils';
 import { useMySchoolStore } from '@/hooks/useMySchoolStore';
 import { BUYER_ROLES } from '@/lib/store/buyerStoreVisibility';
@@ -30,7 +31,7 @@ interface NavItem {
   also?: string[];
 }
 
-const getNavigationItemsForRole = (role: string, showStore = false): NavItem[] => {
+const getNavigationItemsForRole = (role: string, showStore = false, escuelaV2 = false): NavItem[] => {
   switch (role) {
     // Acudiente V2 (docs/specs/modulos-v2-definicion.md §4): cinco pestañas
     // fijas y la quinta siempre es «Más». Tienda, inscripciones, carnets, salud
@@ -51,6 +52,16 @@ const getNavigationItemsForRole = (role: string, showStore = false): NavItem[] =
       // Pestañas y rutas internas: una sola fuente (lib/acudienteTabs), la misma del «Volver».
       return PESTANAS_ACUDIENTE.map((p) => ({ ...p, icon: ICONOS_ACUDIENTE[p.href] ?? Home }));
     case 'school':
+      // Escuela V2: las mismas palabras del menú lateral. «Más» abre ese menú.
+      if (escuelaV2) {
+        return [
+          { href: '/dashboard', label: 'Hoy', icon: Home },
+          { href: '/students', label: 'Deportistas', icon: Users },
+          { href: '/payments-automation', label: 'Cobros', icon: CreditCard, also: ['/dinero', '/finances', '/recepcion', '/offerings', '/memberships'] },
+          { href: '/seguimiento-deportivo', label: 'Entrenadores', icon: ClipboardList, also: ['/teams', '/training-plans', '/staff'] },
+          { href: '#mas', label: 'Más', icon: MoreHorizontal },
+        ];
+      }
       return [
         { href: '/dashboard', label: 'Inicio', icon: Home },
         { href: '/students', label: 'Alumnos', icon: Users },
@@ -119,6 +130,7 @@ export function MobileBottomNav() {
   const { profile } = useAuth();
   const rolActivo = useRolActivo();
   const location = useLocation();
+  const { activa: escuelaV2 } = useEscuelaV2();
   const { showStore } = useMySchoolStore({ enabled: !!profile && BUYER_ROLES.has(profile.role) });
 
   if (!profile) {
@@ -149,9 +161,10 @@ export function MobileBottomNav() {
   // escuela: el dueño de espacios conserva su rol de perfil o vería la barra genérica.
   const perfilManda = ['facility_manager', 'organizer'].includes(profile.role as string);
   const rol = (perfilManda ? profile.role : (rolActivo ?? profile.role)) as typeof profile.role;
-  const navigationItems = getNavigationItemsForRole(rol, showStore);
+  const escuelaV2Barra = escuelaV2 && rol === 'school';
+  const navigationItems = getNavigationItemsForRole(rol, showStore, escuelaV2Barra);
   // Barras V2 (cinco pestañas que se reparten el ancho y se encogen con el zoom).
-  const compacta = !!pestanasDeRol(rol);
+  const compacta = !!pestanasDeRol(rol) || escuelaV2Barra;
 
   return (
     <nav data-testid="mobile-bottom-nav" className="fixed bottom-0 left-0 right-0 z-30 bg-background border-t border-border md:hidden safe-area-bottom">
@@ -164,21 +177,8 @@ export function MobileBottomNav() {
             (ruta !== '/dashboard' && location.pathname.startsWith(ruta)) ||
             !!item.also?.some((r) => location.pathname.startsWith(r));
 
-          return (
-            <NavLink
-              key={item.href}
-              to={item.href}
-              className={cn(
-                'flex flex-col items-center justify-center gap-1 py-2 rounded-lg transition-all duration-200',
-                // Acudiente V2: cinco pestañas que se reparten el ancho y se
-                // encogen con el zoom (a 200 % «Más» quedaba fuera de la pantalla).
-                // Los demás roles conservan su medida de siempre.
-                compacta ? 'min-w-0 flex-1 px-1' : 'px-3 min-w-14',
-                isActive
-                  ? 'text-primary'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
+          const contenido = (
+            <>
               <div className={cn(
                 'relative p-1.5 rounded-full transition-all duration-200',
                 isActive && 'bg-primary/10'
@@ -198,6 +198,34 @@ export function MobileBottomNav() {
               )}>
                 {item.label}
               </span>
+            </>
+          );
+          const clase = cn(
+                'flex flex-col items-center justify-center gap-1 py-2 rounded-lg transition-all duration-200',
+                // Acudiente V2: cinco pestañas que se reparten el ancho y se
+                // encogen con el zoom (a 200 % «Más» quedaba fuera de la pantalla).
+                // Los demás roles conservan su medida de siempre.
+                compacta ? (escuelaV2Barra ? 'min-w-0 flex-1 px-0' : 'min-w-0 flex-1 px-1') : 'px-3 min-w-14',
+                isActive
+                  ? 'text-primary'
+                  : 'text-muted-foreground hover:text-foreground'
+              );
+          // «Más» no navega: abre el menú lateral completo.
+          if (item.href === '#mas') {
+            return (
+              <button
+                key={item.href}
+                type="button"
+                onClick={() => window.dispatchEvent(new Event('sm:abrir-menu'))}
+                className={clase}
+              >
+                {contenido}
+              </button>
+            );
+          }
+          return (
+            <NavLink key={item.href} to={item.href} className={clase}>
+              {contenido}
             </NavLink>
           );
         })}

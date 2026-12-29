@@ -3,18 +3,42 @@
  * (2026-10-13); los demás roles siguen en /messages hasta que se decida.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
-const auth = vi.hoisted(() => ({ role: 'school', rolEscuela: null as string | null }));
+const auth = vi.hoisted(() => ({ role: 'school', rolEscuela: null as string | null, escuelaV2: false }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ profile: { role: auth.role } }) }));
 vi.mock('@/hooks/useSchoolContext', () => ({ useSchoolContext: () => ({ currentUserRole: auth.rolEscuela }) }));
+vi.mock('@/hooks/useEscuelaV2', () => ({ useEscuelaV2: () => ({ activa: auth.escuelaV2, cargando: false }) }));
 vi.mock('@/hooks/useMySchoolStore', () => ({ useMySchoolStore: () => ({ showStore: false }) }));
 
 import { MobileBottomNav } from './MobileBottomNav';
 import { ACUDIENTE_V2, ENTRENADOR_V2, DEPORTISTA_V2 } from '@/lib/feature-flags';
 
 const enlace = (texto: string) => screen.getByText(texto).closest('a')!;
+
+describe('MobileBottomNav · escuela V2', () => {
+    it('con la V2 activa: Hoy · Deportistas · Cobros · Entrenadores · Más, y «Más» abre el menú', () => {
+        auth.role = 'school'; auth.escuelaV2 = true;
+        const abrir = vi.fn();
+        window.addEventListener('sm:abrir-menu', abrir);
+        render(<MemoryRouter initialEntries={['/dashboard']}><MobileBottomNav /></MemoryRouter>);
+        const textos = within(screen.getByTestId('mobile-bottom-nav')).getAllByText(/./).map((n) => n.textContent);
+        expect(textos).toEqual(['Hoy', 'Deportistas', 'Cobros', 'Entrenadores', 'Más']);
+        expect(enlace('Deportistas')).toHaveAttribute('href', '/students');
+        expect(enlace('Cobros')).toHaveAttribute('href', '/payments-automation');
+        fireEvent.click(screen.getByText('Más').closest('button')!);
+        expect(abrir).toHaveBeenCalledTimes(1);
+        window.removeEventListener('sm:abrir-menu', abrir);
+        auth.escuelaV2 = false;
+    });
+
+    it('con la V2 apagada: la barra clásica de siempre', () => {
+        auth.role = 'school'; auth.escuelaV2 = false;
+        render(<MemoryRouter initialEntries={['/dashboard']}><MobileBottomNav /></MemoryRouter>);
+        expect(enlace('Alumnos')).toHaveAttribute('href', '/students');
+    });
+});
 
 describe('MobileBottomNav · Chat', () => {
     it('escuela: Chat → Comunicaciones, y se marca activo estando en /whatsapp', () => {

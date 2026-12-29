@@ -36,6 +36,7 @@ import { useVendorProfile } from '@/hooks/useVendorProfile';
 import { useSchoolStore } from '@/hooks/useSchoolStore';
 import { useIsMultiSport } from '@/hooks/useSportVisual';
 import { useEntitlements } from '@/hooks/useEntitlements';
+import { useEscuelaV2 } from '@/hooks/useEscuelaV2';
 import { useStoreEnabled } from '@/hooks/useStoreEnabled';
 import { useMySchoolStore } from '@/hooks/useMySchoolStore';
 import { useBateriaHabilitada } from '@/lib/bateria/useBateriaHabilitada';
@@ -63,6 +64,8 @@ export function AppSidebar() {
   const { hasAddon, hasBilling, isModuleEnabled } = useEntitlements();
   // Flag global de la tienda (fail-closed: false mientras carga o si falla).
   const { enabled: storeEnabled } = useStoreEnabled();
+  // V2 de la escuela (menú de 9 módulos): solo escuelas de prueba o con ?v2=escuela. Ver lib/v2/escuelaV2.ts.
+  const { activa: escuelaV2 } = useEscuelaV2();
 
   // En mobile el sidebar siempre muestra contenido expandido (nunca collapsed)
   const isCollapsed = !isMobile && state === 'collapsed';
@@ -133,6 +136,7 @@ export function AppSidebar() {
   const baseNavigationGroups = getNavigationByRole(
     navigationRole, hasAddon, isModuleEnabled, storeEnabled, { showStore, showMyPurchases },
     esPerfilDeEscuela(profile?.role),
+    escuelaV2,
   );
 
   // Mi Tienda: grupo ADICIONAL para roles que NO son primariamente vendor
@@ -263,6 +267,13 @@ export function AppSidebar() {
   useEffect(() => {
     if (activeGroupTitle) setOpenGroup(activeGroupTitle);
   }, [activeGroupTitle]);
+
+  // «Más» de la barra inferior (MobileBottomNav vive fuera del proveedor del menú).
+  useEffect(() => {
+    const abrir = () => { if (isMobile) setOpenMobile(true); };
+    window.addEventListener('sm:abrir-menu', abrir);
+    return () => window.removeEventListener('sm:abrir-menu', abrir);
+  }, [isMobile, setOpenMobile]);
 
   const toggleGroup = (title: string) => {
     setOpenGroup(prev => {

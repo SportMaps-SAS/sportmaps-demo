@@ -42,6 +42,7 @@ import reservationsAdminRouter from './routes/reservations-admin.routes';
 import reservationsCheckoutRouter from './routes/reservations-checkout.routes';
 import reservationsBatchRouter from './routes/reservations-batch.routes';
 import { reservationsJsonBody, RESERVATIONS_BATCH_BODY_LIMIT_BYTES } from './middlewares/reservationsInput';
+import { whatsappWebhookJsonBody, limitadorWebhookWhatsapp } from './middlewares/whatsappWebhookInput';
 import reservationsRouter from './routes/reservations.routes';
 import publicReservationsRouter from './routes/public-reservations.routes';
 import paymentsRouter from './routes/payments.routes';
@@ -123,6 +124,7 @@ import ogPreviewRouter from './routes/og-preview.routes';
 import certificatesRouter from './routes/certificates';
 import athleteReportsPdfRouter from './routes/athlete-reports-pdf';
 import bateriaRouter from './routes/bateria.routes';
+import fichaJugadorRouter from './routes/ficha-jugador.routes';
 import bateriaEnviosRouter from './routes/bateria-envios.routes';
 import bateriaIaRouter from './routes/bateria-ia.routes';
 import equipmentActaRouter from './routes/equipment.route';
@@ -344,6 +346,12 @@ app.use('/', admsRouter);
 app.use('/api/v1/reservations/batch', reservationsJsonBody(RESERVATIONS_BATCH_BODY_LIMIT_BYTES));
 app.use(['/api/v1/reservations', '/api/v1/reservations-admin', '/api/v1/public/reservations'], reservationsJsonBody());
 
+// Webhook de WhatsApp: cuerpo acotado a 256 KB (auditoría MCP/Mapi 2026-12-28, H-19).
+// Antes dependía del parser global de 5 MB: cualquiera podía gastar CPU parseando
+// cuerpos grandes ANTES de que el router comprobara la firma HMAC. El límite de tasa
+// va en el propio montaje de la ruta (abajo), no aquí.
+app.use('/api/v1/webhooks/whatsapp', whatsappWebhookJsonBody());
+
 app.use(express.json({
     limit: '5mb',
     verify: (req, _res, buf) => {
@@ -398,9 +406,12 @@ app.use('/api/v1/reports', generalLimiter, reportsRouter);
 app.use('/api/v1/webhooks/wompi', wompiRouter);
 // Efipay: SOLO webhook de pruebas (E0). 404 mientras no exista EFIPAY_SANDBOX_WEBHOOK_TOKEN.
 app.use('/api/v1/webhooks/efipay', efipayRouter);
-// Webhook único multi-tenant de WhatsApp Cloud API (Bloque 6). Sin generalLimiter:
-// Meta puede ráfagar; el control real es la firma HMAC + idempotencia por wa_message_id.
-app.use('/api/v1/webhooks/whatsapp', whatsappWebhookRouter);
+// Webhook único multi-tenant de WhatsApp Cloud API (Bloque 6). Sin generalLimiter
+// (Meta puede ráfagar legítimo desde sus propias IP), pero sí con un tope por IP más
+// generoso (300/min) desde la auditoría MCP/Mapi 2026-12-28 (H-19): antes cualquiera
+// podía mandar peticiones sin firma sin ningún tope. El control de fondo sigue siendo
+// la firma HMAC + idempotencia por wa_message_id; esto es defensa en profundidad.
+app.use('/api/v1/webhooks/whatsapp', limitadorWebhookWhatsapp, whatsappWebhookRouter);
 // Avisos del banco reenviados por la escuela (Resend Inbound). Sin limiter: el
 // control es la firma Svix + DKIM + idempotencia (docs/specs/conciliacion-correo-banco-dkim.md).
 app.use('/api/v1/webhooks/resend-inbound', resendInboundRouter);
@@ -591,6 +602,8 @@ app.use('/api/v1/bateria/ia', generalLimiter, bateriaIaRouter);
 // Informe por WhatsApp a quien no tiene cuenta (aspirantes).
 app.use('/api/v1/bateria', generalLimiter, bateriaEnviosRouter);
 app.use('/api/v1/bateria', generalLimiter, bateriaRouter);
+// Ficha del deportista (U3): lectura de la ficha viva, autorizada con ficha_jugador_puede_ver.
+app.use('/api/v1/fichas', generalLimiter, fichaJugadorRouter);
 app.use('/api/v1/join-qr', generalLimiter, joinQrRouter);
 app.use('/api/v1/access', generalLimiter, accessApiRouter);
 // Canal para scripts locales (SDK pyzk, ej. scripts/gymrm-door-bridge/) que

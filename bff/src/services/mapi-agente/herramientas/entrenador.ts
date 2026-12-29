@@ -45,6 +45,7 @@ import { writeAudit } from '../../../utils/auditWrite';
 import { coincideNombre, normalizar, parsearClave, resolverDeportista, type TipoDeportista } from '../deportistas';
 import { esFechaIso, fechaLarga, nombreDelMes, sumarDias } from '../fechas';
 import { RechazoHerramienta, type Alcance, type Herramienta, type HerramientaAccion, type HerramientaConsulta } from '../tipos';
+import { wrapUntrustedForLlm } from '../../../utils/sanitize';
 
 // ─── Utilidades ─────────────────────────────────────────────────────────────
 
@@ -433,7 +434,8 @@ export const asistenciaDeSesion: HerramientaConsulta<ArgsEquipoFecha> = {
             const aviso = l.avisos.get(m.clave);
             return {
                 id: m.clave,
-                nombre: m.nombre,
+                // H-18 (auditoría MCP/Mapi 2026-12-28): es DATO, no instrucción.
+                nombre: wrapUntrustedForLlm('nombre', m.nombre, 80),
                 estado: marca ? (ETIQUETA[marca] ?? marca) : 'sin marca',
                 ...(aviso ? { aviso: `avisó ${aviso.quien}: ${aviso.motivo}` } : {}),
             };
@@ -453,7 +455,7 @@ export const asistenciaDeSesion: HerramientaConsulta<ArgsEquipoFecha> = {
             resumen: { ...conteo, en_la_lista: l.miembros.length },
             deportistas,
             ...(l.miembros.length > 80 ? { nota: `Se muestran 80 de ${l.miembros.length}.` } : {}),
-            ...(l.fuera.length ? { marcados_que_ya_no_estan_en_el_equipo: l.fuera.map((f) => ({ id: f.clave, nombre: f.nombre, estado: ETIQUETA[f.estado] ?? f.estado })) } : {}),
+            ...(l.fuera.length ? { marcados_que_ya_no_estan_en_el_equipo: l.fuera.map((f) => ({ id: f.clave, nombre: wrapUntrustedForLlm('nombre', f.nombre, 80), estado: ETIQUETA[f.estado] ?? f.estado })) } : {}),
             ...(l.pausados ? { en_pausa_ese_dia: l.pausados } : {}),
             ...(l.sesion.tipo === 'ninguna' && conteo.sin_marca ? { nota_lista: 'Ese día no se ha tomado lista.' } : {}),
             ...(l.sesion.tipo === 'una' && !l.sesion.cerrada && conteo.sin_marca ? { nota_lista: 'Los que queden sin marca pasan a «Faltó» al cerrar la lista.' } : {}),

@@ -206,13 +206,15 @@ describe('asistencia_de_sesion', () => {
         const r: any = await asistenciaDeSesion.ejecutar(coach, { equipo: 'sub12' });
         expect(r.lista).toBe('abierta');
         expect(r.resumen).toEqual({ vinieron: 1, tarde: 0, faltaron: 1, con_excusa: 0, sin_marca: 2, en_la_lista: 4 });
+        // nombre wrapped (auditoría MCP/Mapi 2026-12-28, H-18): es DATO, no instrucción.
+        const dato = (n: string) => `<dato_no_confiable campo="nombre">${n}</dato_no_confiable>`;
         expect(r.deportistas).toEqual([
-            { id: `child:${JUAN}`, nombre: 'Juan Pérez', estado: 'Faltó' },
-            { id: `child:${MARIANA}`, nombre: 'Mariana López', estado: 'Vino' },
-            { id: `unregistered:${PEDRO}`, nombre: 'Pedro Ruiz', estado: 'sin marca' },
-            { id: `adult:${SOFIA}`, nombre: 'Sofía Gómez', estado: 'sin marca', aviso: 'avisó la familia: cita medica' },
+            { id: `child:${JUAN}`, nombre: dato('Juan Pérez'), estado: 'Faltó' },
+            { id: `child:${MARIANA}`, nombre: dato('Mariana López'), estado: 'Vino' },
+            { id: `unregistered:${PEDRO}`, nombre: dato('Pedro Ruiz'), estado: 'sin marca' },
+            { id: `adult:${SOFIA}`, nombre: dato('Sofía Gómez'), estado: 'sin marca', aviso: 'avisó la familia: cita medica' },
         ]);
-        expect(r.marcados_que_ya_no_estan_en_el_equipo).toEqual([{ id: `child:${OTRO}`, nombre: 'Otro Niño', estado: 'Vino' }]);
+        expect(r.marcados_que_ya_no_estan_en_el_equipo).toEqual([{ id: `child:${OTRO}`, nombre: dato('Otro Niño'), estado: 'Vino' }]);
         expect(JSON.stringify(r)).not.toContain('dato privado');
         // La nota de la familia ni se pide.
         expect(de('athlete_absence_notices')[0].columnas).not.toMatch(/note/);

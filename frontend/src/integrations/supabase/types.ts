@@ -2350,6 +2350,143 @@ export type Database = {
           },
         ]
       }
+      athlete_injury_log: {
+        Row: {
+          body_zone: string
+          context: string
+          created_at: string
+          expected_return_on: string | null
+          id: string
+          note: string | null
+          recorded_by: string | null
+          returned_on: string | null
+          school_id: string
+          started_on: string
+          subject_id: string
+          subject_type: string
+          team_id: string | null
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          body_zone: string
+          context: string
+          created_at?: string
+          expected_return_on?: string | null
+          id?: string
+          note?: string | null
+          recorded_by?: string | null
+          returned_on?: string | null
+          school_id: string
+          started_on: string
+          subject_id: string
+          subject_type: string
+          team_id?: string | null
+          updated_at?: string
+        }
+        Update: {
+          body_zone?: string
+          context?: string
+          created_at?: string
+          expected_return_on?: string | null
+          id?: string
+          note?: string | null
+          recorded_by?: string | null
+          returned_on?: string | null
+          school_id?: string
+          started_on?: string
+          subject_id?: string
+          subject_type?: string
+          team_id?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "athlete_injury_log_recorded_by_fkey"
+            columns: ["recorded_by"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "athlete_injury_log_recorded_by_fkey"
+            columns: ["recorded_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "athlete_injury_log_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "athlete_injury_log_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "athlete_injury_log_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "athlete_injury_log_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "athlete_injury_log_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "athlete_injury_log_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "athlete_injury_log_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: false
+            referencedRelation: "team_capacity"
+            referencedColumns: ["team_id"]
+          },
+          {
+            foreignKeyName: "athlete_injury_log_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: false
+            referencedRelation: "teams"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "athlete_injury_log_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: false
+            referencedRelation: "teams_full_view"
+            referencedColumns: ["program_id"]
+          },
+          {
+            foreignKeyName: "athlete_injury_log_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: false
+            referencedRelation: "teams_full_view"
+            referencedColumns: ["team_id"]
+          },
+        ]
+      }
       athlete_kudos: {
         Row: {
           athlete_user_id: string | null
@@ -3371,6 +3508,7 @@ export type Database = {
           child_id: string | null
           class_id: string | null
           created_at: string | null
+          excuse_reason: string | null
           id: string
           marked_by: string | null
           notes: string | null
@@ -3389,6 +3527,7 @@ export type Database = {
           child_id?: string | null
           class_id?: string | null
           created_at?: string | null
+          excuse_reason?: string | null
           id?: string
           marked_by?: string | null
           notes?: string | null
@@ -3406,6 +3545,7 @@ export type Database = {
           child_id?: string | null
           class_id?: string | null
           created_at?: string | null
+          excuse_reason?: string | null
           id?: string
           marked_by?: string | null
           notes?: string | null
@@ -17539,6 +17679,8 @@ export type Database = {
           attr_key: string
           created_at: string
           descripcion: string | null
+          fijo_en_todas: boolean
+          guia_por_nivel: Json | null
           id: string
           nombre: string
           orden: number
@@ -17546,6 +17688,7 @@ export type Database = {
           position_key: string
           school_id: string | null
           sport_key: string
+          tipo: string
           updated_at: string
         }
         ComputedFields: never
@@ -17554,6 +17697,8 @@ export type Database = {
           attr_key: string
           created_at?: string
           descripcion?: string | null
+          fijo_en_todas?: boolean
+          guia_por_nivel?: Json | null
           id?: string
           nombre: string
           orden?: number
@@ -17561,6 +17706,7 @@ export type Database = {
           position_key: string
           school_id?: string | null
           sport_key: string
+          tipo?: string
           updated_at?: string
         }
         Update: {
@@ -17568,6 +17714,8 @@ export type Database = {
           attr_key?: string
           created_at?: string
           descripcion?: string | null
+          fijo_en_todas?: boolean
+          guia_por_nivel?: Json | null
           id?: string
           nombre?: string
           orden?: number
@@ -17575,6 +17723,7 @@ export type Database = {
           position_key?: string
           school_id?: string | null
           sport_key?: string
+          tipo?: string
           updated_at?: string
         }
         Relationships: [
@@ -17868,6 +18017,7 @@ export type Database = {
           orden: number
           peso: number
           puntaje: number | null
+          tipo: string | null
         }
         ComputedFields: never
         Insert: {
@@ -17878,6 +18028,7 @@ export type Database = {
           orden?: number
           peso: number
           puntaje?: number | null
+          tipo?: string | null
         }
         Update: {
           attr_key?: string
@@ -17887,6 +18038,7 @@ export type Database = {
           orden?: number
           peso?: number
           puntaje?: number | null
+          tipo?: string | null
         }
         Relationships: [
           {
@@ -17911,6 +18063,7 @@ export type Database = {
           motivo_anulacion: string | null
           objetivos: string | null
           periodo_fin: string
+          periodo_id: string | null
           periodo_inicio: string
           periodo_tipo: string
           position_key: string
@@ -17938,6 +18091,7 @@ export type Database = {
           motivo_anulacion?: string | null
           objetivos?: string | null
           periodo_fin: string
+          periodo_id?: string | null
           periodo_inicio: string
           periodo_tipo: string
           position_key: string
@@ -17964,6 +18118,7 @@ export type Database = {
           motivo_anulacion?: string | null
           objetivos?: string | null
           periodo_fin?: string
+          periodo_id?: string | null
           periodo_inicio?: string
           periodo_tipo?: string
           position_key?: string
@@ -18005,6 +18160,13 @@ export type Database = {
             columns: ["created_by"]
             isOneToOne: false
             referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_evaluaciones_periodo_id_fkey"
+            columns: ["periodo_id"]
+            isOneToOne: false
+            referencedRelation: "ficha_jugador_periodos"
             referencedColumns: ["id"]
           },
           {
@@ -18301,6 +18463,277 @@ export type Database = {
           },
           {
             foreignKeyName: "ficha_jugador_perfiles_updated_by_fkey"
+            columns: ["updated_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ficha_jugador_periodo_extra: {
+        Row: {
+          created_at: string
+          id: string
+          observaciones_club: string | null
+          periodo_id: string
+          photo_path: string | null
+          school_id: string
+          subject_id: string
+          subject_type: string
+          updated_at: string
+          updated_by: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          observaciones_club?: string | null
+          periodo_id: string
+          photo_path?: string | null
+          school_id: string
+          subject_id: string
+          subject_type: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          observaciones_club?: string | null
+          periodo_id?: string
+          photo_path?: string | null
+          school_id?: string
+          subject_id?: string
+          subject_type?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ficha_jugador_periodo_extra_periodo_id_fkey"
+            columns: ["periodo_id"]
+            isOneToOne: false
+            referencedRelation: "ficha_jugador_periodos"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodo_extra_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodo_extra_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodo_extra_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodo_extra_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodo_extra_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodo_extra_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodo_extra_updated_by_fkey"
+            columns: ["updated_by"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodo_extra_updated_by_fkey"
+            columns: ["updated_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ficha_jugador_periodos: {
+        Row: {
+          attr_keys: string[] | null
+          califica: boolean
+          created_at: string
+          created_by: string | null
+          estado: string
+          fin: string
+          id: string
+          inicio: string
+          mesociclo_id: string | null
+          nombre: string
+          school_id: string
+          team_id: string
+          tipo: string
+          updated_at: string
+          updated_by: string | null
+          ventana_abre: string
+          ventana_cierra: string
+        }
+        ComputedFields: never
+        Insert: {
+          attr_keys?: string[] | null
+          califica?: boolean
+          created_at?: string
+          created_by?: string | null
+          estado?: string
+          fin: string
+          id?: string
+          inicio: string
+          mesociclo_id?: string | null
+          nombre: string
+          school_id: string
+          team_id: string
+          tipo: string
+          updated_at?: string
+          updated_by?: string | null
+          ventana_abre: string
+          ventana_cierra: string
+        }
+        Update: {
+          attr_keys?: string[] | null
+          califica?: boolean
+          created_at?: string
+          created_by?: string | null
+          estado?: string
+          fin?: string
+          id?: string
+          inicio?: string
+          mesociclo_id?: string | null
+          nombre?: string
+          school_id?: string
+          team_id?: string
+          tipo?: string
+          updated_at?: string
+          updated_by?: string | null
+          ventana_abre?: string
+          ventana_cierra?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ficha_jugador_periodos_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_mesociclo_id_fkey"
+            columns: ["mesociclo_id"]
+            isOneToOne: false
+            referencedRelation: "training_mesocycles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: false
+            referencedRelation: "team_capacity"
+            referencedColumns: ["team_id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: false
+            referencedRelation: "teams"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: false
+            referencedRelation: "teams_full_view"
+            referencedColumns: ["program_id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: false
+            referencedRelation: "teams_full_view"
+            referencedColumns: ["team_id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_updated_by_fkey"
+            columns: ["updated_by"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "ficha_jugador_periodos_updated_by_fkey"
             columns: ["updated_by"]
             isOneToOne: false
             referencedRelation: "profiles"
@@ -32960,6 +33393,7 @@ export type Database = {
           sibling_discount_tiers: number[] | null
           sportmaps_pay_terms_accepted_at: string | null
           sportmaps_pay_terms_accepted_by: string | null
+          stage_evaluations_enabled: boolean
           team_scheduling_enabled: boolean
           tournament_charges_enabled: boolean
           transfer_day: string | null
@@ -33136,6 +33570,7 @@ export type Database = {
           sibling_discount_tiers?: number[] | null
           sportmaps_pay_terms_accepted_at?: string | null
           sportmaps_pay_terms_accepted_by?: string | null
+          stage_evaluations_enabled?: boolean
           team_scheduling_enabled?: boolean
           tournament_charges_enabled?: boolean
           transfer_day?: string | null
@@ -33310,6 +33745,7 @@ export type Database = {
           sibling_discount_tiers?: number[] | null
           sportmaps_pay_terms_accepted_at?: string | null
           sportmaps_pay_terms_accepted_by?: string | null
+          stage_evaluations_enabled?: boolean
           team_scheduling_enabled?: boolean
           tournament_charges_enabled?: boolean
           transfer_day?: string | null
@@ -40031,6 +40467,7 @@ export type Database = {
           coach_id: string | null
           created_at: string | null
           current_students: number | null
+          default_match_minutes: number | null
           description: string | null
           facility_id: string | null
           id: string
@@ -40066,6 +40503,7 @@ export type Database = {
           coach_id?: string | null
           created_at?: string | null
           current_students?: number | null
+          default_match_minutes?: number | null
           description?: string | null
           facility_id?: string | null
           id?: string
@@ -40100,6 +40538,7 @@ export type Database = {
           coach_id?: string | null
           created_at?: string | null
           current_students?: number | null
+          default_match_minutes?: number | null
           description?: string | null
           facility_id?: string | null
           id?: string
@@ -49625,6 +50064,7 @@ export type Database = {
           school_created_at: string | null
           school_id: string | null
           school_type: string | null
+          stage_evaluations_enabled: boolean | null
           subscription_status: string | null
           tier: string | null
           trial_ends_at: string | null
@@ -50261,6 +50701,8 @@ export type Database = {
           attr_key: string
           created_at: string
           descripcion: string | null
+          fijo_en_todas: boolean
+          guia_por_nivel: Json | null
           id: string
           nombre: string
           orden: number
@@ -50268,6 +50710,38 @@ export type Database = {
           position_key: string
           school_id: string | null
           sport_key: string
+          tipo: string
+          updated_at: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "ficha_jugador_atributos"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      _ficha_jugador_plantilla_periodo: {
+        Args: {
+          p_periodo: string
+          p_pos: string
+          p_school: string
+          p_sport: string
+        }
+        Returns: {
+          activo: boolean
+          attr_key: string
+          created_at: string
+          descripcion: string | null
+          fijo_en_todas: boolean
+          guia_por_nivel: Json | null
+          id: string
+          nombre: string
+          orden: number
+          peso: number
+          position_key: string
+          school_id: string | null
+          sport_key: string
+          tipo: string
           updated_at: string
         }[]
         SetofOptions: {
@@ -51269,6 +51743,10 @@ export type Database = {
         Returns: undefined
       }
       _soportes_tipo_de_archivo: { Args: { p_path: string }; Returns: string }
+      _stage_eval_team_scope: {
+        Args: { p_admin_only?: boolean; p_team: string }
+        Returns: string
+      }
       _store_actor: { Args: { p_actor: string }; Returns: string }
       _store_checkout_gateway: {
         Args: { p_method: string; p_vendor_profile_id: string }
@@ -53273,6 +53751,7 @@ export type Database = {
         Returns: undefined
       }
       delete_coach_evaluation: { Args: { p_id: string }; Returns: undefined }
+      delete_injury: { Args: { p_injury: string }; Returns: undefined }
       delete_mesocycle_cascade: {
         Args: { p_mesocycle_id: string }
         Returns: undefined
@@ -53720,8 +54199,16 @@ export type Database = {
         Args: { p_evaluacion_id: string; p_motivo: string }
         Returns: Json
       }
+      ficha_jugador_asegurar_periodo_mesociclo: {
+        Args: { p_mesociclo: string }
+        Returns: string
+      }
       ficha_jugador_borrar_historial: {
         Args: { p_id: string }
+        Returns: undefined
+      }
+      ficha_jugador_borrar_periodo: {
+        Args: { p_periodo: string }
         Returns: undefined
       }
       ficha_jugador_calcular_media: {
@@ -53731,6 +54218,10 @@ export type Database = {
       ficha_jugador_coach_ve: {
         Args: { p_school: string; p_sid: string; p_st: string }
         Returns: boolean
+      }
+      ficha_jugador_copiar_calendario: {
+        Args: { p_destino: string; p_origen: string; p_temporada: number }
+        Returns: number
       }
       ficha_jugador_es_familia: {
         Args: { p_sid: string; p_st: string }
@@ -53757,6 +54248,10 @@ export type Database = {
         }
         Returns: Json
       }
+      ficha_jugador_generar_calendario: {
+        Args: { p_cadencia: string; p_team: string; p_temporada: number }
+        Returns: number
+      }
       ficha_jugador_guardar_evaluacion: {
         Args: { p_payload: Json }
         Returns: Json
@@ -53775,6 +54270,19 @@ export type Database = {
         Args: {
           p_datos: Json
           p_school_id: string
+          p_subject_id: string
+          p_subject_type: string
+        }
+        Returns: Json
+      }
+      ficha_jugador_guardar_periodo: {
+        Args: { p_payload: Json }
+        Returns: Json
+      }
+      ficha_jugador_guardar_periodo_extra: {
+        Args: {
+          p_observaciones: string
+          p_periodo: string
           p_subject_id: string
           p_subject_type: string
         }
@@ -56387,6 +56895,21 @@ export type Database = {
         Args: { p_preferences: Json }
         Returns: boolean
       }
+      save_injury: {
+        Args: {
+          p_body_zone: string
+          p_context: string
+          p_expected_return_on?: string
+          p_injury: string
+          p_note?: string
+          p_returned_on?: string
+          p_started_on: string
+          p_subject_id: string
+          p_subject_type: string
+          p_team: string
+        }
+        Returns: string
+      }
       save_match_admin_comment: {
         Args: { p_comment: string; p_match: string }
         Returns: {
@@ -56818,6 +57341,10 @@ export type Database = {
           p_vendor_profile_id: string
         }
         Returns: Json
+      }
+      set_team_match_minutes: {
+        Args: { p_minutes: number; p_team: string }
+        Returns: undefined
       }
       settle_school_video: {
         Args: {

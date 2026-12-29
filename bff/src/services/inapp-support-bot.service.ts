@@ -29,7 +29,8 @@ import { supabase } from '../config/supabase';
 import { chatWithTools, type LlmMessage, type LlmTool } from './llm.service';
 import { buildUserState } from './support-diagnosis.service';
 import { helpArticles, type HelpArticle, type ContentBlock } from '../data/help-articles';
-import { avisarTicketSoportePorCorreo } from './avisos-correo.service';
+import { avisarTicketSoportePorCorreo, fechaColombia } from './avisos-correo.service';
+import { topeMensualAlcanzado, TEXTO_TOPE } from './mapi-agente/directo/tope';
 import { construirContextoMapi, contextoComoTexto, type ContextoMapi } from './mapi-contexto.service';
 import { appMapParaRol } from '../data/app-map';
 
@@ -133,6 +134,18 @@ export async function runSupportBotTurn(params: RunSupportBotTurnParams): Promis
     if ((agentCount || 0) > 0) return;
 
     if (!(await botEnabled())) return;
+
+    // Tope mensual de turnos con modelo por escuela (auditoría MCP/Mapi 2026-12-28,
+    // H-20): este bot es el respaldo de TODO chat de soporte, incluido el que cae
+    // aquí cuando el modo agente de Mapi lo rechaza por superar su propio tope por
+    // hora (mapi-agente/turno-chat.ts). Sin este chequeo, ese respaldo llamaba al
+    // modelo sin ningún tope de costo por escuela. Mismo helper y mismo texto fijo
+    // que el modo agente (directo/tope.ts); sin escuela (ticket sin schoolId) no
+    // hay a quién atribuirle el costo, así que no se frena.
+    if (params.schoolId && await topeMensualAlcanzado({ schoolId: params.schoolId, hoy: fechaColombia(new Date()) })) {
+        await postBotMessage(params.ticketId, TEXTO_TOPE);
+        return;
+    }
 
     // Los ÚLTIMOS mensajes, no los primeros: con `ascending + limit` un hilo
     // largo dejaba al bot respondiendo a lo que se dijo al principio.
