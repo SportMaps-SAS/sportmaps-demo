@@ -103,6 +103,25 @@ describe('asistencia en el informe individual', () => {
         ]);
     });
 
+    it('por día: «no aplicaba» sale de la cuenta (ni asistencia ni falta)', async () => {
+        const t = base();
+        t.bateria_sesiones = ['2026-12-04', '2026-12-11', '2026-12-12'].map((fecha) => ({ jornada_id: JOR, fecha }));
+        t.bateria_asistencias_dia = [
+            { jornada_id: JOR, fecha: '2026-12-04', subject_type: 'aspirante', subject_id: ASP, asistio: true, no_aplica: false },
+            { jornada_id: JOR, fecha: '2026-12-11', subject_type: 'aspirante', subject_id: ASP, asistio: false, no_aplica: true },
+        ];
+        const inf = await armarInformeResultado(fakeDb(t), RES, { soloVisibleFamilia: true });
+        expect(inf!.asistencia_dias).toEqual([{ fecha: '2026-12-04', asistio: true }, { fecha: '2026-12-12', asistio: false }]);
+    });
+
+    it('por día: sin ninguna marca a su nombre no se le inventan faltas', async () => {
+        const t = base();
+        t.bateria_sesiones = [{ jornada_id: JOR, fecha: '2026-12-04' }];
+        t.bateria_asistencias_dia = [{ jornada_id: JOR, fecha: '2026-12-04', subject_type: 'aspirante', subject_id: 'otro', asistio: true }];
+        const inf = await armarInformeResultado(fakeDb(t), RES, { soloVisibleFamilia: true });
+        expect(inf!.asistencia_dias).toEqual([]);
+    });
+
     it('por día: jornada sin sesiones → lista vacía', async () => {
         const inf = await armarInformeResultado(fakeDb(base()), RES, { soloVisibleFamilia: true });
         expect(inf!.asistencia_dias).toEqual([]);

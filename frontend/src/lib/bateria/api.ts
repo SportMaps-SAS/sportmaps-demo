@@ -447,7 +447,7 @@ export async function listarAsistenciasDia(jornadaId: string): Promise<Asistenci
 export async function guardarAsistenciaDias(
   jornadaId: string,
   fechas: string[],
-  filas: Array<{ subject_type: SubjectType; subject_id: string; fecha: string; asistio: boolean }>,
+  filas: Array<{ subject_type: SubjectType; subject_id: string; fecha: string; asistio: boolean; no_aplica?: boolean }>,
   reemplazar = false,
 ): Promise<{ sesiones: number; marcadas: number }> {
   const { data, error } = await db.rpc('bateria_guardar_asistencia_dias', {

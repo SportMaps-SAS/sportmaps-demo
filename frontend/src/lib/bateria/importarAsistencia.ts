@@ -27,7 +27,8 @@ export interface HojaAsistencia {
   /** Mes escrito en el título de la hoja (1–12), si lo trae. */
   mes: number | null;
   sesiones: SesionLeida[];
-  filas: { nombre: string; marcas: boolean[] }[];
+  /** `noAplica`: celdas «N/A» — esa sesión no era para esa persona (no cuenta como falta). */
+  filas: { nombre: string; marcas: boolean[]; noAplica?: boolean[] }[];
 }
 
 /** Valores planos de una hoja: filas × columnas (lo que entrega exceljs ya aplanado). */
@@ -45,6 +46,12 @@ export function esMarca(v: unknown): boolean {
   if (typeof p === 'number') return p > 0;
   const t = normalizarNombrePersona(texto(p));
   return t === 'x' || t === 'si' || t === 's' || t === '1' || t === 'a' || t === 'asistio' || texto(p) === '✓' || texto(p) === '✔';
+}
+
+/** ¿La celda dice que esa sesión no era para esa persona? «N/A», «NA», «no aplica». */
+export function esNoAplica(v: unknown): boolean {
+  const t = texto(v).toLowerCase().replace(/[\s.]/g, '');
+  return t === 'n/a' || t === 'na' || t === 'noaplica' || t === 'noaplicaba';
 }
 
 function sesionDeTitulo(v: unknown): SesionLeida | null {
@@ -93,7 +100,8 @@ export function leerHojaAsistencia(hoja: string, m: Matriz): HojaAsistencia | nu
   for (let r = filaTitulos + 1; r < m.length; r += 1) {
     const nombre = texto((m[r] ?? [])[colNombre]).replace(/\s+/g, ' ');
     if (!nombre || /^\d+$/.test(nombre)) continue;
-    filas.push({ nombre, marcas: cols.map(({ col }) => esMarca((m[r] ?? [])[col])) });
+    const na = cols.map(({ col }) => esNoAplica((m[r] ?? [])[col]));
+    filas.push({ nombre, marcas: cols.map(({ col }) => esMarca((m[r] ?? [])[col])), ...(na.some(Boolean) ? { noAplica: na } : {}) });
   }
   if (!filas.length) return null;
   return { hoja, mes, sesiones: cols.map((c) => c.sesion), filas };
@@ -161,7 +169,7 @@ export function emparejarAsistencia(nombres: string[], evaluados: Evaluado[], co
 
 // ---------------------------------------------------------------- armar lo que se guarda
 
-export interface FilaAsistenciaDia { subject_type: SubjectType; subject_id: string; fecha: string; asistio: boolean }
+export interface FilaAsistenciaDia { subject_type: SubjectType; subject_id: string; fecha: string; asistio: boolean; no_aplica?: boolean }
 
 export interface PlanAsistencia {
   fechas: string[];
@@ -175,14 +183,15 @@ export interface PlanAsistencia {
 /**
  * De las hojas elegidas y las parejas confirmadas, lo que va a la RPC. PURA.
  * Las sesiones son la UNIÓN de las fechas de todas las hojas; quien no tiene marca en una
- * sesión no lleva fila (el informe lo cuenta como «no asistió»).
+ * sesión no lleva fila (el informe lo cuenta como «no asistió»). Una celda «N/A» sí lleva fila,
+ * con no_aplica: esa sesión no era para su grupo y el informe no la cuenta.
  */
 export function armarPlan(
   hojas: { hoja: HojaAsistencia; fechas: string[] }[],
   elegidos: Map<string, Evaluado | null>,
 ): PlanAsistencia {
   const fechas = new Set<string>();
-  const porPersona = new Map<string, { e: Evaluado; dias: Set<string> }>();
+  const porPersona = new Map<string, { e: Evaluado; dias: Set<string>; na: Set<string> }>();
   const repetidas: string[] = [];
   for (const { hoja, fechas: fs } of hojas) {
     fs.forEach((f) => fechas.add(f));
@@ -191,14 +200,19 @@ export function armarPlan(
       if (!e) continue;
       const k = claveDe(e);
       if (porPersona.has(k)) repetidas.push(e.nombre);
-      const p = porPersona.get(k) ?? { e, dias: new Set<string>() };
+      const p = porPersona.get(k) ?? { e, dias: new Set<string>(), na: new Set<string>() };
       fila.marcas.forEach((m, i) => { if (m) p.dias.add(fs[i]); });
+      fila.noAplica?.forEach((m, i) => { if (m) p.na.add(fs[i]); });
       porPersona.set(k, p);
     }
   }
   const filas: FilaAsistenciaDia[] = [];
-  for (const { e, dias } of porPersona.values()) {
+  for (const { e, dias, na } of porPersona.values()) {
     for (const fecha of [...dias].sort()) filas.push({ subject_type: e.subject_type, subject_id: e.subject_id, fecha, asistio: true });
+    // Asistir gana sobre «no aplicaba» (la misma persona en dos hojas).
+    for (const fecha of [...na].filter((f) => !dias.has(f)).sort()) {
+      filas.push({ subject_type: e.subject_type, subject_id: e.subject_id, fecha, asistio: false, no_aplica: true });
+    }
   }
   return { fechas: [...fechas].sort(), filas, personas: porPersona.size, repetidas: [...new Set(repetidas)] };
 }

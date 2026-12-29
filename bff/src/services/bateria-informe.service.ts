@@ -92,13 +92,22 @@ async function asistenciaPorDia(db: Db, r: { jornada_id: string; subject_type: s
             const aspId = ((asp ?? []) as any[])[0]?.id;
             if (aspId) sujetos.push({ st: 'aspirante', sid: String(aspId) });
         }
-        const { data: marcas } = await db.from('bateria_asistencias_dia').select('fecha, subject_type, subject_id, asistio')
+        const { data: marcas } = await db.from('bateria_asistencias_dia').select('fecha, subject_type, subject_id, asistio, no_aplica')
             .eq('jornada_id', r.jornada_id).in('subject_id', sujetos.map((s) => s.sid)).limit(400);
         const fue = new Set<string>();
+        const noAplica = new Set<string>();
+        let propias = 0;
         for (const m of (marcas ?? []) as any[]) {
-            if (m.asistio === true && sujetos.some((s) => s.st === m.subject_type && s.sid === m.subject_id)) fue.add(String(m.fecha).slice(0, 10));
+            if (!sujetos.some((s) => s.st === m.subject_type && s.sid === m.subject_id)) continue;
+            propias += 1;
+            const f = String(m.fecha).slice(0, 10);
+            if (m.asistio === true) fue.add(f);
+            else if (m.no_aplica === true) noAplica.add(f);
         }
-        return fechas.map((fecha) => ({ fecha, asistio: fue.has(fecha) }));
+        // Sin ninguna marca a su nombre no estaba en la planilla: no se le inventan faltas.
+        if (propias === 0) return [];
+        // «No aplicaba» (la sesión no era para su grupo) no cuenta ni como asistencia ni como falta.
+        return fechas.filter((f) => fue.has(f) || !noAplica.has(f)).map((fecha) => ({ fecha, asistio: fue.has(fecha) }));
     } catch {
         return [];
     }
