@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
-  "count": 1043,
-  "head": "20261228164826",
+  "count": 1044,
+  "head": "20261229122337",
   "migrations": [
     {"v":"20260217000001","file":"20260217000001_schema_refactored.sql","sha256":"efc763aeafd8e73e55d3800e7211e9a89f32c7bfc29ffaa4eae56e2147e1455c","added":"","by":""},
     {"v":"20260218000002","file":"20260218000002_rls_policies_and_indexes.sql","sha256":"592345d79c471f8282e501f07c92b9eb378974ccf50fd2bbd8c3ed7bd1449981","added":"","by":""},
@@ -1046,6 +1046,7 @@
     {"v":"20261218120552","file":"20261218120552_mcp_endurecimiento.sql","sha256":"4d0ebcb067f466156cbecf8a76511842d63a7f6f022fdc486447f586e3de3c1e","added":"2026-12-18","by":"Brayan Steven Lopez"},
     {"v":"20261228114359","file":"20261228114359_ficha_progreso_periodos_u2.sql","sha256":"c7b841edad2e7588ebf8d481dd6ff6247b5205b44ae8d919d72e6a167e13f3d1","added":"2026-12-28","by":"Brayan Steven Lopez"},
     {"v":"20261228133126","file":"20261228133126_mora_opcional_al_crear_y_job_overdue.sql","sha256":"05194255b46ca39b4af6249bca17eece3626f32fbc590b1243bc215ee90fab6e","added":"2026-12-28","by":"Brayan Steven Lopez"},
-    {"v":"20261228164826","file":"20261228164826_ficha_tecnica_encendida_para_todos.sql","sha256":"45ed860de737f6d00b05776448137310a858c64f255b93b7df44152b5fb37e0e","added":"2026-12-28","by":"Brayan Steven Lopez"}
+    {"v":"20261228164826","file":"20261228164826_ficha_tecnica_encendida_para_todos.sql","sha256":"45ed860de737f6d00b05776448137310a858c64f255b93b7df44152b5fb37e0e","added":"2026-12-28","by":"Brayan Steven Lopez"},
+    {"v":"20261229122337","file":"20261229122337_bateria_asistencia_por_dia.sql","sha256":"83b02817c2b7525c43897805551e7119ff61aed866053b8ce5b48ba2006142e7","added":"2026-12-29","by":"Brayan Steven Lopez"}
   ]
 }
