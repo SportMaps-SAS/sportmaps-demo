@@ -57,6 +57,7 @@ export const MENU_COACH_CLASICO: { title: string; href: string; moduleKey?: stri
   { title: 'Disponibilidad médica', href: '/disponibilidad-medica' },
   { title: 'Calendario', href: '/calendar' },
   { title: 'Gestión de Rutinas', href: '/school/routines' },
+  { title: 'Herramientas', href: '/herramientas' },
   { title: 'Supervisión', href: '/coach-attendance' },
   { title: 'Encuestas', href: '/dashboard/polls' },
   { title: 'Resultados', href: '/results' },

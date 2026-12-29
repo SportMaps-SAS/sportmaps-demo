@@ -41,6 +41,9 @@ export const PUBLIC_ROUTES: Record<string, RoutePermission> = {
     '/payment-result': { public: true, description: 'Resultado de pago (webhook)' },
     '/pagos/confirmacion': { public: true, description: 'Confirmación de pago' },
     '/p/:token': { public: true, description: 'Enlace sin login de un cobro (botón de cobranza por WhatsApp)' },
+    '/firma/:token': { public: true, description: 'Firma electrónica de un documento por enlace personal (identidad por código)' },
+    '/firma/copia/:token': { public: true, description: 'Copia del documento firmado para quien firmó' },
+    '/verificar-firma': { public: true, description: 'Verificar que un PDF firmado es el original (huella calculada en el navegador)' },
     '/jugada/:token': { public: true, description: 'Jugada de la pizarra compartida por enlace (solo lectura, sin nombres de deportistas)' },
     '/unauthorized': { public: true, description: 'Página de acceso denegado' },
     '/events': { public: true, description: 'Mapa de eventos públicos' },
@@ -100,6 +103,7 @@ export const ROLE_ROUTES: Record<string, RoutePermission> = {
     '/partido-en-vivo/:matchId': { allowedRoles: ['coach', 'school', 'admin', 'school_admin', 'super_admin'], description: 'Partido en vivo: pantalla de cancha (flag live_match_enabled)' },
     '/partidos/:matchId': { allowedRoles: ['coach', 'school', 'admin', 'school_admin', 'super_admin'], description: 'Pantalla del partido: programar, convocar, resultado, evaluar y reporte' },
     '/training-plans': { allowedRoles: ['coach', 'school', 'admin', 'school_admin', 'super_admin'], description: 'Métricas y rendimiento' },
+    '/herramientas': { allowedRoles: ['coach', 'school', 'admin', 'school_admin', 'super_admin', 'personal_trainer'], description: 'Herramientas: calculadoras de entrenamiento y costos' },
     '/coach-reports': { allowedRoles: ['coach'], requiredPermission: 'reports:create', description: 'Reportes (coach)' },
     '/evaluations': { allowedRoles: ['coach'], description: 'Evaluaciones' },
     '/announcements': { allowedRoles: ['coach', 'community_manager'], description: 'Anuncios a familias (coach y community manager)' },
@@ -110,6 +114,7 @@ export const ROLE_ROUTES: Record<string, RoutePermission> = {
 
     // ── School / Admin ──
     '/school/enroll/:eventId': { allowedRoles: ['school', 'admin', 'school_admin'], description: 'Inscripción a evento' },
+    '/school/firmas': { allowedRoles: ['school', 'admin', 'school_admin'], description: 'Firma electrónica de documentos' },
     '/school/delegations': { allowedRoles: ['school', 'admin', 'school_admin', 'organizer'], description: 'Delegaciones de escuela' },
     '/school/delegations/:id': { allowedRoles: ['school', 'admin', 'school_admin', 'organizer'], description: 'Detalle de delegación' },
     '/school/routines': { allowedRoles: ['school', 'school_admin', 'admin', 'super_admin', 'coach'], description: 'Biblioteca de rutinas del gimnasio' },

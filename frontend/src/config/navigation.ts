@@ -20,6 +20,7 @@ import {
   MapPin,
   MessageSquare,
   FileText,
+  FileSignature,
   DollarSign,
   Plus,
   Map,
@@ -42,7 +43,8 @@ import {
   Clock,
   ClipboardCheck,
   Tag,
-  MoreHorizontal
+  MoreHorizontal,
+  Calculator
 } from 'lucide-react';
 import { UserRole } from '@/types/dashboard';
 import { SHOW_EXPLORE, ACUDIENTE_V2, ENTRENADOR_V2, DEPORTISTA_V2, FINANZAS_V2 } from '@/lib/feature-flags';
@@ -201,6 +203,7 @@ const GESTION_DEPORTIVA_ESCUELA: NavItem[] = [
     submenu: [
       { title: 'Métricas y Rendimiento', href: '/training-plans', icon: Activity, moduleKey: 'gestion_deportiva_entrenamiento_metricas' },
       { title: 'Gestión de Rutinas', href: '/school/routines', icon: Dumbbell, moduleKey: 'gestion_deportiva_entrenamiento_rutinas' },
+      { title: 'Herramientas', href: '/herramientas', icon: Calculator },
     ]
   },
   { title: 'Informe Mensual', href: '/informe-mensual', icon: FileText, moduleKey: 'gestion_deportiva_informe_mensual' },
@@ -518,6 +521,7 @@ export function getNavigationByRole(
           // "Métricas y Rendimiento" subió a Principal como "Sesiones de
           // Entrenamiento"; acá queda solo Rutinas, sin submenú de un ítem.
           { title: 'Gestión de Rutinas', href: '/school/routines', icon: Dumbbell },
+          { title: 'Herramientas', href: '/herramientas', icon: Calculator },
           {
             title: 'Asistencias',
             icon: BarChart3,
@@ -558,6 +562,7 @@ export function getNavigationByRole(
           { title: 'Matrículas por revisar', href: '/school/enrollment-intake', icon: ClipboardList, moduleKey: 'deportistas_matriculas_por_revisar' },
           { title: 'Entrenadores', href: '/staff', icon: Users },
           { title: 'Invitaciones', href: '/invitations', icon: Send },
+          { title: 'Firmas', href: '/school/firmas', icon: FileSignature },
         ]
       },
       {
@@ -814,6 +819,7 @@ export function getNavigationByRole(
           { title: 'Matrículas por revisar', href: '/school/enrollment-intake', icon: ClipboardList, moduleKey: 'deportistas_matriculas_por_revisar' },
           { title: 'Entrenadores', href: '/staff', icon: Users },
           { title: 'Invitaciones', href: '/invitations', icon: Send },
+          { title: 'Firmas', href: '/school/firmas', icon: FileSignature },
         ]
       },
       {
@@ -1012,6 +1018,7 @@ export function getNavigationByRole(
           { title: 'Dashboard', href: '/trainer/dashboard', icon: Home },
           { title: 'Mis Clientes', href: '/trainer/clients', icon: Users },
           { title: 'Disponibilidad', href: '/trainer/availability', icon: Calendar },
+          { title: 'Herramientas', href: '/herramientas', icon: Calculator },
         ]
       },
       {

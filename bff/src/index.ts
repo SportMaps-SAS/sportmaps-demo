@@ -182,6 +182,8 @@ import enrollmentAddonsRouter from './routes/enrollment-addons.routes';
 import { iniciarPlanPorAsistenciaCron } from './jobs/plan-por-asistencia.job';
 import paymentAdjustmentsRouter from './routes/payment-adjustments.routes';
 import athleteChargesRouter from './routes/athlete-charges.routes';
+import firmasRouter from './routes/firmas.routes';
+import firmasPublicoRouter from './routes/firmas-publico.routes';
 import { requireStoreEnabled } from './services/store-flag.service';
 import { storeRateLimit } from './middlewares/storeRateLimit';
 import { redactSecretsInUrl } from './utils/redactUrl';
@@ -633,6 +635,10 @@ app.use('/api/v1/athlete', generalLimiter, requireAthleteAuth, athletePerformanc
 // Cobros de un atleta (open-charges / charge-suggestions). Sin limitador en el montaje: pasaría
 // también por bulkUpload, que comparte el prefijo. El cupo de lectura del modal va en el gate.
 app.use('/api/v1/athletes', athleteChargesRouter);
+// Firma electrónica de documentos (migración 20261217132828). El panel exige administración de la
+// escuela; la página pública va sin sesión (el token es la credencial) y trae sus límites por IP.
+app.use('/api/v1/firmas', generalLimiter, firmasRouter);
+app.use('/api/v1/public/firma', firmasPublicoRouter);
 app.use('/api/v1/athletes', bulkUploadRouter);
 
 // ── 404 handler ───────────────────────────────────────────────────────────────

@@ -8,8 +8,13 @@
  */
 const RESERVATION_LINK_RE = /(\/public\/reservations\/r\/)[^/?#\s]+/gi;
 const SHORT_LINK_RE = /(\/r\/)[A-Za-z0-9_\-.]{20,}/g;
+// Firma electrónica: el token del enlace (/public/firma/<token>[/codigo|/verificar|/firmar|/rechazar]) y el de la
+// copia (/public/firma/copia/<token>) son credenciales. Dentro del router la URL llega relativa: `/<token>/…`.
+const FIRMA_LINK_RE = /(\/public\/firma\/(?:copia\/)?)[A-Za-z0-9_-]{20,}/gi;
+const FIRMA_SHORT_RE = /^(\/(?:copia\/)?)[A-Za-z0-9_-]{43}(?=$|[/?#])/;
 
 export function redactSecretsInUrl(url: unknown): string {
     if (typeof url !== 'string') return '';
-    return url.replace(RESERVATION_LINK_RE, '$1[REDACTED]').replace(SHORT_LINK_RE, '$1[REDACTED]');
+    return url.replace(RESERVATION_LINK_RE, '$1[REDACTED]').replace(SHORT_LINK_RE, '$1[REDACTED]')
+        .replace(FIRMA_LINK_RE, '$1[REDACTED]').replace(FIRMA_SHORT_RE, '$1[REDACTED]');
 }
