@@ -35,6 +35,7 @@ import {
     pendingBlockReason,
     primaryButtonState,
     SKIP_REASON_LABEL,
+    vencimientoInvalido,
     requestSignature,
     PREVIEW_DEBOUNCE_MS,
     PREVIEW_RATE_LIMIT_MESSAGE,
@@ -391,6 +392,16 @@ export function CobrosYPagosDialog({
         }
         return out;
     }, [preview]);
+    // Renglón «Recargo por mora» de cada línea nueva: lo que valdría aunque la escuela decida no cobrarlo.
+    const moraPorLinea = useMemo(() => {
+        const out = new Map<number, { potencial: number; omitida: boolean }>();
+        for (const l of preview?.lines ?? []) {
+            const m = /^new:(\d+)(?::|$)/.exec(l.ref ?? '');
+            if (!m || (l.late_fee_potential ?? 0) <= 0) continue;
+            out.set(Number(m[1]), { potencial: l.late_fee_potential as number, omitida: !!l.late_fee_omitted });
+        }
+        return out;
+    }, [preview]);
     const single = useMemo(
         () => computeSingle({ pending: newAthleteOn ? [] : pendingInput, lines, global, paymentOn: payment.on, autoDiscounts: mode === 'single' ? autoDiscounts : undefined, autoLateFees: mode === 'single' ? autoLateFees : undefined }),
         [pendingInput, lines, global, payment.on, newAthleteOn, autoDiscounts, autoLateFees, mode],
@@ -466,12 +477,12 @@ export function CobrosYPagosDialog({
         }
         const pe = paymentDraftError(payment, today);
         if (pe && single.toPay.n > 0) extraErrors.push(pe);
-        for (const l of lines) if (l.due_date < today) extraErrors.push('El vencimiento no puede ser antes de hoy.');
+        for (const l of lines) if (vencimientoInvalido(l, today)) extraErrors.push('El vencimiento no puede ser antes de hoy (la mensualidad sí admite una fecha ya vencida).');
         if (comprobante.tipo === 'bloquear') extraErrors.push('El comprobante no cubre el total con las horas: sepáralas o corrige los montos.');
     } else {
         if (multiAthletes.length > 200) extraErrors.push('Máximo 200 atletas por lote: divide por equipo o plan.');
         if (multiAthletes.length * lines.length > 600) extraErrors.push('Máximo 600 cobros por lote.');
-        for (const l of lines) if (l.due_date < today) extraErrors.push('El vencimiento no puede ser antes de hoy.');
+        for (const l of lines) if (vencimientoInvalido(l, today)) extraErrors.push('El vencimiento no puede ser antes de hoy (la mensualidad sí admite una fecha ya vencida).');
     }
     const localErrors = mode === 'single' ? [...single.errors, ...extraErrors] : [...multiCalc.errors, ...extraErrors];
     // Pago sin comprobante: falta quién lo recibió. Frena el botón, no la vista previa.
@@ -1021,6 +1032,7 @@ export function CobrosYPagosDialog({
                                             minDue={today}
                                             noMonthly={mode === 'single' && newAthleteOn}
                                             skippedByLine={skippedByLine}
+                                            moraPorLinea={moraPorLinea}
                                             articulos={articulos}
                                             compact={v2}
                                         />
