@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import sharp from 'sharp';
 import type { InformeBateria, ResumenJornada } from '../services/bateria-informe.service';
 import {
-    colorTextoSobre, crearDocBateria, diasJuntos, dibujarInformeIndividual, dibujarResumenJornada, fechaLarga, nombreCorto, numero, pct,
+    colorTextoSobre, crearDocBateria, dibujarInformeIndividual, dibujarResumenJornada, fechaLarga, nombreCorto, notaParcial, numero, pct,
     type MarcaBateriaPdf,
 } from './bateriaPdf';
 
@@ -72,6 +72,12 @@ async function escudo(): Promise<Buffer> {
 }
 
 describe('utilidades', () => {
+    it('la nota de porcentaje parcial solo sale cuando faltan pruebas', () => {
+        expect(notaParcial(1, 5)).toBe('Con 1 de 5 pruebas');
+        expect(notaParcial(5, 5)).toBeUndefined();
+        expect(notaParcial(0, 5)).toBeUndefined();
+        expect(notaParcial(0, 0)).toBeUndefined();
+    });
     it('pct, numero y fecha en español', () => {
         expect(pct(0.7)).toBe('70 %');
         expect(pct(0.575)).toBe('57,5 %');
@@ -81,16 +87,6 @@ describe('utilidades', () => {
         expect(fechaLarga('2026-12-03')).toBe('3 de diciembre de 2026');
         // 02:30 UTC del 4 es todavía el 3 en Colombia.
         expect(fechaLarga('2026-12-04T02:30:00Z')).toBe('3 de diciembre de 2026');
-    });
-
-    it('varios días en una frase', () => {
-        expect(diasJuntos([])).toBe('');
-        expect(diasJuntos(['2026-12-16'])).toBe('16 de diciembre de 2026');
-        expect(diasJuntos(['2026-12-17', '2026-12-16', '2026-12-16'])).toBe('16 y 17 de diciembre de 2026');
-        expect(diasJuntos(['2026-12-16', '2026-12-17', '2026-12-18'])).toBe('16, 17 y 18 de diciembre de 2026');
-        expect(diasJuntos(['2026-11-30', '2026-12-01'])).toBe('30 de noviembre y 1 de diciembre de 2026');
-        expect(diasJuntos(['2026-12-30', '2027-01-02'])).toBe('30 de diciembre de 2026 y 2 de enero de 2027');
-        expect(diasJuntos(['no-es-fecha'])).toBe('');
     });
 
     it('contraste del texto sobre la banda', () => {
@@ -149,7 +145,6 @@ describe('informe individual', () => {
         for (const asistio of [true, false]) {
             const pdf = await renderizar((doc) => dibujarInformeIndividual(doc, informe({
                 asistencia: { asistio },
-                dias_de_prueba: ['2026-12-16', '2026-12-17', '2026-12-18'],
                 asistencia_dias: asistio ? Array.from({ length: 12 }, (_, i) => ({ fecha: `2026-12-${String(i + 1).padStart(2, '0')}`, asistio: i % 3 !== 0 })) : undefined,
                 observacion_general: 'Observación larga con tildes y eñes: ñandú, acción, pingüino. '.repeat(17).slice(0, 1000),
             }), MONSTER_LIKE));

@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils';
 import { EmptyNote, InlineError, SectionSkeleton } from '@/components/parent/v2/hijos/parts';
 import * as api from '@/lib/bateria/api';
 import type { Evaluado } from '@/lib/bateria/types';
+import { SubirAsistenciaExcel } from './SubirAsistenciaExcel';
 
 type Filtro = 'todos' | 'aspirantes' | 'club';
 const clave = (e: { subject_type: string; subject_id: string }) => `${e.subject_type}:${e.subject_id}`;
@@ -43,6 +44,23 @@ export default function AsistenciaJornadaPage({ base = '/pruebas' }: { base?: st
     enabled: !!jornadaId,
     queryFn: () => api.listarAsistencias(jornadaId as string),
   });
+
+  // Asistencia por día (planilla subida): sesiones de la jornada y cuántos fueron a cada una.
+  const sesiones = useQuery({
+    queryKey: ['bateria', 'sesiones', jornadaId],
+    enabled: !!jornadaId,
+    queryFn: () => api.listarSesiones(jornadaId as string),
+  });
+  const porDia = useQuery({
+    queryKey: ['bateria', 'asistencias-dia', jornadaId],
+    enabled: !!jornadaId && (sesiones.data?.length ?? 0) > 0,
+    queryFn: () => api.listarAsistenciasDia(jornadaId as string),
+  });
+  const fueronPorDia = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const a of porDia.data ?? []) if (a.asistio) m.set(a.fecha, (m.get(a.fecha) ?? 0) + 1);
+    return m;
+  }, [porDia.data]);
 
   const asistio = useMemo(() => {
     const m = new Map<string, boolean>();
@@ -99,6 +117,29 @@ export default function AsistenciaJornadaPage({ base = '/pruebas' }: { base?: st
           {cerrada ? ' · jornada cerrada: solo lectura' : ''}
         </p>
       </header>
+
+      <section className="space-y-2 rounded-lg border p-3" aria-label="Asistencia por día">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold">Asistencia por día</h2>
+            <p className="text-xs text-muted-foreground">
+              {(sesiones.data?.length ?? 0) === 0
+                ? 'Sube la planilla de Excel con las sesiones de la jornada: sale en el informe de cada deportista.'
+                : `${sesiones.data!.length} ${sesiones.data!.length === 1 ? 'sesión cargada' : 'sesiones cargadas'}. Ya sale en el informe.`}
+            </p>
+          </div>
+          <SubirAsistenciaExcel jornada={jornada.data} evaluados={personas.data ?? []} haySesiones={(sesiones.data?.length ?? 0) > 0} />
+        </div>
+        {(sesiones.data?.length ?? 0) > 0 && (
+          <ul className="flex flex-wrap gap-2">
+            {sesiones.data!.map((f) => (
+              <li key={f} className="rounded-full bg-muted px-3 py-1 text-xs">
+                {Number(f.slice(8, 10))}/{Number(f.slice(5, 7))} · <strong>{fueronPorDia.get(f) ?? 0}</strong> {(fueronPorDia.get(f) ?? 0) === 1 ? 'asistió' : 'asistieron'}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <div className="relative">
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />

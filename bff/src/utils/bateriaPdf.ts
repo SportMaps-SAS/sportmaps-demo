@@ -68,26 +68,6 @@ export function fechaLarga(valor: string | null | undefined): string {
     return `${d} de ${MESES[m - 1]} de ${a}`;
 }
 
-/**
- * Varios días en una frase: «16 y 17 de diciembre de 2026», «30 de noviembre y 1 de diciembre de 2026».
- * Entra AAAA-MM-DD; lo que no sea fecha se ignora.
- */
-export function diasJuntos(fechas: string[] | null | undefined): string {
-    const ds = [...new Set((fechas ?? []).map((f) => String(f).slice(0, 10)).filter((f) => /^\d{4}-\d{2}-\d{2}$/.test(f)))].sort()
-        .map((f) => { const [a, m, d] = f.split('-').map(Number); return { a, m, d }; });
-    if (!ds.length) return '';
-    const unir = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} y ${xs[xs.length - 1]}` : xs[0]);
-    // Se agrupa por mes: dentro de un mes solo van los números.
-    const grupos: { a: number; m: number; dias: number[] }[] = [];
-    for (const x of ds) {
-        const g = grupos[grupos.length - 1];
-        if (g && g.a === x.a && g.m === x.m) g.dias.push(x.d); else grupos.push({ a: x.a, m: x.m, dias: [x.d] });
-    }
-    const unAnio = grupos.every((g) => g.a === grupos[0].a);
-    const partes = grupos.map((g) => `${unir(g.dias.map(String))} de ${MESES[g.m - 1]}${unAnio ? '' : ` de ${g.a}`}`);
-    return unAnio ? `${unir(partes)} de ${grupos[0].a}` : unir(partes);
-}
-
 function hex(c: string, fallback: string): string {
     return HEX_RE.test(c) ? c : fallback;
 }
@@ -216,7 +196,13 @@ function tituloSeccion(doc: PDFKit.PDFDocument, texto: string, x: number, y: num
 
 // ─────────────────────────────── informe individual ───────────────────────────────
 
-function cajaResultado(doc: PDFKit.PDFDocument, x: number, y: number, w: number, h: number, etiqueta: string, v: { pct: number | null; calificacion: Calificacion | null }) {
+/** «Con 1 de 5 pruebas»: solo cuando el porcentaje sale de una parte de las pruebas. */
+export function notaParcial(conDato: number, total: number): string | undefined {
+    if (total <= 0 || conDato <= 0 || conDato >= total) return undefined;
+    return `Con ${conDato} de ${total} pruebas`;
+}
+
+function cajaResultado(doc: PDFKit.PDFDocument, x: number, y: number, w: number, h: number, etiqueta: string, v: { pct: number | null; calificacion: Calificacion | null }, nota?: string) {
     const color = v.calificacion ? SEMAFORO[v.calificacion] : GRIS;
     doc.save();
     doc.roundedRect(x, y, w, h, 8).fillOpacity(0.08).fill(color);
@@ -226,7 +212,9 @@ function cajaResultado(doc: PDFKit.PDFDocument, x: number, y: number, w: number,
         .text(etiqueta, x, y + 10, { width: w, align: 'center', characterSpacing: 1, lineBreak: false });
     const valor = v.pct === null ? 'Sin datos' : `${pct(v.pct)}${v.calificacion ? ` · ${ETIQUETA[v.calificacion]}` : ''}`;
     doc.fillColor(color).font('Helvetica-Bold').fontSize(22)
-        .text(valor, x, y + 26, { width: w, align: 'center', lineBreak: false });
+        .text(valor, x, y + (nota ? 23 : 26), { width: w, align: 'center', lineBreak: false });
+    // Un porcentaje sacado de una parte de las pruebas se dice: «100 %» con una de cinco no es lo mismo.
+    if (nota) doc.fillColor(MUTED).font('Helvetica').fontSize(8).text(nota, x, y + 48, { width: w, align: 'center', lineBreak: false });
 }
 
 function filaTecnica(doc: PDFKit.PDFDocument, l: LineaPrueba, x: number, y: number, W: number) {
@@ -321,22 +309,13 @@ export function dibujarInformeIndividual(doc: PDFKit.PDFDocument, inf: InformeBa
         `Prueba del ${fechaLarga(inf.jornada.fecha_prueba)}`,
     ].filter(Boolean).join('   ·   ');
     doc.fillColor(MUTED).font('Helvetica').fontSize(10).text(meta, M, y, { width: W, lineBreak: false, ellipsis: true });
-    // Días en que presentó pruebas (una convocatoria dura varios días).
-    const dias = diasJuntos(inf.dias_de_prueba);
-    if (dias) {
-        y += 15;
-        const n = (inf.dias_de_prueba ?? []).length;
-        doc.fillColor(INK).font('Helvetica-Bold').fontSize(9.5)
-            .text(n > 1 ? `Presentó pruebas en ${n} jornadas: ` : 'Presentó pruebas el ', M, y, { continued: true, lineBreak: false })
-            .font('Helvetica').text(dias, { width: W, lineBreak: false, ellipsis: true });
-    }
     // Asistencia día por día: una pastilla por jornada (verde asistió, roja no asistió).
     const porDia = [...(inf.asistencia_dias ?? [])].filter((a) => /^\d{4}-\d{2}-\d{2}/.test(String(a?.fecha)))
         .sort((a, b) => a.fecha.localeCompare(b.fecha));
     if (porDia.length) {
         y += 16;
         const fueron = porDia.filter((a) => a.asistio).length;
-        const titulo = `Asistencia a las jornadas: ${fueron} de ${porDia.length}`;
+        const titulo = `Asistencia a las jornadas: ${fueron} de ${porDia.length} (${Math.round((fueron / porDia.length) * 100)} %)`;
         doc.fillColor(INK).font('Helvetica-Bold').fontSize(9.5).text(titulo, M, y, { lineBreak: false });
         let x = M + doc.widthOfString(titulo) + 10;
         const MAX = 9;
@@ -363,8 +342,9 @@ export function dibujarInformeIndividual(doc: PDFKit.PDFDocument, inf: InformeBa
     // ── Las dos cajas grandes ──
     const gap = 12;
     const cajaW = (W - gap) / 2;
-    cajaResultado(doc, M, y, cajaW, 62, 'TÉCNICO', inf.tecnico);
-    cajaResultado(doc, M + cajaW + gap, y, cajaW, 62, 'FÍSICO', inf.fisico);
+    cajaResultado(doc, M, y, cajaW, 62, 'TÉCNICO', inf.tecnico, notaParcial(inf.tecnicas.filter((l) => l.valor !== null).length, inf.tecnicas.length));
+    cajaResultado(doc, M + cajaW + gap, y, cajaW, 62, 'FÍSICO', inf.fisico,
+        notaParcial(inf.fisicas.filter((l) => l.nivel === 'alto' || l.nivel === 'medio' || l.nivel === 'bajo').length, inf.fisicas.length));
     y += 62 + 14;
 
     // ── Técnicas ──
