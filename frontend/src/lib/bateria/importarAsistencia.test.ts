@@ -1,6 +1,6 @@
 /** Planilla de asistencia por día: lectura de hoja, fechas, emparejamiento y plan. Datos de ejemplo. */
 import { describe, expect, it } from 'vitest';
-import { armarPlan, emparejarAsistencia, esMarca, fechasDeHoja, leerHojaAsistencia, type Matriz } from './importarAsistencia';
+import { armarPlan, emparejarAsistencia, esMarca, esNoAplica, fechasDeHoja, leerHojaAsistencia, type Matriz } from './importarAsistencia';
 import type { Evaluado } from './types';
 
 const ev = (id: string, nombre: string, st: Evaluado['subject_type'] = 'child'): Evaluado => ({
@@ -88,6 +88,17 @@ describe('emparejarAsistencia', () => {
 });
 
 describe('armarPlan', () => {
+  it('«N/A» en una celda: va como no_aplica, y asistir gana si también hay marca', () => {
+    expect(['N/A', 'na', 'No aplica', 'n.a.'].every(esNoAplica)).toBe(true);
+    expect(['no', '', null, 0, 'x'].some(esNoAplica)).toBe(false);
+    const h = leerHojaAsistencia('U15', [['Nombre', 4, 11, 12], ['Ana Ejemplo Uno', 1, 'N/A', null]])!;
+    const plan = armarPlan([{ hoja: h, fechas: fechasDeHoja(h, 2026, 12) as string[] }], new Map<string, Evaluado | null>([['U15|Ana Ejemplo Uno', ev('1', 'Ana Ejemplo Uno')]]));
+    expect(plan.filas).toEqual([
+      { subject_type: 'child', subject_id: '1', fecha: '2026-12-04', asistio: true },
+      { subject_type: 'child', subject_id: '1', fecha: '2026-12-11', asistio: false, no_aplica: true },
+    ]);
+  });
+
   it('une hojas: sesiones = unión de fechas; solo van las marcas de quienes se emparejaron', () => {
     const h1 = leerHojaAsistencia('U17', HOJA)!;
     const h2 = leerHojaAsistencia('U15', [['Nombre', 4, 20], ['Beto Ejemplo Dos', null, 1], ['Zoe Nadie', 1, 1]])!;
