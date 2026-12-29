@@ -88,20 +88,40 @@ describe('asistencia en el informe individual', () => {
         expect(inf!.asistencia).toEqual({ asistio: true });
     });
 
-    it('días de prueba: los días distintos con mediciones, en orden', async () => {
+    it('por día: una fila por sesión de la jornada; sin marca = no asistió', async () => {
         const t = base();
-        t.bateria_mediciones = [
-            { resultado_id: RES, prueba_clave: 'saque', valor: 0.7, derivado: null, nivel: 'medio', fecha: '2026-12-17' },
-            { resultado_id: RES, prueba_clave: 'ataque', valor: 0.8, derivado: null, nivel: 'alto', fecha: '2026-12-16' },
-            { resultado_id: RES, prueba_clave: 'defensa', valor: 0.3, derivado: null, nivel: 'bajo', fecha: '2026-12-17' },
-            { resultado_id: 'otro', prueba_clave: 'saque', valor: 0.1, derivado: null, nivel: 'bajo', fecha: '2026-12-01' },
+        t.bateria_sesiones = ['2026-12-05', '2026-12-04', '2026-12-11'].map((fecha) => ({ jornada_id: JOR, fecha }));
+        t.bateria_sesiones.push({ jornada_id: 'otra', fecha: '2026-12-20' });
+        t.bateria_asistencias_dia = [
+            { jornada_id: JOR, fecha: '2026-12-04', subject_type: 'aspirante', subject_id: ASP, asistio: true },
+            { jornada_id: JOR, fecha: '2026-12-05', subject_type: 'aspirante', subject_id: ASP, asistio: false },
+            { jornada_id: JOR, fecha: '2026-12-11', subject_type: 'aspirante', subject_id: 'otro', asistio: true },
         ];
         const inf = await armarInformeResultado(fakeDb(t), RES, { soloVisibleFamilia: true });
-        expect(inf!.dias_de_prueba).toEqual(['2026-12-16', '2026-12-17']);
+        expect(inf!.asistencia_dias).toEqual([
+            { fecha: '2026-12-04', asistio: true }, { fecha: '2026-12-05', asistio: false }, { fecha: '2026-12-11', asistio: false },
+        ]);
+    });
+
+    it('por día: jornada sin sesiones → lista vacía', async () => {
+        const inf = await armarInformeResultado(fakeDb(base()), RES, { soloVisibleFamilia: true });
+        expect(inf!.asistencia_dias).toEqual([]);
+    });
+
+    it('por día, admitido: cuentan las marcas hechas cuando era aspirante', async () => {
+        const t = base({ st: 'unregistered', sid: DEP });
+        t.bateria_aspirantes[0].convertido_a = { subject_type: 'unregistered', subject_id: DEP };
+        t.bateria_sesiones = [{ jornada_id: JOR, fecha: '2026-12-04' }, { jornada_id: JOR, fecha: '2026-12-05' }];
+        t.bateria_asistencias_dia = [
+            { jornada_id: JOR, fecha: '2026-12-04', subject_type: 'aspirante', subject_id: ASP, asistio: true },
+            { jornada_id: JOR, fecha: '2026-12-05', subject_type: 'unregistered', subject_id: DEP, asistio: true },
+        ];
+        const inf = await armarInformeResultado(fakeDb(t), RES, { soloVisibleFamilia: true });
+        expect(inf!.asistencia_dias).toEqual([{ fecha: '2026-12-04', asistio: true }, { fecha: '2026-12-05', asistio: true }]);
     });
 
     it('si la asistencia no se puede leer, el informe sale igual', async () => {
-        const inf = await armarInformeResultado(fakeDb(base(), ['bateria_asistencias']), RES, { soloVisibleFamilia: true });
+        const inf = await armarInformeResultado(fakeDb(base(), ['bateria_asistencias', 'bateria_sesiones']), RES, { soloVisibleFamilia: true });
         expect(inf).not.toBeNull();
         expect(inf!.asistencia).toBeNull();
     });

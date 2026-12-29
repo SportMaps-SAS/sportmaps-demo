@@ -70,27 +70,35 @@ export interface InformeBateria {
      */
     asistencia?: { asistio: boolean } | null;
     /**
-     * Días (AAAA-MM-DD, en orden) en que se le tomó al menos una prueba en esta jornada
-     * (`bateria_mediciones.fecha`). Una convocatoria dura varios días: aquí se ve a cuáles vino a presentar.
-     */
-    dias_de_prueba?: string[];
-    /**
-     * Asistencia día por día a las jornadas de la convocatoria. Hoy NADIE la llena: `bateria_asistencias`
-     * guarda una sola marca por persona y jornada. El PDF ya la sabe dibujar; falta el modelo por día.
+     * Asistencia sesión por sesión (`bateria_sesiones` + `bateria_asistencias_dia`, migración 20261229122337).
+     * Una fila por sesión proyectada de la jornada; sin marca = no asistió. Vacío si la jornada no tiene sesiones.
      */
     asistencia_dias?: { fecha: string; asistio: boolean }[];
 }
 
-/** Los días con pruebas anotadas de un resultado. Nunca tumba el informe. */
-async function diasDePrueba(db: Db, resultadoId: string): Promise<string[]> {
+/**
+ * Las sesiones de la jornada con la marca de este deportista. Si fue admitido desde una convocatoria
+ * también cuentan las marcas hechas a nombre del aspirante que era. Nunca tumba el informe.
+ */
+async function asistenciaPorDia(db: Db, r: { jornada_id: string; subject_type: string; subject_id: string }): Promise<{ fecha: string; asistio: boolean }[]> {
     try {
-        const { data } = await db.from('bateria_mediciones').select('fecha').eq('resultado_id', resultadoId).limit(200);
-        const dias = new Set<string>();
-        for (const m of (data ?? []) as any[]) {
-            const f = typeof m?.fecha === 'string' ? m.fecha.slice(0, 10) : '';
-            if (/^\d{4}-\d{2}-\d{2}$/.test(f)) dias.add(f);
+        const { data: ses } = await db.from('bateria_sesiones').select('fecha').eq('jornada_id', r.jornada_id).limit(100);
+        const fechas = [...new Set(((ses ?? []) as any[]).map((s) => String(s.fecha).slice(0, 10)))].sort();
+        if (!fechas.length) return [];
+        const sujetos = [{ st: r.subject_type, sid: r.subject_id }];
+        if (r.subject_type !== 'aspirante') {
+            const { data: asp } = await db.from('bateria_aspirantes').select('id')
+                .eq('jornada_id', r.jornada_id).eq('convertido_a->>subject_id', r.subject_id).limit(1);
+            const aspId = ((asp ?? []) as any[])[0]?.id;
+            if (aspId) sujetos.push({ st: 'aspirante', sid: String(aspId) });
         }
-        return [...dias].sort();
+        const { data: marcas } = await db.from('bateria_asistencias_dia').select('fecha, subject_type, subject_id, asistio')
+            .eq('jornada_id', r.jornada_id).in('subject_id', sujetos.map((s) => s.sid)).limit(400);
+        const fue = new Set<string>();
+        for (const m of (marcas ?? []) as any[]) {
+            if (m.asistio === true && sujetos.some((s) => s.st === m.subject_type && s.sid === m.subject_id)) fue.add(String(m.fecha).slice(0, 10));
+        }
+        return fechas.map((fecha) => ({ fecha, asistio: fue.has(fecha) }));
     } catch {
         return [];
     }
@@ -345,7 +353,8 @@ export async function armarInformeResultado(
     ]);
     if ((cerrador as any).error) throw (cerrador as any).error;
 
-    const dias_de_prueba = await diasDePrueba(db, String(r.id));
+    const sujetoDeJornada = { jornada_id: String(r.jornada_id), subject_type: String(r.subject_type), subject_id: String(r.subject_id) };
+    const asistencia_dias = await asistenciaPorDia(db, sujetoDeJornada);
     const asistencia = await asistenciaDe(db, { jornada_id: String(r.jornada_id), subject_type: String(r.subject_type), subject_id: String(r.subject_id) });
 
     const posicion: string | null = r.posicion_key ?? null;
@@ -385,7 +394,7 @@ export async function armarInformeResultado(
             : null,
         anterior: anterior ? { jornada: anterior.jornada, fecha_prueba: anterior.fecha_prueba } : null,
         asistencia,
-        dias_de_prueba,
+        asistencia_dias,
     };
 }
 

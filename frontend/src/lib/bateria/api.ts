@@ -354,6 +354,9 @@ const MENSAJES: Array<[string, string]> = [
   ['solo_metodologo_o_admin', 'Esto lo hace el metodólogo o un administrador.'],
   ['solo_admin', 'Esto lo hace un administrador de la escuela.'],
   ['aspirante_de_otra_jornada', 'Ese aspirante es de otra jornada.'],
+  ['fecha_fuera_de_la_jornada', 'Hay sesiones con fechas muy lejos de la jornada. Revisa el mes y el año.'],
+  ['fecha_sin_sesion', 'Hay una marca en una fecha que no es una sesión de la jornada.'],
+  ['demasiadas_sesiones', 'Son demasiadas sesiones para una jornada (máximo 60).'],
   ['deportista_de_otra_escuela', 'Esa persona no es de esta escuela.'],
   ['demasiadas_filas', 'Son demasiadas personas de una vez.'],
   ['jornada_cerrada', 'La jornada está cerrada: ya no se puede anotar.'],
@@ -410,6 +413,49 @@ export async function listarAsistencias(jornadaId: string): Promise<AsistenciaJo
     .eq('jornada_id', jornadaId);
   lanzar(error);
   return (data ?? []) as AsistenciaJornada[];
+}
+
+/** Una sesión proyectada de la jornada (bateria_sesiones). */
+export async function listarSesiones(jornadaId: string): Promise<string[]> {
+  const { data, error } = await db.from('bateria_sesiones').select('fecha').eq('jornada_id', jornadaId).order('fecha');
+  lanzar(error);
+  return ((data ?? []) as Array<{ fecha: string }>).map((s) => String(s.fecha).slice(0, 10));
+}
+
+/** Marca de una persona en una sesión (bateria_asistencias_dia; el personal de la escuela la lee). */
+export interface AsistenciaDia {
+  fecha: string;
+  subject_type: SubjectType;
+  subject_id: string;
+  asistio: boolean;
+}
+
+export async function listarAsistenciasDia(jornadaId: string): Promise<AsistenciaDia[]> {
+  const { data, error } = await db
+    .from('bateria_asistencias_dia')
+    .select('fecha, subject_type, subject_id, asistio')
+    .eq('jornada_id', jornadaId)
+    .limit(6000);
+  lanzar(error);
+  return (data ?? []) as AsistenciaDia[];
+}
+
+/**
+ * Guarda las sesiones y la asistencia por día en una sola transacción (RPC).
+ * `reemplazar` borra antes lo cargado en la jornada (solo admin o metodólogo).
+ */
+export async function guardarAsistenciaDias(
+  jornadaId: string,
+  fechas: string[],
+  filas: Array<{ subject_type: SubjectType; subject_id: string; fecha: string; asistio: boolean }>,
+  reemplazar = false,
+): Promise<{ sesiones: number; marcadas: number }> {
+  const { data, error } = await db.rpc('bateria_guardar_asistencia_dias', {
+    p_jornada_id: jornadaId, p_fechas: fechas, p_filas: filas, p_reemplazar: reemplazar,
+  });
+  lanzar(error);
+  const r = (data ?? {}) as { sesiones?: number; marcadas?: number };
+  return { sesiones: Number(r.sesiones ?? 0), marcadas: Number(r.marcadas ?? 0) };
 }
 
 /** Marca (o corrige) la asistencia de una o varias personas. Cualquier personal de la escuela. */
