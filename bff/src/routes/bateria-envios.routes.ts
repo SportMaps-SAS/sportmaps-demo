@@ -26,8 +26,8 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import { z } from 'zod';
 import { supabase } from '../config/supabase';
 import { userClient } from '../utils/userClient';
-import { crearDocBateria, dibujarInformeIndividual } from '../utils/bateriaPdf';
-import { armarInformeResultado, type InformeBateria } from '../services/bateria-informe.service';
+import { armarInformeResultado } from '../services/bateria-informe.service';
+import { pdfDelInforme } from '../services/bateria-informe-por-pedido.service';
 import { sendRawPayload, uploadMedia } from '../services/whatsapp.service';
 import { consentimientoDe } from '../services/whatsapp-plantilla-manual.service';
 import { esContactoSinContenido, leerConMarca } from '../services/whatsapp-tipo-contacto';
@@ -103,18 +103,6 @@ async function contexto(req: Request, res: Response) {
         return null;
     }
     return { aspirante: a, resultadoId: String(resultado.id), userId: String((req as any).user.id) };
-}
-
-function pdfDelInforme(informe: InformeBateria, marca: Awaited<ReturnType<typeof marcaDe>>): Promise<Buffer> {
-    return new Promise((ok, ko) => {
-        const doc = crearDocBateria();
-        const partes: Buffer[] = [];
-        doc.on('data', (c: Buffer) => partes.push(c));
-        doc.on('end', () => ok(Buffer.concat(partes)));
-        doc.on('error', ko);
-        dibujarInformeIndividual(doc, informe, marca);
-        doc.end();
-    });
 }
 
 async function registrar(fila: {

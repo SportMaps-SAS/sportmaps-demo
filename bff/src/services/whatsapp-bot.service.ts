@@ -46,6 +46,7 @@ import {
 } from './whatsapp-escalaciones.service';
 import {
     sendTextMessage, sendInteractiveButtons, sendCtaUrl, sendImage, aFormatoWhatsApp, markAsRead, resolveIntegration,
+    sendRawPayload, uploadMedia,
     type WhatsAppIntegration, type BotonInteractivo,
 } from './whatsapp.service';
 import { conEnlacesDePago, conTipoDeCobro, lineaPagar, botonPagarUnico, TEXTO_BOTON_IR_A_PAGAR } from './whatsapp-enlaces-de-pago.service';
@@ -56,6 +57,8 @@ import {
     estaDadoDeBaja, AVISO_DADO_DE_BAJA, levantarBajaDePromos, registrarBajaDePromos, leerOptinsDeContactos,
 } from './whatsapp-optin.service';
 import { esActivacionDeAvisos } from './whatsapp-activar-avisos';
+import { atenderPedidoDeInforme, esPedidoDeInforme, pdfDelInforme } from './bateria-informe-por-pedido.service';
+import { armarInformeResultado } from './bateria-informe.service';
 import { estadoDeHorario, mensajeDeEscalamiento } from './whatsapp-horario.service';
 import { sendToUser } from './push.service';
 import { mediosDePago, mediosDePagoDeFamilia, type CobroParaPagar } from './whatsapp-medios-de-pago.service';
@@ -518,6 +521,15 @@ async function cuerpoDelTurno(
     //     Es la respuesta a una pregunta del propio bot; no depende de quién más esté escribiendo.
     if (botonId === BOTON.CONSENTIR_SI || botonId === BOTON.CONSENTIR_NO) {
         await atenderBotonDeConsentimiento(integration, conversationId, contactWaId, botonId, waMessageId, recientes);
+        return;
+    }
+
+    // 0a'. «Informe»: el aspirante de una convocatoria pide el PDF de sus pruebas (bateria-informe-por-pedido).
+    //      Antes del silencio por la escuela: el club anuncia la palabra desde este mismo chat («escríbenos
+    //      *informe*») y con el silencio de 15 min / 12 h la respuesta no salía nunca. Es una instrucción al
+    //      sistema, como la baja y «ACTIVAR». Si el número no es de un aspirante con pruebas, el turno sigue igual.
+    if (!botonId && ctx.origen !== 'audio' && esPedidoDeInforme(text)
+        && await pedidoDeInformeEnBot(integration, conversationId, contactWaId)) {
         return;
     }
 
@@ -8343,7 +8355,39 @@ async function marcarLeidoElUltimoEntrante(integration: WhatsAppIntegration, con
  */
 const PASOS_CON_LA_ESCUELA_ACTIVA = new Set([
     'opt_out_confirmado', 'confirmar_baja', 'baja_mantenida', 'opt_in_reactivado', 'promos_reactivadas',
+    // «Informe» del aspirante: lo anuncia la propia escuela desde el chat (bateria-informe-por-pedido).
+    'bateria_informe_pendiente', 'bateria_informe_enviado', 'bateria_informe_tope', 'bateria_informe_fallo',
 ]);
+
+/** El cableado de `atenderPedidoDeInforme` con lo del bot (embudo de texto, simulación, modo auto, Meta). */
+async function pedidoDeInformeEnBot(
+    integration: WhatsAppIntegration, conversationId: string, contactWaId: string,
+): Promise<boolean> {
+    // Carga perezosa: las rutas de batería traen express y el middleware de sesión; el bot no las necesita al arrancar.
+    const { archivo, marcaDe } = await import('../routes/bateria.routes');
+    return atenderPedidoDeInforme(
+        { integrationId: integration.id, schoolId: integration.school_id, conversationId, contactWaId },
+        {
+            db: supabase,
+            deliver: (texto, step) => deliver(integration, conversationId, contactWaId, texto, { step }),
+            avisarEscuela: (detalle) => abrirEnBuzon(integration, conversationId, contactWaId, { motivo: 'puerta_otro', detalle }),
+            enSimulacion: !!simulacion.getStore(),
+            enviaSolo: async () => {
+                const { data } = await supabase.from('whatsapp_settings')
+                    .select('mode, assisted_until, ai_enabled').eq('integration_id', integration.id).maybeSingle();
+                const s = data as any;
+                return s?.ai_enabled === true && s?.mode === 'auto'
+                    && (!s?.assisted_until || new Date(s.assisted_until).getTime() < Date.now());
+            },
+            armarInforme: (resultadoId) => armarInformeResultado(supabase, resultadoId, { soloVisibleFamilia: true }),
+            marca: marcaDe,
+            nombreArchivo: (informe) => `${archivo('pruebas', informe.deportista.nombre, informe.jornada.fecha_prueba)}.pdf`,
+            pdf: pdfDelInforme,
+            subir: (a) => uploadMedia(integration, a),
+            enviar: (payload) => sendRawPayload(integration, payload),
+        },
+    );
+}
 
 export async function deliver(
     integration: WhatsAppIntegration,
