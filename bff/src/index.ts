@@ -438,6 +438,12 @@ app.use('/api/v1/public/cobro', cobroEnlacePublicoRouter);
 // Enlace público del estado de cuenta de una familia (/e/:token). Sin requireAuth: el token es
 // la credencial. Rate limit por IP y por token dentro del router.
 app.use('/api/v1/public/estado-cuenta', estadoCuentaPublicoRouter);
+// Va ANTES de los routers montados en '/api/v1' con requireAuth (vendorShippingRouter, reviewsRouter):
+// montada después, la ruta pública caía en su 401 antes de llegar aquí.
+// Firma electrónica de documentos (migración 20261217132828). El panel exige administración de la
+// escuela; la página pública va sin sesión (el token es la credencial) y trae sus límites por IP.
+app.use('/api/v1/firmas', generalLimiter, firmasRouter);
+app.use('/api/v1/public/firma', firmasPublicoRouter);
 // Tienda: compra SIN cuenta y enlace del pedido /pedido/:token (mig. 20261013170553).
 // Rate limit propio por IP real (CF-Connecting-IP) dentro del router. Va antes del
 // reviewsRouter de /api/v1, que le exige sesión a todo lo que pasa por él.
@@ -635,10 +641,6 @@ app.use('/api/v1/athlete', generalLimiter, requireAthleteAuth, athletePerformanc
 // Cobros de un atleta (open-charges / charge-suggestions). Sin limitador en el montaje: pasaría
 // también por bulkUpload, que comparte el prefijo. El cupo de lectura del modal va en el gate.
 app.use('/api/v1/athletes', athleteChargesRouter);
-// Firma electrónica de documentos (migración 20261217132828). El panel exige administración de la
-// escuela; la página pública va sin sesión (el token es la credencial) y trae sus límites por IP.
-app.use('/api/v1/firmas', generalLimiter, firmasRouter);
-app.use('/api/v1/public/firma', firmasPublicoRouter);
 app.use('/api/v1/athletes', bulkUploadRouter);
 
 // ── 404 handler ───────────────────────────────────────────────────────────────
