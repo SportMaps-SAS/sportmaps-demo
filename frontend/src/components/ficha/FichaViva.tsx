@@ -209,7 +209,7 @@ function FichaContenido({ f, periodoId, onPeriodo, cargando }: {
                 </p>
                 <div className="h-64 w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <RadarChart data={radar} outerRadius="70%">
+                    <RadarChart data={radar} outerRadius="65%" margin={{ top: 8, right: 36, bottom: 8, left: 36 }}>
                       <PolarGrid />
                       <PolarAngleAxis dataKey="nombre" tick={{ fontSize: 10, fill: 'hsl(var(--muted-foreground))' }} />
                       <PolarRadiusAxis domain={[0, 100]} tick={false} axisLine={false} />
@@ -348,10 +348,10 @@ function FichaContenido({ f, periodoId, onPeriodo, cargando }: {
         <Section title="Historial">
           <ul className="divide-y">
             {f.historial_manual.map((h) => (
-              <li key={`${h.anio}-${h.club}`} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+              <li key={`${h.anio}-${h.club}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm">
                 <History className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
                 <span className="font-semibold tabular-nums">{h.anio}</span>
-                <span className="min-w-0 flex-1 truncate">{h.club}{h.categoria ? ` · ${h.categoria}` : ''}</span>
+                <span className="min-w-0 flex-1 basis-40">{h.club}{h.categoria ? ` · ${h.categoria}` : ''}</span>
                 {h.rol && <span className="text-xs text-muted-foreground">{h.rol}</span>}
                 {h.partidos !== null && <span className="flex items-center gap-1 text-xs text-muted-foreground"><Trophy className="h-3 w-3" aria-hidden />{h.partidos} PJ</span>}
                 <Pill tone="neutral">declarado por el club</Pill>
