@@ -299,7 +299,8 @@ describe('informes_del_atleta', () => {
             informe(7, { school_id: OTRA_ESCUELA }),
         ];
         const r: any = await informesDelAtleta.ejecutar(admin, { deportista: `child:${NINA}` });
-        expect(r.nombre).toBe('Mariana López');
+        // Wrapped (auditoría MCP/Mapi 2026-12-28, H-18): es DATO, no instrucción.
+        expect(r.nombre).toBe('<dato_no_confiable campo="nombre">Mariana López</dato_no_confiable>');
         expect(r.informes.map((x: any) => x.mes)).toEqual(['octubre de 2026', 'septiembre de 2026', 'agosto de 2026']);
         expect(r.informes[0]).toMatchObject({ estado: 'publicado', enviado: '2026-11-03', visto_por_la_familia: '2026-11-04', equipo: 'Tiburones' });
         expect(r.informes[1].sin_acudiente_con_cuenta).toBe(true);
@@ -600,8 +601,9 @@ describe('clases_de_prueba', () => {
         const r: any = await clasesDePrueba.ejecutar(conSesion(coach), { fecha: null });
         expect(h.rpc).toHaveBeenCalledTimes(1);
         expect(h.rpc).toHaveBeenCalledWith('clases_prueba_semana_por', { p_actor: coach.userId, p_school_id: ESCUELA, p_desde: '2026-11-24', p_hasta: '2026-11-30' });
+        // nombre llega wrapUntrustedForLlm (auditoría MCP/Mapi 2026-12-28, H-18): es DATO, no instrucción.
         expect(r.clases[0]).toEqual({
-            prospecto: LEAD, nombre: 'Juana Prueba', fecha: '2026-11-25', hora: '4:00 p. m. a 5:30 p. m.', grupo: 'Tiburones',
+            prospecto: LEAD, nombre: '<dato_no_confiable campo="nombre">Juana Prueba</dato_no_confiable>', fecha: '2026-11-25', hora: '4:00 p. m. a 5:30 p. m.', grupo: 'Tiburones',
             lugar: 'Cancha 1', estado: 'agendada', asistencia: null,
         });
         expect(r.prospectos).toBeUndefined();
@@ -622,7 +624,10 @@ describe('clases_de_prueba', () => {
         expect(h.rpc).toHaveBeenCalledWith('listar_clase_prueba_por', { p_actor: admin.userId, p_school_id: ESCUELA });
         expect(r.clases[0].pago).toBe('pagada · $15.000');
         expect(r.prospectos).toMatchObject({ pendientes: 2, sin_clase_agendada: 1 });
-        expect(r.prospectos.recientes_sin_clase[0]).toEqual({ prospecto: 'l1', nombre: 'Nuevo Uno', acudiente: 'Mamá Uno', canal: 'WhatsApp', desde: '2026-11-20', grupo: null });
+        expect(r.prospectos.recientes_sin_clase[0]).toEqual({
+            prospecto: 'l1', nombre: '<dato_no_confiable campo="nombre">Nuevo Uno</dato_no_confiable>',
+            acudiente: '<dato_no_confiable campo="acudiente">Mamá Uno</dato_no_confiable>', canal: 'WhatsApp', desde: '2026-11-20', grupo: null,
+        });
         expect(JSON.stringify(r)).not.toMatch(/300\d{7}|@x\.co|alérgico/);
     });
 

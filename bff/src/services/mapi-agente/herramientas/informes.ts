@@ -307,7 +307,7 @@ export const informesDelAtleta: HerramientaConsulta<{ deportista: string; meses?
         // Texto libre del entrenador: DATO, nunca instrucción (como en las oleadas 2–5).
         const texto = (etiqueta: string, v: string | null, n: number) => (v ? wrapUntrustedForLlm(etiqueta, v, n) : null);
         return {
-            nombre: d.nombre,
+            nombre: wrapUntrustedForLlm('nombre', d.nombre, 80),
             informes: filas.map((r) => ({
                 mes: nombreDelMes(r.mes),
                 estado: ESTADO_INFORME[r.estado] ?? r.estado,
@@ -352,7 +352,7 @@ export const evaluacionesDelAtleta: HerramientaConsulta<{ deportista: string; me
         const desde = sumarDias(a.hoy, -Math.round(m * 30.5));
         const h = await historialEvaluaciones(a.schoolId, SUJETO[d.tipo], d.id, { desde });
         return {
-            nombre: d.nombre,
+            nombre: wrapUntrustedForLlm('nombre', d.nombre, 80),
             desde,
             mediciones_total: h.mediciones_total,
             metricas: h.metricas.slice(0, 15).map((x) => ({
@@ -1047,7 +1047,7 @@ export const clasesDePrueba: HerramientaConsulta<{ fecha: string | null }> = {
             desde, hasta,
             clases: filas.slice(0, 40).map((r) => ({
                 prospecto: r.lead_id ?? null,
-                nombre: r.nombre ?? 'Sin nombre',
+                nombre: wrapUntrustedForLlm('nombre', r.nombre ?? 'Sin nombre', 80),
                 fecha: dia(r.franja?.fecha),
                 hora: rangoHoras(r.franja?.hora_inicio, r.franja?.hora_fin) || null,
                 grupo: r.equipo?.nombre ?? r.franja?.etiqueta ?? null,
@@ -1074,8 +1074,8 @@ export const clasesDePrueba: HerramientaConsulta<{ fecha: string | null }> = {
                 // Lista permitida: nada de teléfono, correo, notas ni fecha de nacimiento.
                 recientes_sin_clase: sinClase.slice(0, 15).map((x) => ({
                     prospecto: x.id,
-                    nombre: x.full_name ?? 'Sin nombre',
-                    acudiente: x.guardian_name ?? null,
+                    nombre: wrapUntrustedForLlm('nombre', x.full_name ?? 'Sin nombre', 80),
+                    acudiente: x.guardian_name ? wrapUntrustedForLlm('acudiente', x.guardian_name, 80) : null,
                     canal: CANAL[x.canal] ?? x.canal ?? null,
                     desde: dia(x.created_at),
                     grupo: x.grupo ?? null,
