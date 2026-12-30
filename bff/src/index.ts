@@ -125,7 +125,7 @@ import certificatesRouter from './routes/certificates';
 import athleteReportsPdfRouter from './routes/athlete-reports-pdf';
 import bateriaRouter from './routes/bateria.routes';
 import fichaJugadorRouter from './routes/ficha-jugador.routes';
-import fichaJugadorPdfRouter from './routes/ficha-jugador-pdf.routes';
+import fichaJugadorPdfRouter, { fichaDescargaPublicaRouter } from './routes/ficha-jugador-pdf.routes';
 import bateriaEnviosRouter from './routes/bateria-envios.routes';
 import bateriaIaRouter from './routes/bateria-ia.routes';
 import jerseyNumbersRouter from './routes/jersey-numbers.routes';
@@ -449,6 +449,9 @@ app.use('/api/v1/public/estado-cuenta', estadoCuentaPublicoRouter);
 // Rate limit propio por IP real (CF-Connecting-IP) dentro del router. Va antes del
 // reviewsRouter de /api/v1, que le exige sesión a todo lo que pasa por él.
 app.use('/api/v1/public/tienda', storeGuestRouter);
+// Enlace del correo con la ficha en PDF (/:token). Sin requireAuth: el token firmado es la credencial.
+// Rate limit por IP dentro del router. Tiene que ir ANTES del reviewsRouter de /api/v1 (exige sesión).
+app.use('/api/v1/public/ficha-pdf', fichaDescargaPublicaRouter);
 
 app.use('/api/v1/webhooks/mercadopago', mpWebhookRouter);
 // Webhook del proveedor de video (M6h). Sin generalLimiter: la firma HMAC es el control.

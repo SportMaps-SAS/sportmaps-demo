@@ -80,7 +80,7 @@ vi.mock('./bateria.routes', () => ({
     },
 }));
 
-const { default: router } = await import('./ficha-jugador-pdf.routes');
+const { default: router, fichaDescargaPublicaRouter } = await import('./ficha-jugador-pdf.routes');
 
 const ESCUELA = 'e0000000-0000-4000-8000-000000000001';
 const NINO = 'd0000000-0000-4000-8000-000000000001';
@@ -89,14 +89,17 @@ const PERIODO_FICHA = 'b0000000-0000-4000-8000-0000000000a2';
 
 let server: http.Server;
 let url: string;
+let base: string;
 beforeAll(async () => {
     const app = express();
     app.use(express.json());
     app.use('/api/v1/fichas', router);
+    app.use('/api/v1/public/ficha-pdf', fichaDescargaPublicaRouter);
     app.use((err: any, _req: any, res: any, _next: any) => res.status(500).json({ error: String(err?.message ?? err) }));
     server = http.createServer(app);
     await new Promise<void>((r) => server.listen(0, r));
-    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/fichas`;
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    url = `${base}/api/v1/fichas`;
 });
 afterAll(() => new Promise<void>((r) => server.close(() => r())));
 beforeEach(() => {
@@ -289,14 +292,14 @@ describe('POST /fichas/:tipo/:id/enviar', () => {
         const m = h.enviados[0];
         expect(m.destinos).toEqual(['sofia.perez@correo.com']);
         expect(m.tipo).toBe('ficha_pdf_enlace');
-        expect(m.respaldo.enlace.url).toMatch(/^https:\/\/bff\.ejemplo\.test\/api\/v1\/fichas\/descarga\/[\w-]+\.[\w-]+$/);
+        expect(m.respaldo.enlace.url).toMatch(/^https:\/\/bff\.ejemplo\.test\/api\/v1\/public\/ficha-pdf\/[\w-]+\.[\w-]+$/);
         expect(m.respaldo.lineas.join(' ')).toMatch(/vence el/);
         expect(JSON.stringify(r.json)).not.toContain('sofia.perez');
     });
 
     it('el periodo queda fijado en el enlace aunque no se pidiera', async () => {
         await enviar();
-        const token = h.enviados[0].respaldo.enlace.url.split('/descarga/')[1];
+        const token = h.enviados[0].respaldo.enlace.url.split('/public/ficha-pdf/')[1];
         const carga = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString());
         expect(carga).toMatchObject({ t: 'child', s: NINO, e: ESCUELA, p: PERIODO_FICHA, m: true });
     });
@@ -363,11 +366,24 @@ describe('POST /fichas/:tipo/:id/enviar', () => {
     });
 });
 
-describe('GET /fichas/descarga/:token (público)', () => {
+describe('montaje en index.ts', () => {
+    it('el enlace público va ANTES del reviewsRouter de /api/v1, que le exige sesión a todo lo que pasa por él', async () => {
+        const { readFileSync } = await import('fs');
+        const path = await import('path');
+        const fuente = readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
+        const publico = fuente.indexOf("app.use('/api/v1/public/ficha-pdf'");
+        const resenas = fuente.indexOf("app.use('/api/v1', generalLimiter, reviewsRouter)");
+        expect(publico).toBeGreaterThan(0);
+        expect(resenas).toBeGreaterThan(0);
+        expect(publico).toBeLessThan(resenas);
+    });
+});
+
+describe('GET /public/ficha-pdf/:token (público)', () => {
     const token = (c: Partial<{ t: 'child'; s: string; e: string; p: string | null; m: boolean }> = {}, ahora = new Date()) =>
         crearToken({ t: 'child', s: NINO, e: ESCUELA, p: PERIODO_FICHA, m: true, ...c }, ahora).token;
     const abrir = async (t: string) => {
-        const r = await fetch(`${url}/descarga/${t}`);
+        const r = await fetch(`${base}/api/v1/public/ficha-pdf/${t}`);
         return { status: r.status, tipo: r.headers.get('content-type') ?? '', robots: r.headers.get('x-robots-tag') ?? '', cache: r.headers.get('cache-control') ?? '', buf: Buffer.from(await r.arrayBuffer()) };
     };
 

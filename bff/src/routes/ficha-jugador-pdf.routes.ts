@@ -4,7 +4,7 @@
  *   GET /api/v1/fichas/:subjectType/:subjectId/pdf?school_id=<uuid>&periodo=<uuid>   (staff)
  *   GET /api/v1/fichas/:subjectType/:subjectId/envio?school_id=<uuid>                 (¿puede recibirla?)
  *   POST /api/v1/fichas/:subjectType/:subjectId/enviar?school_id=<uuid>               (la familia la pide por correo)
- *   GET /api/v1/fichas/descarga/:token                                                (público: enlace del correo)
+ *   GET /api/v1/public/ficha-pdf/:token                                               (público: enlace del correo)
  *   GET /api/v1/fichas/periodo/:periodoId/categoria/pdf?school_id=<uuid>             (administración)
  *
  * Misma autorización que la lectura JSON (routes/ficha-jugador.routes.ts), con la identidad del
@@ -194,7 +194,7 @@ router.post('/:subjectType/:subjectId/enviar', requireSesion, async (req: Reques
                     `El enlace vence el ${venceTxt}. Solo funciona mientras la familia esté al día con el club.`,
                     'Si no la pediste tú, ignora este mensaje.',
                 ],
-                enlace: { url: `${base}/api/v1/fichas/descarga/${token}`, texto: 'Descargar la ficha' },
+                enlace: { url: `${base}/api/v1/public/ficha-pdf/${token}`, texto: 'Descargar la ficha' },
             },
         });
         if (resultado === 'duplicado') return res.status(429).json({ error: 'ya_enviado_hoy', detalle: 'Ya te la enviamos hoy. Revisa tu correo (y la carpeta de spam).' });
@@ -206,7 +206,13 @@ router.post('/:subjectType/:subjectId/enviar', requireSesion, async (req: Reques
     }
 });
 
-// Pública (sin sesión), y la única que genera un PDF sin saber quién pregunta: límite estricto por IP.
+/**
+ * Pública (sin sesión), y la única que genera un PDF sin saber quién pregunta: límite estricto por IP.
+ * Va en su PROPIO router, montado en `/api/v1/public/ficha-pdf` ANTES del reviewsRouter de `/api/v1`, que le
+ * exige sesión a todo lo que pasa por él (index.ts). Montada bajo `/fichas` el enlace del correo daría 401.
+ */
+export const fichaDescargaPublicaRouter = Router();
+
 const limiteDescarga = rateLimit({
     windowMs: 15 * 60 * 1000, max: process.env.NODE_ENV === 'production' ? 30 : 500,
     standardHeaders: true, legacyHeaders: false,
@@ -215,7 +221,7 @@ const limiteDescarga = rateLimit({
 });
 
 /** Enlace del correo. Token malo, vencido o ficha que ya no aplica = el mismo 404. */
-router.get('/descarga/:token', limiteDescarga, async (req: Request, res: Response, next: NextFunction) => {
+fichaDescargaPublicaRouter.get('/:token', limiteDescarga, async (req: Request, res: Response, next: NextFunction) => {
     try {
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         res.setHeader('Referrer-Policy', 'no-referrer');
