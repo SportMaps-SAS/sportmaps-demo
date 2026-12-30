@@ -9,7 +9,7 @@
  * Colores del club: usa los tokens `primary` / `accent`, que BrandingScope ya pinta con la
  * identidad de la escuela. Sin ranking contra compañeros, nunca.
  */
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { CalendarDays, ClipboardList, Dumbbell, History, TrendingUp, Trophy } from 'lucide-react';
 import {
@@ -28,6 +28,8 @@ import {
 } from '@/lib/ficha/modelo';
 import type { FichaJugador, NivelPrueba, SubjectType } from '@/lib/ficha/types';
 import { EmptyNote, InlineError, Pill, Section, SectionSkeleton } from '@/components/parent/v2/hijos/parts';
+import { BotonPdfFicha } from './BotonesPdf';
+import { BotonRecibirFicha } from './BotonRecibirFicha';
 
 export interface FichaVivaProps {
   subjectType: SubjectType;
@@ -71,11 +73,20 @@ export function FichaViva({ subjectType, subjectId, schoolId, modo }: FichaVivaP
   if (!f) return null;
   if (modo === 'familia' && fichaVacia(f)) return null;
 
-  return <FichaContenido f={f} periodoId={periodoId} onPeriodo={setPeriodoId} cargando={q.isFetching} />;
+  return (
+    <FichaContenido
+      f={f} periodoId={periodoId} onPeriodo={setPeriodoId} cargando={q.isFetching}
+      pdf={modo === 'staff' && f.modo !== 'sin_evaluacion'
+        ? <BotonPdfFicha subjectType={subjectType} subjectId={subjectId} schoolId={schoolId} periodoId={periodoId ?? f.periodo?.id ?? null} nombre={f.deportista.nombre} periodo={f.periodo?.nombre} />
+        : modo === 'familia' && f.modo === 'firmada'
+          ? <BotonRecibirFicha subjectType={subjectType} subjectId={subjectId} schoolId={schoolId} periodoId={periodoId ?? f.periodo?.id ?? null} />
+          : null}
+    />
+  );
 }
 
-function FichaContenido({ f, periodoId, onPeriodo, cargando }: {
-  f: FichaJugador; periodoId: string | null; onPeriodo: (id: string) => void; cargando: boolean;
+function FichaContenido({ f, periodoId, onPeriodo, cargando, pdf }: {
+  f: FichaJugador; periodoId: string | null; onPeriodo: (id: string) => void; cargando: boolean; pdf?: ReactNode;
 }) {
   const d = f.deportista;
   const periodos = periodosParaSelector(f.periodos);
@@ -136,8 +147,10 @@ function FichaContenido({ f, periodoId, onPeriodo, cargando }: {
             </Select>
             <span className="text-xs text-muted-foreground">{textoModo(f.modo, f.nivel)}</span>
             {frase && <span className="ml-auto text-xs font-medium text-primary">{frase}</span>}
+            {pdf && <span className={frase ? '' : 'ml-auto'}>{pdf}</span>}
           </div>
         )}
+        {periodos.length === 0 && pdf && <div className="flex justify-end border-t px-4 py-3">{pdf}</div>}
       </Section>
 
       {/* ── Atributos ─────────────────────────────────────────────── */}

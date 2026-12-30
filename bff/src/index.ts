@@ -125,6 +125,7 @@ import certificatesRouter from './routes/certificates';
 import athleteReportsPdfRouter from './routes/athlete-reports-pdf';
 import bateriaRouter from './routes/bateria.routes';
 import fichaJugadorRouter from './routes/ficha-jugador.routes';
+import fichaJugadorPdfRouter from './routes/ficha-jugador-pdf.routes';
 import bateriaEnviosRouter from './routes/bateria-envios.routes';
 import bateriaIaRouter from './routes/bateria-ia.routes';
 import jerseyNumbersRouter from './routes/jersey-numbers.routes';
@@ -606,6 +607,7 @@ app.use('/api/v1/jersey-numbers', generalLimiter, jerseyNumbersRouter);
 app.use('/api/v1/bateria', generalLimiter, bateriaEnviosRouter);
 app.use('/api/v1/bateria', generalLimiter, bateriaRouter);
 // Ficha del deportista (U3): lectura de la ficha viva, autorizada con ficha_jugador_puede_ver.
+app.use('/api/v1/fichas', generalLimiter, fichaJugadorPdfRouter);
 app.use('/api/v1/fichas', generalLimiter, fichaJugadorRouter);
 app.use('/api/v1/join-qr', generalLimiter, joinQrRouter);
 app.use('/api/v1/access', generalLimiter, accessApiRouter);

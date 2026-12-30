@@ -16,6 +16,7 @@ import { rangoCorto } from '@/lib/ficha/modelo';
 import { mensajeErrorFicha, periodoPorDefecto } from '@/lib/ficha/editor';
 import { generarCalendario, listarPeriodos, type CadenciaCalendario } from '@/lib/ficha/editorApi';
 import { EditorPeriodo } from './EditorFichaEquipo';
+import { BotonResumenEquipo } from '../BotonesPdf';
 
 const ROLES_ADMIN = new Set(['owner', 'admin', 'super_admin', 'school_admin', 'school']);
 
@@ -104,7 +105,16 @@ export function CalificarProgreso() {
             onCreado={() => qc.invalidateQueries({ queryKey: ['ficha-periodos', teamId] })}
           />
         )
-        : periodoId ? <EditorPeriodo schoolId={schoolId} periodoId={periodoId} />
+        : periodoId ? (
+          <div className="space-y-3">
+            {esAdmin && (
+              <div className="flex justify-end">
+                <BotonResumenEquipo periodoId={periodoId} schoolId={schoolId} equipo={equipos.find((e) => e.id === teamId)?.nombre} periodo={periodos.data?.find((p) => p.id === periodoId)?.nombre} />
+              </div>
+            )}
+            <EditorPeriodo schoolId={schoolId} periodoId={periodoId} />
+          </div>
+        )
         : null}
     </div>
   );
