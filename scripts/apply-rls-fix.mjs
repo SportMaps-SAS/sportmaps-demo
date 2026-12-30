@@ -1,7 +1,7 @@
 // Script to apply RLS policies via SQL execution
 // Run: node scripts/apply-rls-fix.mjs
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://luebjarufsiadojhvxgi.supabase.co';
+const SUPABASE_URL = process.env.SUPABASE_URL ?? (console.error('❌ Falta SUPABASE_URL: sin default a producción a propósito (hay una sola base para dev/stg/prod). Ej: SUPABASE_URL=https://<ref>.supabase.co'), process.exit(1));
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 if (!SERVICE_ROLE_KEY) {
