@@ -30,6 +30,7 @@ import type { FichaJugador, NivelPrueba, SubjectType } from '@/lib/ficha/types';
 import { EmptyNote, InlineError, Pill, Section, SectionSkeleton } from '@/components/parent/v2/hijos/parts';
 import { BotonPdfFicha } from './BotonesPdf';
 import { BotonRecibirFicha } from './BotonRecibirFicha';
+import { CompartirConOjeador } from '@/components/scouting/CompartirConOjeador';
 
 export interface FichaVivaProps {
   subjectType: SubjectType;
@@ -79,7 +80,13 @@ export function FichaViva({ subjectType, subjectId, schoolId, modo }: FichaVivaP
       pdf={modo === 'staff' && f.modo !== 'sin_evaluacion'
         ? <BotonPdfFicha subjectType={subjectType} subjectId={subjectId} schoolId={schoolId} periodoId={periodoId ?? f.periodo?.id ?? null} nombre={f.deportista.nombre} periodo={f.periodo?.nombre} />
         : modo === 'familia' && f.modo === 'firmada'
-          ? <BotonRecibirFicha subjectType={subjectType} subjectId={subjectId} schoolId={schoolId} periodoId={periodoId ?? f.periodo?.id ?? null} />
+          ? (
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <BotonRecibirFicha subjectType={subjectType} subjectId={subjectId} schoolId={schoolId} periodoId={periodoId ?? f.periodo?.id ?? null} />
+              {/* Scouting: solo la familia titular; si el club no lo tiene encendido no pinta nada. */}
+              {subjectType !== 'unregistered' && <CompartirConOjeador subjectType={subjectType} subjectId={subjectId} />}
+            </span>
+          )
           : null}
     />
   );

@@ -126,6 +126,7 @@ import athleteReportsPdfRouter from './routes/athlete-reports-pdf';
 import bateriaRouter from './routes/bateria.routes';
 import fichaJugadorRouter from './routes/ficha-jugador.routes';
 import fichaJugadorPdfRouter, { fichaDescargaPublicaRouter } from './routes/ficha-jugador-pdf.routes';
+import scoutingRouter, { scoutingPublicoRouter } from './routes/scouting.routes';
 import bateriaEnviosRouter from './routes/bateria-envios.routes';
 import bateriaIaRouter from './routes/bateria-ia.routes';
 import jerseyNumbersRouter from './routes/jersey-numbers.routes';
@@ -452,6 +453,9 @@ app.use('/api/v1/public/tienda', storeGuestRouter);
 // Enlace del correo con la ficha en PDF (/:token). Sin requireAuth: el token firmado es la credencial.
 // Rate limit por IP dentro del router. Tiene que ir ANTES del reviewsRouter de /api/v1 (exige sesión).
 app.use('/api/v1/public/ficha-pdf', fichaDescargaPublicaRouter);
+// Scouting: página pública /scouting/:token (token = credencial; rate limit y 404 uniforme dentro del router).
+// ANTES del reviewsRouter de /api/v1, que le exige sesión a todo lo que pasa por él.
+app.use('/api/v1/public/scouting', scoutingPublicoRouter);
 
 app.use('/api/v1/webhooks/mercadopago', mpWebhookRouter);
 // Webhook del proveedor de video (M6h). Sin generalLimiter: la firma HMAC es el control.
@@ -612,6 +616,7 @@ app.use('/api/v1/bateria', generalLimiter, bateriaRouter);
 // Ficha del deportista (U3): lectura de la ficha viva, autorizada con ficha_jugador_puede_ver.
 app.use('/api/v1/fichas', generalLimiter, fichaJugadorPdfRouter);
 app.use('/api/v1/fichas', generalLimiter, fichaJugadorRouter);
+app.use('/api/v1/scouting', generalLimiter, scoutingRouter);
 app.use('/api/v1/join-qr', generalLimiter, joinQrRouter);
 app.use('/api/v1/access', generalLimiter, accessApiRouter);
 // Canal para scripts locales (SDK pyzk, ej. scripts/gymrm-door-bridge/) que

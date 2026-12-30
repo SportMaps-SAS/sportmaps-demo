@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "note": "Registro versionado de migraciones. Lo genera scripts/migrations.mjs — no editar a mano. Toda migración nueva agrega una línea al final; si dos ramas chocan aquí, pónganse de acuerdo en la versión ANTES de mergear.",
-  "count": 1052,
-  "head": "20261230114802",
+  "count": 1053,
+  "head": "20261230171043",
   "migrations": [
     {"v":"20260217000001","file":"20260217000001_schema_refactored.sql","sha256":"efc763aeafd8e73e55d3800e7211e9a89f32c7bfc29ffaa4eae56e2147e1455c","added":"","by":""},
     {"v":"20260218000002","file":"20260218000002_rls_policies_and_indexes.sql","sha256":"592345d79c471f8282e501f07c92b9eb378974ccf50fd2bbd8c3ed7bd1449981","added":"","by":""},
@@ -1055,6 +1055,7 @@
     {"v":"20261230114026","file":"20261230114026_spaces_f0_tablas.sql","sha256":"434dbc7ee76d414f4d47fca6fa751374667a32c14524050c861e48a491a7a755","added":"2026-12-30","by":"Brayan Steven Lopez"},
     {"v":"20261230114054","file":"20261230114054_spaces_f0_rpcs.sql","sha256":"8d6264188783a1a07317390f23aff283fe789427518ecf435a5628802d80ebea","added":"2026-12-30","by":"Brayan Steven Lopez"},
     {"v":"20261230114731","file":"20261230114731_schools_pais_moneda_zona.sql","sha256":"5760573128e373ff65eddb466ebb30a6e1c655fe12a532f8754db14214e865b4","added":"2026-12-30","by":"Brayan Steven Lopez"},
-    {"v":"20261230114802","file":"20261230114802_payment_gateway_catalog.sql","sha256":"a1e30f2fd6c570bd53e0feeba4391c1c1bf07b16f46d18a7a30203cd38478609","added":"2026-12-30","by":"Brayan Steven Lopez"}
+    {"v":"20261230114802","file":"20261230114802_payment_gateway_catalog.sql","sha256":"a1e30f2fd6c570bd53e0feeba4391c1c1bf07b16f46d18a7a30203cd38478609","added":"2026-12-30","by":"Brayan Steven Lopez"},
+    {"v":"20261230171043","file":"20261230171043_scouting_f1_enlaces_perfiles_y_rpcs.sql","sha256":"810d6c4e87e09dd86ba003765e9f65b39365be624a3db8ddc9c1c3dbac3f2820","added":"2026-12-30","by":"Brayan Steven Lopez"}
   ]
 }

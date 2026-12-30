@@ -33,6 +33,7 @@ import {
   estadoVentana, guiaDeNota, mediaEnVivo, mensajeErrorFicha, payloadGuardar,
   type Borrador, type DeportistaTablero, type EstadoFila, type TableroPeriodo,
 } from '@/lib/ficha/editor';
+import { PerfilScoutingEditor } from '@/components/scouting/PerfilScoutingEditor';
 import { firmarEvaluacion, guardarEvaluacion, guardarPosicion, obtenerTablero } from '@/lib/ficha/editorApi';
 
 const AUTOGUARDADO_MS = 900;
@@ -401,6 +402,8 @@ function FilaDeportista({ d, b, abierto, soloLectura, guardado, firmando, posici
                 <CampoTexto etiqueta="Qué mejorar" valor={b.a_mejorar} editable={editable} onChange={(t) => onCambiar({ ...b, a_mejorar: t })} />
                 <CampoTexto etiqueta="Objetivos para el próximo periodo" valor={b.objetivos} editable={editable} onChange={(t) => onCambiar({ ...b, objetivos: t })} />
               </div>
+
+              {d.subject_type !== 'unregistered' && <PerfilScoutingEditor subjectType={d.subject_type} subjectId={d.subject_id} />}
 
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <EstadoGuardado g={guardado} firmada={firmada} />

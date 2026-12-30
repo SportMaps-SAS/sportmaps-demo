@@ -17,6 +17,7 @@ import { mensajeErrorFicha, periodoPorDefecto } from '@/lib/ficha/editor';
 import { generarCalendario, listarPeriodos, type CadenciaCalendario } from '@/lib/ficha/editorApi';
 import { EditorPeriodo } from './EditorFichaEquipo';
 import { BotonResumenEquipo } from '../BotonesPdf';
+import { ContactoScoutingEditor } from '@/components/scouting/ContactoScoutingEditor';
 
 const ROLES_ADMIN = new Set(['owner', 'admin', 'super_admin', 'school_admin', 'school']);
 
@@ -113,6 +114,7 @@ export function CalificarProgreso() {
               </div>
             )}
             <EditorPeriodo schoolId={schoolId} periodoId={periodoId} />
+            {esAdmin && <ContactoScoutingEditor schoolId={schoolId} />}
           </div>
         )
         : null}
