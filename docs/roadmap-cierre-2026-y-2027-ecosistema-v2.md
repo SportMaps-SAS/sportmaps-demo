@@ -237,7 +237,19 @@ Se miden el 4 de enero como línea base y luego cada viernes.
 | Trabajo construido y sin publicar | Nada con más de 7 días |
 | Escuelas que pagan | **20** (decisión de Brayan, 2026-12-30). **Corte intermedio al 31 de enero: 9** |
 
-> La línea base de escuelas que pagan hoy **no está medida**. Se cuenta el 4 de enero con una consulta aprobada y se anota aquí; sin ese número, «9 al 31 de enero» no dice cuánto hay que crecer.
+> **Definición única de «escuela que paga»** (decidida por Brayan, 2026-12-30): factura SaaS pagada con monto > 0 en los **últimos 35 días**, sin contar escuelas de prueba o demo. Es la que se usa para el corte del 31 de enero (9) y la meta del 14 de marzo (20).
+>
+> **Línea base medida el 2026-12-30** (consulta de solo lectura a producción; 383 escuelas en total):
+>
+> | Criterio | Escuelas |
+> |---|---|
+> | **Definición única (35 días)** | **2**: Dreamers Gymnastics (pagó 11-dic) y Monster´s Volley Club (pagó 21-dic) |
+> | Factura pagada con monto > 0 en los últimos 60 días | 4: las dos anteriores más Club Deportivo Besser y Dynasty Volley Club (ambas pagaron el 24-nov) |
+> | Suscripción de pago `active` (pro: 7, enterprise: 3) | 10: las 4 anteriores, GYM RM (crecimiento, sin factura pagada, exenta de bloqueo) y 5 de prueba o demo (Club Campestre Demo, DEMO VIDEOS, Escuela Demo SportMaps, pruebas demo, QA Hermanos TEMPORAL) |
+> | Plan enterprise `grandfathered` (heredado, no es pago nuevo) | 27 |
+> | Plan gratis (starter): 1 activa, 7 en prueba, 182 con prueba vencida | 190 |
+>
+> **Lectura:** con la definición única hoy pagan **2**; con 60 días, 4. Besser y Dynasty salen por la ventana y no porque hayan dejado de pagar: su próximo pago cae en los próximos días y hay que confirmarlo. Las 5 cuentas de prueba no cuentan. Queda por aclarar GYM RM (¿paga por fuera de las facturas?). El pago SaaS se concilia a mano (transferencia o Bre-B), así que las facturas pueden subestimar. Para el corte del 31 de enero hay que pasar de 2 a 9.
 
 ## 8. Decisiones que necesito
 
