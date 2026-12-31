@@ -34,6 +34,21 @@ const DialogOverlay = React.forwardRef<
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
 /**
+ * `variant="widget"` — chat flotante en la esquina (como el de Wompi), no un
+ * modal que tapa la pantalla. En celular sigue siendo la hoja de abajo (hace
+ * falta todo el ancho para escribir); desde `sm` se ancla junto al FAB de
+ * soporte (bottom-right), angosto y sin fondo oscuro detrás — se ve el resto
+ * de la pantalla, como cualquier widget de chat.
+ */
+const WIDGET_CLASSES = cn(
+  "fixed inset-x-0 bottom-0 z-50 flex w-full min-w-0 max-h-sheet flex-col gap-0 overflow-hidden rounded-t-2xl border bg-background p-0 pb-safe-b shadow-lg duration-200",
+  "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=open]:slide-in-from-bottom data-[state=closed]:slide-out-to-bottom",
+  // sm+: ventanita anclada junto al FAB, no un modal centrado.
+  "sm:inset-x-auto sm:bottom-24 sm:right-6 sm:left-auto sm:top-auto sm:w-96 sm:max-w-[calc(100vw-3rem)] sm:h-[37.5rem] sm:max-h-[min(75vh,42rem)] sm:translate-x-0 sm:translate-y-0 sm:rounded-2xl sm:pb-0",
+  "sm:data-[state=open]:zoom-in-95 sm:data-[state=closed]:zoom-out-95 sm:data-[state=open]:slide-in-from-bottom-4 sm:data-[state=closed]:slide-out-to-bottom-4",
+);
+
+/**
  * `variant="sheet"` — formulario largo con encabezado y pie fijos.
  *
  * El modal por defecto hace scroll en el propio DialogContent (`.dialog-safe`:
@@ -47,7 +62,7 @@ DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
  * centrado de siempre con el mismo alto máximo. Es opcional: los demás modales
  * no cambian.
  */
-type DialogVariant = "default" | "sheet";
+type DialogVariant = "default" | "sheet" | "widget";
 const DialogVariantContext = React.createContext<DialogVariant>("default");
 
 const SHEET_CLASSES = cn(
@@ -64,7 +79,9 @@ const DialogContent = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { variant?: DialogVariant }
 >(({ className, children, onOpenAutoFocus, variant = "default", ...props }, ref) => (
   <DialogPortal>
-    <DialogOverlay />
+    {/* widget: en celular sigue oscureciendo (es una hoja de pantalla completa);
+        desde sm se ve el resto de la app detrás, como cualquier widget de chat. */}
+    <DialogOverlay className={variant === "widget" ? "sm:bg-transparent" : undefined} />
     <DialogVariantContext.Provider value={variant}>
     <DialogPrimitive.Content
       ref={ref}
@@ -83,6 +100,8 @@ const DialogContent = React.forwardRef<
       className={cn(
         variant === "sheet"
           ? SHEET_CLASSES
+          : variant === "widget"
+          ? WIDGET_CLASSES
           : cn(
               "fixed left-[50%] top-[50%] z-50 grid w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border bg-background p-6 shadow-lg duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%] sm:rounded-lg",
               // PWA/iOS: nunca superar el alto visible ni tapar los botones tras el home indicator.
@@ -103,7 +122,7 @@ const DialogContent = React.forwardRef<
       <DialogPrimitive.Close
         className={cn(
           "absolute rounded-sm p-2 opacity-70 ring-offset-background transition-opacity data-[state=open]:bg-accent data-[state=open]:text-muted-foreground hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none",
-          variant === "sheet"
+          variant === "sheet" || variant === "widget"
             ? "right-4 top-4"
             : "right-[max(1rem,env(safe-area-inset-right))] top-[max(1rem,env(safe-area-inset-top))]",
         )}

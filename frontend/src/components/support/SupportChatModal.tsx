@@ -306,7 +306,7 @@ export function SupportChatModal({ isOpen, onClose }: SupportChatModalProps) {
 
     return (
         <Dialog open={isOpen} onOpenChange={onClose}>
-            <DialogContent className="max-w-lg h-[37.5rem] max-h-sheet flex flex-col p-0 gap-0 overflow-hidden">
+            <DialogContent variant="widget">
                 {/* pr-12: deja libre la X de cerrar, que tapaba la etiqueta de estado. */}
                 <DialogHeader className="pl-4 pr-12 py-3 border-b bg-muted/40">
                     <DialogTitle className="flex items-center justify-between gap-3">
