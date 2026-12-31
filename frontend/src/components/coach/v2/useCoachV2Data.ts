@@ -10,6 +10,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { bffClient } from '@/lib/api/bffClient';
+import { obtenerPendientes } from '@/lib/ficha/editorApi';
 import { fetchCoachTeams } from '@/lib/coachTeamScope';
 import { getFootballLineup, getFootballLineups, type LineupDetail } from '@/lib/school/footballQueries';
 import { agendaPersonalDelDia, agendaPersonalSinAcceso } from './agendaPersonal';
@@ -25,6 +26,7 @@ import {
   type Deportista,
   type EquipoHorario,
   type EstadoPago,
+  type FichaPorCalificar,
   type InformeEquipo,
   type Partido,
   type SesionReciente,
@@ -404,6 +406,32 @@ export function useInformesDelMes(schoolId: string | null | undefined, year: num
             faltanNota: Number(c.faltan_nota ?? 0),
           })),
       };
+    },
+  });
+}
+
+/**
+ * Periodos de la ficha del deportista con deportistas por calificar (solo conteos). Si el BFF
+ * falla se devuelve [] sin ruido: es un aviso extra, no debe romper el Hoy.
+ */
+export function useFichasPorCalificar(schoolId: string | null | undefined, teamIds: string[]) {
+  return useQuery({
+    queryKey: ['coach-v2', 'fichas-por-calificar', schoolId, [...teamIds].sort().join(',')],
+    enabled: !!schoolId && teamIds.length > 0,
+    retry: 0,
+    staleTime: 60_000,
+    queryFn: async (): Promise<FichaPorCalificar[]> => {
+      try {
+        const lista = await obtenerPendientes(schoolId as string);
+        return lista
+          .filter((p) => teamIds.includes(p.team_id))
+          .map((p) => ({
+            periodoId: p.periodo_id, periodo: p.periodo_nombre, teamId: p.team_id, equipo: p.equipo,
+            ventanaCierra: p.ventana_cierra, vencido: p.vencido, total: p.total, faltan: p.faltan,
+          }));
+      } catch {
+        return [];
+      }
     },
   });
 }

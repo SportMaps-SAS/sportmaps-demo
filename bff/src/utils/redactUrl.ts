@@ -13,8 +13,13 @@ const SHORT_LINK_RE = /(\/r\/)[A-Za-z0-9_\-.]{20,}/g;
 const FIRMA_LINK_RE = /(\/public\/firma\/(?:copia\/)?)[A-Za-z0-9_-]{20,}/gi;
 const FIRMA_SHORT_RE = /^(\/(?:copia\/)?)[A-Za-z0-9_-]{43}(?=$|[/?#])/;
 
+// Scouting: el token del enlace (/public/scouting/<token>[/entrar|/pdf]) y el nombre del visitante (?nombre=) no se loguean.
+const SCOUTING_LINK_RE = /(\/public\/scouting\/)[A-Za-z0-9_-]{43}/g;
+const NOMBRE_QS_RE = /([?&]nombre=)[^&#\s]*/g;
+
 export function redactSecretsInUrl(url: unknown): string {
     if (typeof url !== 'string') return '';
     return url.replace(RESERVATION_LINK_RE, '$1[REDACTED]').replace(SHORT_LINK_RE, '$1[REDACTED]')
+        .replace(SCOUTING_LINK_RE, '$1[REDACTED]').replace(NOMBRE_QS_RE, '$1[REDACTED]')
         .replace(FIRMA_LINK_RE, '$1[REDACTED]').replace(FIRMA_SHORT_RE, '$1[REDACTED]');
 }

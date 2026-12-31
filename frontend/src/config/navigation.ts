@@ -207,6 +207,7 @@ const GESTION_DEPORTIVA_ESCUELA: NavItem[] = [
     ]
   },
   { title: 'Informe Mensual', href: '/informe-mensual', icon: FileText, moduleKey: 'gestion_deportiva_informe_mensual' },
+  { title: 'Calificar progreso', href: '/calificar-progreso', icon: ClipboardCheck },
   {
     title: 'Asistencias',
     icon: BarChart3,
@@ -534,6 +535,7 @@ export function getNavigationByRole(
           { title: 'Reportes', href: '/coach-reports', icon: FileText },
           { title: 'Planillas por revisar', href: '/school/attendance-sheets', icon: ClipboardList },
           { title: 'Informe Mensual', href: '/informe-mensual', icon: FileText },
+          { title: 'Calificar progreso', href: '/calificar-progreso', icon: ClipboardCheck },
           { title: 'Mis Evaluaciones', href: '/mis-evaluaciones', icon: Award }
         ]
       },

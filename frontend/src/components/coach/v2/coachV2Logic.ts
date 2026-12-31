@@ -34,6 +34,8 @@ export interface RutasCoachV2 {
   misDeportistas: string;
   /** Pizarra libre: dibujar una jugada sin formulario (pantalla independiente). */
   pizarra: string;
+  /** Editor de la ficha del deportista: calificar el progreso de un equipo en un periodo. */
+  calificarProgreso: (teamId?: string, periodoId?: string) => string;
 }
 
 export type TabEquipo = 'deportistas' | 'partidos' | 'evaluar';
@@ -52,6 +54,13 @@ export const RUTAS_COACH_V2: RutasCoachV2 = {
   partidoNuevo: (teamId) => `/partidos/nuevo?equipo=${encodeURIComponent(teamId)}`,
   misDeportistas: '/students',
   pizarra: '/pizarra',
+  calificarProgreso: (teamId, periodoId) => {
+    const q = new URLSearchParams();
+    if (teamId) q.set('equipo', teamId);
+    if (periodoId) q.set('periodo', periodoId);
+    const s = q.toString();
+    return `/calificar-progreso${s ? `?${s}` : ''}`;
+  },
 };
 
 export const conRutas = (r?: Partial<RutasCoachV2>): RutasCoachV2 => ({ ...RUTAS_COACH_V2, ...(r ?? {}) });
@@ -454,6 +463,18 @@ export interface InformeEquipo {
   faltanNota: number;
 }
 
+/** Periodo de la ficha con deportistas por calificar (conteos del BFF, sin datos personales). */
+export interface FichaPorCalificar {
+  periodoId: string;
+  periodo: string;
+  teamId: string;
+  equipo: string;
+  ventanaCierra: string;
+  vencido: boolean;
+  total: number;
+  faltan: number;
+}
+
 export interface PartidoProximo {
   id: string;
   teamId: string;
@@ -471,12 +492,29 @@ export function construirPendientes(args: {
   puedePublicar: boolean;
   mes: number;
   partidos: PartidoProximo[];
+  /** Periodos de la ficha por calificar (opcional: sin esto no aparecen). */
+  fichas?: FichaPorCalificar[];
   ocultos: string[];
   hoy: Date;
   rutas: RutasCoachV2;
 }): Pendiente[] {
   const { hoy, rutas } = args;
   const out: Pendiente[] = [];
+  // Primero lo que vence primero: la ficha es lo único con fecha límite de la lista.
+  for (const f of args.fichas ?? []) {
+    if (f.faltan <= 0) continue;
+    const cierra = fechaLocal(f.ventanaCierra);
+    const plazo = f.vencido
+      ? 'ya pasó el plazo'
+      : cierra ? `cierra el ${cierra.getDate()} de ${nombreMes(cierra.getMonth() + 1)}` : '';
+    out.push({
+      id: `ficha:${f.periodoId}`,
+      titulo: f.vencido ? `Te falta calificar el progreso de ${f.equipo}` : `Califica el progreso de ${f.equipo}`,
+      detalle: [f.periodo, `faltan ${f.faltan} de ${f.total}`, plazo].filter(Boolean).join(' · '),
+      cta: 'Calificar',
+      href: rutas.calificarProgreso(f.teamId, f.periodoId),
+    });
+  }
   for (const s of args.sinEvaluar) {
     const dia = diaCorto(s.fecha, hoy);
     out.push({
