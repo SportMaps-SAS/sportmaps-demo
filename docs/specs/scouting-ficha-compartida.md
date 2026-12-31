@@ -131,3 +131,31 @@ El scouting es compartir **para ser visto**; el traslado es **cambiar de club**.
 - **Correo:** sale hoy por la función `send-email`; hay que confirmar que acepte adjuntos o enviar un **enlace de descarga con vencimiento** (preferible: no viaja el PDF por correo).
 - **WhatsApp:** requiere una **plantilla nueva aprobada por Meta** (como `informe_pruebas_listo`) y subir el documento por la integración del club.
 - Registro de cada envío (quién, cuándo, canal) y límite por día para que no sea un canal de spam.
+
+---
+
+## 11. Decisiones del 2026-12-31 (recomendaciones adoptadas)
+
+| # | Tema | Decisión | Estado |
+|---|---|---|---|
+| 1 | Edad mínima | Piso **12 años**; el club puede subirla hasta 18 pero **no bajarla**. Bajar de 12 es decisión de plataforma, con migración y concepto legal. | Hecho: migración `20261231104855` (CHECK 12–18). |
+| 2 | Vigencia y tope | 30 días por defecto, tope 90, máximo 5 enlaces vigentes por deportista. | Ya vigente. |
+| 3 | Identidad del visitante | Hoy es autodeclarada (nombre y organización) y los textos no deben prometer lo contrario. **S5:** código de un solo uso al correo del visitante antes de entregar el PDF; la apertura guarda `correo_verificado`. | Pendiente (S5). |
+| 4 | Percentil entre clubes | Apagado. Solo percentil dentro del propio club con n ≥ 30. Se enciende con concepto del abogado y base legal para cruzar datos de menores. | Vigente. |
+| 5 | Texto de autorización | Revisión legal obligatoria **antes de encender el scouting en un club real** (Ley 1581/2012 art. 7, datos de menores, transferencia internacional). Al aprobarse: se versiona `policy_version` y su sha256 queda en cada autorización. | Pendiente (abogado). |
+| 6 | Bloque «Ver video» del PDF | Se dibuja **solo si hay clips elegibles**; en F1 el snapshot viaja sin video y el PDF no muestra QR ni rótulo. | Hecho. |
+| 7 | WhatsApp | Crear plantilla en Meta; el envío responde 501 hasta que esté aprobada (ver §11.2). | Pendiente (Meta). |
+
+### 11.1 «Libertad» y traslado de club (esqueleto, requiere spec propio)
+- Solo el acudiente (o el deportista mayor de edad) la solicita; **no** la decide el club de origen.
+- Exige estar a paz y salvo (misma regla de «al día» de la descarga de la ficha). Si debe, ve qué le falta; no se bloquea la ficha ya firmada.
+- Viaja: ficha **firmada** y su historial de periodos (bandas y medias según las reglas de privacidad). **No viaja:** cobros, lesiones, documento de identidad, salud, notas internas del club.
+- Si el club destino está en SportMaps, crea el deportista de inmediato con esos datos, previa aceptación del acudiente del lado receptor. Si no está, el QR de verificación de la ficha lo invita a integrarse; los resúmenes y reportes de equipo siguen siendo solo para administración.
+- Deja constancia: quién pidió, cuándo, qué se entregó y a quién (registro auditable, no editable).
+
+### 11.2 Plantilla de WhatsApp propuesta (Meta)
+- Nombre: `ficha_deportista_enlace` · categoría **UTILITY** · idioma `es`.
+- Cuerpo: «Hola {{1}}, la ficha de {{2}} ya está lista. Descárgala aquí: {{3}}. El enlace vence el {{4}}.»
+- Variables: acudiente, deportista, URL de `/api/v1/public/ficha-pdf/:token`, fecha de vencimiento. Sin datos de salud ni puntajes en el texto.
+- Al aprobarse, la ruta `POST /fichas/:tipo/:id/enviar` con `canal:'whatsapp'` deja de responder 501.
+

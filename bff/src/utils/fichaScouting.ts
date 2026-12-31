@@ -115,15 +115,17 @@ export function pintarScouting(doc: Doc, s: ScoutingDatos, marca: MarcaFichaPdf,
         cx += w + 4;
     }
     parrafo(doc, s.resumen, M + 14, y + 64, 335, { size: 8.5, gap: 1.2, max: 27 });
-    // video
-    const vx = W - M - 168;
-    doc.moveTo(vx - 10, y + 12).lineTo(vx - 10, y + 76).lineWidth(0.6).strokeColor(HAIRLINE).stroke();
-    dibujarQR(doc, s.video_url, vx, y + 12, 62, c1);
-    texto(doc, 'Ver video', vx + 72, y + 16, { size: 10, bold: true, color: c1 });
-    s.videos.slice(0, 2).forEach((v, i) => {
-        texto(doc, v.titulo, vx + 72, y + 32 + i * 22, { w: 92, size: 7.5, bold: true });
-        texto(doc, v.duracion, vx + 72, y + 42 + i * 22, { w: 92, size: 7.5, color: MUTED });
-    });
+    // video: solo si hay clips elegibles (en F1 viaja vacio; sin clips no se dibuja ni el QR ni el rotulo)
+    if (s.videos.length > 0) {
+        const vx = W - M - 168;
+        doc.moveTo(vx - 10, y + 12).lineTo(vx - 10, y + 76).lineWidth(0.6).strokeColor(HAIRLINE).stroke();
+        dibujarQR(doc, s.video_url, vx, y + 12, 62, c1);
+        texto(doc, 'Ver video', vx + 72, y + 16, { size: 10, bold: true, color: c1 });
+        s.videos.slice(0, 2).forEach((v, i) => {
+            texto(doc, v.titulo, vx + 72, y + 32 + i * 22, { w: 92, size: 7.5, bold: true });
+            texto(doc, v.duracion, vx + 72, y + 42 + i * 22, { w: 92, size: 7.5, color: MUTED });
+        });
+    }
 
     // ---------------- fila A: datos de la posición | dónde compite
     const wl = 292;
