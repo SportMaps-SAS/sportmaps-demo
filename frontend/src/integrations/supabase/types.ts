@@ -5189,6 +5189,117 @@ export type Database = {
           },
         ]
       }
+      bateria_asistencias_dia: {
+        Row: {
+          asistio: boolean
+          fecha: string
+          id: string
+          jornada_id: string
+          marcado_en: string
+          marcado_por: string | null
+          no_aplica: boolean
+          school_id: string
+          subject_id: string
+          subject_type: string
+        }
+        ComputedFields: never
+        Insert: {
+          asistio?: boolean
+          fecha: string
+          id?: string
+          jornada_id: string
+          marcado_en?: string
+          marcado_por?: string | null
+          no_aplica?: boolean
+          school_id: string
+          subject_id: string
+          subject_type: string
+        }
+        Update: {
+          asistio?: boolean
+          fecha?: string
+          id?: string
+          jornada_id?: string
+          marcado_en?: string
+          marcado_por?: string | null
+          no_aplica?: boolean
+          school_id?: string
+          subject_id?: string
+          subject_type?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "bateria_asistencias_dia_jornada_id_fkey"
+            columns: ["jornada_id"]
+            isOneToOne: false
+            referencedRelation: "bateria_jornadas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_asistencias_dia_marcado_por_fkey"
+            columns: ["marcado_por"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "bateria_asistencias_dia_marcado_por_fkey"
+            columns: ["marcado_por"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_asistencias_dia_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "bateria_asistencias_dia_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_asistencias_dia_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_asistencias_dia_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_asistencias_dia_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_asistencias_dia_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "bateria_asistencias_dia_sesion_fk"
+            columns: ["jornada_id", "fecha"]
+            isOneToOne: false
+            referencedRelation: "bateria_sesiones"
+            referencedColumns: ["jornada_id", "fecha"]
+          },
+        ]
+      }
       bateria_aspirantes: {
         Row: {
           categoria_asignada: string | null
@@ -6334,6 +6445,98 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "teams_full_view"
             referencedColumns: ["team_id"]
+          },
+        ]
+      }
+      bateria_sesiones: {
+        Row: {
+          creada_por: string | null
+          created_at: string
+          fecha: string
+          id: string
+          jornada_id: string
+          school_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          creada_por?: string | null
+          created_at?: string
+          fecha: string
+          id?: string
+          jornada_id: string
+          school_id: string
+        }
+        Update: {
+          creada_por?: string | null
+          created_at?: string
+          fecha?: string
+          id?: string
+          jornada_id?: string
+          school_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "bateria_sesiones_creada_por_fkey"
+            columns: ["creada_por"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "bateria_sesiones_creada_por_fkey"
+            columns: ["creada_por"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_sesiones_jornada_id_fkey"
+            columns: ["jornada_id"]
+            isOneToOne: false
+            referencedRelation: "bateria_jornadas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_sesiones_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "bateria_sesiones_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_sesiones_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_sesiones_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_sesiones_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bateria_sesiones_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
           },
         ]
       }
@@ -20634,6 +20837,408 @@ export type Database = {
           },
         ]
       }
+      jersey_number_log: {
+        Row: {
+          action: string
+          actor_id: string | null
+          actor_role: string | null
+          athlete_id: string | null
+          athlete_kind: string | null
+          created_at: string
+          id: number
+          number: number
+          pool_id: string
+          school_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          action: string
+          actor_id?: string | null
+          actor_role?: string | null
+          athlete_id?: string | null
+          athlete_kind?: string | null
+          created_at?: string
+          id?: never
+          number: number
+          pool_id: string
+          school_id: string
+        }
+        Update: {
+          action?: string
+          actor_id?: string | null
+          actor_role?: string | null
+          athlete_id?: string | null
+          athlete_kind?: string | null
+          created_at?: string
+          id?: never
+          number?: number
+          pool_id?: string
+          school_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "jersey_number_log_actor_id_fkey"
+            columns: ["actor_id"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "jersey_number_log_actor_id_fkey"
+            columns: ["actor_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_log_pool_id_fkey"
+            columns: ["pool_id"]
+            isOneToOne: false
+            referencedRelation: "jersey_number_pools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_log_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "jersey_number_log_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_log_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_log_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_log_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_log_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+        ]
+      }
+      jersey_number_pool_teams: {
+        Row: {
+          pool_id: string
+          school_id: string
+          team_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          pool_id: string
+          school_id: string
+          team_id: string
+        }
+        Update: {
+          pool_id?: string
+          school_id?: string
+          team_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "jersey_number_pool_teams_pool_id_fkey"
+            columns: ["pool_id"]
+            isOneToOne: false
+            referencedRelation: "jersey_number_pools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pool_teams_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pool_teams_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pool_teams_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pool_teams_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pool_teams_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pool_teams_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pool_teams_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: true
+            referencedRelation: "team_capacity"
+            referencedColumns: ["team_id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pool_teams_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: true
+            referencedRelation: "teams"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pool_teams_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: true
+            referencedRelation: "teams_full_view"
+            referencedColumns: ["program_id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pool_teams_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: true
+            referencedRelation: "teams_full_view"
+            referencedColumns: ["team_id"]
+          },
+        ]
+      }
+      jersey_number_pools: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          id: string
+          locked: boolean
+          max_number: number
+          min_number: number
+          name: string
+          school_id: string
+          season: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          locked?: boolean
+          max_number?: number
+          min_number?: number
+          name: string
+          school_id: string
+          season?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          locked?: boolean
+          max_number?: number
+          min_number?: number
+          name?: string
+          school_id?: string
+          season?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "jersey_number_pools_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pools_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pools_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pools_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pools_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pools_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pools_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_number_pools_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+        ]
+      }
+      jersey_numbers: {
+        Row: {
+          athlete_id: string | null
+          athlete_kind: string | null
+          claimed_by: string | null
+          claimed_role: string | null
+          created_at: string
+          id: string
+          number: number
+          pool_id: string
+          school_id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          athlete_id?: string | null
+          athlete_kind?: string | null
+          claimed_by?: string | null
+          claimed_role?: string | null
+          created_at?: string
+          id?: string
+          number: number
+          pool_id: string
+          school_id: string
+          updated_at?: string
+        }
+        Update: {
+          athlete_id?: string | null
+          athlete_kind?: string | null
+          claimed_by?: string | null
+          claimed_role?: string | null
+          created_at?: string
+          id?: string
+          number?: number
+          pool_id?: string
+          school_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "jersey_numbers_claimed_by_fkey"
+            columns: ["claimed_by"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "jersey_numbers_claimed_by_fkey"
+            columns: ["claimed_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_numbers_pool_id_fkey"
+            columns: ["pool_id"]
+            isOneToOne: false
+            referencedRelation: "jersey_number_pools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_numbers_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "jersey_numbers_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_numbers_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_numbers_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_numbers_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "jersey_numbers_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+        ]
+      }
       job_locks: {
         Row: {
           acquired_at: string
@@ -33383,6 +33988,8 @@ export type Database = {
           rubric_allow_na: boolean
           saldo_a_favor_manual_otras_categorias: boolean
           school_id: string
+          scouting_edad_minima: number
+          scouting_enabled: boolean
           share_match_evaluations: boolean
           share_match_reports: boolean
           show_facilities: boolean
@@ -33560,6 +34167,8 @@ export type Database = {
           rubric_allow_na?: boolean
           saldo_a_favor_manual_otras_categorias?: boolean
           school_id: string
+          scouting_edad_minima?: number
+          scouting_enabled?: boolean
           share_match_evaluations?: boolean
           share_match_reports?: boolean
           show_facilities?: boolean
@@ -33735,6 +34344,8 @@ export type Database = {
           rubric_allow_na?: boolean
           saldo_a_favor_manual_otras_categorias?: boolean
           school_id?: string
+          scouting_edad_minima?: number
+          scouting_enabled?: boolean
           share_match_evaluations?: boolean
           share_match_reports?: boolean
           show_facilities?: boolean
@@ -35591,6 +36202,476 @@ export type Database = {
             columns: ["category_id"]
             isOneToOne: false
             referencedRelation: "sports_categories"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      scouting_aperturas: {
+        Row: {
+          accion: string
+          acepto_condiciones: boolean
+          enlace_id: string
+          id: string
+          ip_hash: string | null
+          ua_hash: string | null
+          visitante_correo: string | null
+          visitante_nombre: string | null
+          visitante_org: string | null
+          visto_en: string
+        }
+        ComputedFields: never
+        Insert: {
+          accion: string
+          acepto_condiciones?: boolean
+          enlace_id: string
+          id?: string
+          ip_hash?: string | null
+          ua_hash?: string | null
+          visitante_correo?: string | null
+          visitante_nombre?: string | null
+          visitante_org?: string | null
+          visto_en?: string
+        }
+        Update: {
+          accion?: string
+          acepto_condiciones?: boolean
+          enlace_id?: string
+          id?: string
+          ip_hash?: string | null
+          ua_hash?: string | null
+          visitante_correo?: string | null
+          visitante_nombre?: string | null
+          visitante_org?: string | null
+          visto_en?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "scouting_aperturas_enlace_id_fkey"
+            columns: ["enlace_id"]
+            isOneToOne: false
+            referencedRelation: "scouting_enlaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      scouting_autorizaciones: {
+        Row: {
+          granted_at: string
+          grantor_id: string
+          id: string
+          policy_version: string
+          school_id: string
+          subject_id: string
+          subject_type: string
+          texto_sha256: string
+        }
+        ComputedFields: never
+        Insert: {
+          granted_at?: string
+          grantor_id: string
+          id?: string
+          policy_version: string
+          school_id: string
+          subject_id: string
+          subject_type: string
+          texto_sha256: string
+        }
+        Update: {
+          granted_at?: string
+          grantor_id?: string
+          id?: string
+          policy_version?: string
+          school_id?: string
+          subject_id?: string
+          subject_type?: string
+          texto_sha256?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "scouting_autorizaciones_grantor_id_fkey"
+            columns: ["grantor_id"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "scouting_autorizaciones_grantor_id_fkey"
+            columns: ["grantor_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_autorizaciones_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "scouting_autorizaciones_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_autorizaciones_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_autorizaciones_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_autorizaciones_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_autorizaciones_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+        ]
+      }
+      scouting_contactos: {
+        Row: {
+          cargo: string | null
+          correo: string | null
+          nombre: string
+          school_id: string
+          telefono: string | null
+          updated_at: string
+          updated_by: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          cargo?: string | null
+          correo?: string | null
+          nombre: string
+          school_id: string
+          telefono?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          cargo?: string | null
+          correo?: string | null
+          nombre?: string
+          school_id?: string
+          telefono?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "scouting_contactos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: true
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "scouting_contactos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: true
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_contactos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: true
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_contactos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: true
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_contactos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: true
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_contactos_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: true
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "scouting_contactos_updated_by_fkey"
+            columns: ["updated_by"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "scouting_contactos_updated_by_fkey"
+            columns: ["updated_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      scouting_enlaces: {
+        Row: {
+          autorizacion_id: string
+          creado_por: string
+          created_at: string
+          etiqueta: string | null
+          evaluacion_id: string
+          expira_en: string
+          id: string
+          revocado_en: string | null
+          revocado_por: string | null
+          school_id: string
+          secciones: string[]
+          snapshot: NonNullable<Json>
+          subject_id: string
+          subject_type: string
+          token_hash: string
+        }
+        ComputedFields: never
+        Insert: {
+          autorizacion_id: string
+          creado_por: string
+          created_at?: string
+          etiqueta?: string | null
+          evaluacion_id: string
+          expira_en: string
+          id?: string
+          revocado_en?: string | null
+          revocado_por?: string | null
+          school_id: string
+          secciones: string[]
+          snapshot: NonNullable<Json>
+          subject_id: string
+          subject_type: string
+          token_hash: string
+        }
+        Update: {
+          autorizacion_id?: string
+          creado_por?: string
+          created_at?: string
+          etiqueta?: string | null
+          evaluacion_id?: string
+          expira_en?: string
+          id?: string
+          revocado_en?: string | null
+          revocado_por?: string | null
+          school_id?: string
+          secciones?: string[]
+          snapshot?: NonNullable<Json>
+          subject_id?: string
+          subject_type?: string
+          token_hash?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "scouting_enlaces_autorizacion_id_fkey"
+            columns: ["autorizacion_id"]
+            isOneToOne: false
+            referencedRelation: "scouting_autorizaciones"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_enlaces_creado_por_fkey"
+            columns: ["creado_por"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "scouting_enlaces_creado_por_fkey"
+            columns: ["creado_por"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_enlaces_evaluacion_id_fkey"
+            columns: ["evaluacion_id"]
+            isOneToOne: false
+            referencedRelation: "ficha_jugador_evaluaciones"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_enlaces_revocado_por_fkey"
+            columns: ["revocado_por"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "scouting_enlaces_revocado_por_fkey"
+            columns: ["revocado_por"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_enlaces_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "scouting_enlaces_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_enlaces_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_enlaces_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_enlaces_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_enlaces_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+        ]
+      }
+      scouting_perfiles: {
+        Row: {
+          aporta: string | null
+          created_at: string
+          disponibilidad: string | null
+          id: string
+          mirar: string | null
+          posicion_secundaria: string | null
+          school_id: string
+          situacion: string | null
+          subject_id: string
+          subject_type: string
+          updated_at: string
+          updated_by: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          aporta?: string | null
+          created_at?: string
+          disponibilidad?: string | null
+          id?: string
+          mirar?: string | null
+          posicion_secundaria?: string | null
+          school_id: string
+          situacion?: string | null
+          subject_id: string
+          subject_type: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          aporta?: string | null
+          created_at?: string
+          disponibilidad?: string | null
+          id?: string
+          mirar?: string | null
+          posicion_secundaria?: string | null
+          school_id?: string
+          situacion?: string | null
+          subject_id?: string
+          subject_type?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "scouting_perfiles_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "mv_session_health"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "scouting_perfiles_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_detail_view"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_perfiles_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_price_range"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_perfiles_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "school_public_profile"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_perfiles_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scouting_perfiles_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "v_school_entitlements"
+            referencedColumns: ["school_id"]
+          },
+          {
+            foreignKeyName: "scouting_perfiles_updated_by_fkey"
+            columns: ["updated_by"]
+            isOneToOne: false
+            referencedRelation: "pending_athletes"
+            referencedColumns: ["profile_id"]
+          },
+          {
+            foreignKeyName: "scouting_perfiles_updated_by_fkey"
+            columns: ["updated_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
             referencedColumns: ["id"]
           },
         ]
@@ -50861,6 +51942,28 @@ export type Database = {
         Args: { p_email: string; p_unregistered_athlete_id: string }
         Returns: boolean
       }
+      _jersey_actor: {
+        Args: {
+          p_athlete_id: string
+          p_kind: string
+          p_school_id: string
+          p_team_id: string
+        }
+        Returns: string
+      }
+      _jersey_athlete_in_team: {
+        Args: {
+          p_athlete_id: string
+          p_kind: string
+          p_school_id: string
+          p_team_id: string
+        }
+        Returns: boolean
+      }
+      _jersey_sync_dorsal: {
+        Args: { p_athlete_id: string; p_kind: string; p_value: string }
+        Returns: undefined
+      }
       _join_request_auto_match: {
         Args: {
           p_birth: string
@@ -51647,6 +52750,10 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      _scouting_es_titular: {
+        Args: { p_actor: string; p_sid: string; p_st: string }
+        Returns: boolean
+      }
       _servicio_cobros_del_dueno: {
         Args: {
           p_dueno: string
@@ -52064,6 +53171,10 @@ export type Database = {
         Args: { p_from?: string; p_to?: string }
         Returns: Json
       }
+      admin_clear_jersey: {
+        Args: { p_number: number; p_pool_id: string }
+        Returns: Json
+      }
       admin_create_staff_direct: {
         Args: { p_branch_id: string; p_email: string; p_role: string }
         Returns: undefined
@@ -52214,6 +53325,10 @@ export type Database = {
         }
         Returns: Json
       }
+      admin_lock_jersey_pool: {
+        Args: { p_locked: boolean; p_pool_id: string }
+        Returns: undefined
+      }
       admin_reactivate_school: {
         Args: { p_plan_code?: string; p_school_id: string }
         Returns: Json
@@ -52245,6 +53360,17 @@ export type Database = {
       admin_set_hours_plan_enabled: {
         Args: { p_enabled: boolean; p_school_id: string }
         Returns: undefined
+      }
+      admin_set_jersey_pool: {
+        Args: {
+          p_max?: number
+          p_min?: number
+          p_name: string
+          p_school_id: string
+          p_season: string
+          p_team_ids: string[]
+        }
+        Returns: string
       }
       admin_set_payer_billing_details: {
         Args: {
@@ -52895,6 +54021,15 @@ export type Database = {
         Args: { p_bateria_id: string; p_datos: Json }
         Returns: undefined
       }
+      bateria_guardar_asistencia_dias: {
+        Args: {
+          p_fechas: string[]
+          p_filas: Json
+          p_jornada_id: string
+          p_reemplazar?: boolean
+        }
+        Returns: Json
+      }
       bateria_guardar_definicion: {
         Args: { p_payload: Json; p_school_id: string }
         Returns: Json
@@ -53251,6 +54386,15 @@ export type Database = {
           user_email: string
           user_id: string
         }[]
+      }
+      claim_jersey_number: {
+        Args: {
+          p_athlete_id: string
+          p_athlete_kind: string
+          p_number: number
+          p_team_id: string
+        }
+        Returns: Json
       }
       claim_member_for_plan: {
         Args: {
@@ -55359,6 +56503,10 @@ export type Database = {
         Args: { p_payload: Json; p_school_id: string }
         Returns: Json
       }
+      import_jersey_taken: {
+        Args: { p_numbers: number[]; p_pool_id: string }
+        Returns: number
+      }
       increment_session_bookings: {
         Args: { p_session_id: string }
         Returns: undefined
@@ -55475,6 +56623,14 @@ export type Database = {
           p_template_id?: string
           p_unregistered_athlete_id?: string
           p_valid_until?: string
+        }
+        Returns: Json
+      }
+      jersey_available: {
+        Args: {
+          p_athlete_id?: string
+          p_athlete_kind?: string
+          p_team_id: string
         }
         Returns: Json
       }
@@ -56444,6 +57600,14 @@ export type Database = {
         Returns: Json
       }
       release_expired_holds: { Args: Record<PropertyKey, never>; Returns: Json }
+      release_jersey_number: {
+        Args: {
+          p_athlete_id: string
+          p_athlete_kind: string
+          p_team_id: string
+        }
+        Returns: Json
+      }
       release_job_lock: {
         Args: { p_holder: string; p_key: string }
         Returns: boolean
@@ -57165,6 +58329,51 @@ export type Database = {
         Args: { p_lat: number; p_lng: number; p_radius_km?: number }
         Returns: Json
       }
+      scouting_crear_enlace: {
+        Args: {
+          p_actor: string
+          p_dias: number
+          p_etiqueta: string
+          p_evaluacion: string
+          p_policy_version: string
+          p_school: string
+          p_secciones: string[]
+          p_sid: string
+          p_snapshot: Json
+          p_st: string
+          p_texto_sha256: string
+          p_token_hash: string
+        }
+        Returns: Json
+      }
+      scouting_estado_para_compartir: {
+        Args: { p_actor: string; p_school: string; p_sid: string; p_st: string }
+        Returns: Json
+      }
+      scouting_guardar_contacto: {
+        Args: {
+          p_cargo: string
+          p_correo: string
+          p_nombre: string
+          p_school: string
+          p_telefono: string
+        }
+        Returns: Json
+      }
+      scouting_guardar_perfil: {
+        Args: {
+          p_aporta: string
+          p_disponibilidad: string
+          p_mirar: string
+          p_posicion_secundaria: string
+          p_school: string
+          p_sid: string
+          p_situacion: string
+          p_st: string
+        }
+        Returns: Json
+      }
+      scouting_revocar_enlace: { Args: { p_enlace: string }; Returns: Json }
       search_explore_map: {
         Args: {
           p_bounds_ne_lat?: number
